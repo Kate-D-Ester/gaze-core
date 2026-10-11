@@ -4,7 +4,13 @@ import type {
   Point,
   RemoteObservation,
 } from "./remote-eye-tracking.types"
-export const REQUIRED_TARGET_SAMPLES = 18
+import {
+  SCREEN_CAPTURE_SETTLE_MS,
+  SCREEN_FRAME_MAX_AGE_MS,
+  SCREEN_ACCEPTED_FRAME_MAX_AGE_MS,
+  SCREEN_FIXATION_HOLD,
+} from "../tracking-calibration/screen-calibration-protocol"
+export const REQUIRED_TARGET_SAMPLES = SCREEN_FIXATION_HOLD.minimumSamples
 /** Records synchronized eye + head observations; head motion is never averaged away. */
 export class TargetCollector {
   readonly samples: CalibrationSample[] = []
@@ -34,8 +40,8 @@ export class TargetCollector {
     if (
       !observation ||
       observation.source === "video" ||
-      observation.timestamp < this.started + 700 ||
-      now - observation.timestamp > 1000 ||
+      observation.timestamp < this.started + SCREEN_CAPTURE_SETTLE_MS ||
+      now - observation.timestamp > SCREEN_ACCEPTED_FRAME_MAX_AGE_MS ||
       observation.timestamp > now ||
       observation.reason ||
       observation.quality < 0.45 ||
@@ -54,7 +60,7 @@ export class TargetCollector {
     }
     // New readings must be fresh. An accepted frame can remain visible while
     // slower inference processes its replacement, without advancing the hold.
-    if (now - observation.timestamp > 500) {
+    if (now - observation.timestamp > SCREEN_FRAME_MAX_AGE_MS) {
       if (this.options.resetOnInvalid) {
         this.samples.length = 0
       }
@@ -74,7 +80,7 @@ export class TargetCollector {
       this.options.minimumDurationMs > 0 &&
       observation.timestamp -
         (this.samples.at(-1)?.observation.timestamp ?? observation.timestamp) >
-        500
+        SCREEN_FRAME_MAX_AGE_MS
     ) {
       this.samples.length = 0
     }

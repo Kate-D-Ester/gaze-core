@@ -25,9 +25,17 @@ import { observationStatus } from "./observation-status"
 import { IconButton } from "./remote-controls"
 import type { RemoteObservation } from "./remote-eye-tracking.types"
 import { TargetCollector } from "./sample-collector"
-const TARGET_POP_MS = 260
-const TARGET_TIMEOUT_MS = 20000
-const MEASUREMENT_TIMEOUT_MS = 8700
+import type { TargetCollectorOptions } from "./sample-collector.types"
+import {
+  SCREEN_CAPTURE_SETTLE_MS,
+  SCREEN_TARGET_POP_MS,
+  SCREEN_TARGET_TIMEOUT_MS,
+  SCREEN_VALIDATION_TIMEOUT_MS,
+  SCREEN_FRAME_MAX_AGE_MS,
+  SCREEN_FIXATION_HOLD,
+  SCREEN_VALIDATION_HOLD,
+  SCREEN_COMFORTABLE_HOLD,
+} from "../tracking-calibration/screen-calibration-protocol"
 const MISSING_FRAME_INTERVAL_MS = 500
 function missingObservation(timestamp: number): RemoteObservation {
   return {
@@ -86,7 +94,7 @@ function captureInstruction(
   }
   if (
     observation.quality < 0.45 ||
-    now - observation.timestamp > 500 ||
+    now - observation.timestamp > SCREEN_FRAME_MAX_AGE_MS ||
     observation.timestamp > now ||
     !observation.feature.length ||
     !observation.feature.every(Number.isFinite)
@@ -161,16 +169,16 @@ export function RemoteCalibrationOverlay({
     const measuring = Boolean(calibration && !repairTargets)
     let defaultOptions = undefined
     if (measuring) {
-      defaultOptions = { minimumSamples: 18, minimumDurationMs: 1000 }
+      defaultOptions = SCREEN_VALIDATION_HOLD
     }
     if (comfortableHold) {
-      defaultOptions = { minimumSamples: 4, minimumDurationMs: 700 }
+      defaultOptions = SCREEN_COMFORTABLE_HOLD
     }
-    let holdOptions = collectionOptions ?? defaultOptions
+    let holdOptions: TargetCollectorOptions | undefined =
+      collectionOptions ?? defaultOptions
     if (fixationGuide && !measuring) {
       holdOptions = {
-        minimumSamples: 18,
-        minimumDurationMs: 600,
+        ...SCREEN_FIXATION_HOLD,
         ...holdOptions,
         resetOnInvalid: true,
         accepts: (observation, collected) =>
@@ -189,7 +197,7 @@ export function RemoteCalibrationOverlay({
       }
       const now = performance.now()
       if (burstStarted !== null) {
-        if (now - burstStarted < TARGET_POP_MS) {
+        if (now - burstStarted < SCREEN_TARGET_POP_MS) {
           animation = requestAnimationFrame(tick)
           return
         }
@@ -212,7 +220,7 @@ export function RemoteCalibrationOverlay({
       const observation = latest.current
       if (
         observation &&
-        observation.timestamp >= started + 700 &&
+        observation.timestamp >= started + SCREEN_CAPTURE_SETTLE_MS &&
         observation.timestamp > session.current.lastAttempt &&
         observation.timestamp <= now &&
         attempts.length < 36000
@@ -226,8 +234,12 @@ export function RemoteCalibrationOverlay({
       }
       if (
         measuring &&
-        now - started >= 700 &&
-        now - Math.max(started + 700, session.current.lastAttempt) >=
+        now - started >= SCREEN_CAPTURE_SETTLE_MS &&
+        now -
+          Math.max(
+            started + SCREEN_CAPTURE_SETTLE_MS,
+            session.current.lastAttempt
+          ) >=
           MISSING_FRAME_INTERVAL_MS
       ) {
         session.current.lastAttempt = now
@@ -239,7 +251,7 @@ export function RemoteCalibrationOverlay({
       }
       collector.add(observation, now)
       const measurementFinished =
-        measuring && now - started >= MEASUREMENT_TIMEOUT_MS
+        measuring && now - started >= SCREEN_VALIDATION_TIMEOUT_MS
       const targetComplete = collector.complete || measurementFinished
       if (
         targetComplete &&
@@ -249,7 +261,8 @@ export function RemoteCalibrationOverlay({
       ) {
         fixationGuide.record(targets[index]!, collector.samples)
       }
-      const timedOut = !targetComplete && now - started > TARGET_TIMEOUT_MS
+      const timedOut =
+        !targetComplete && now - started > SCREEN_TARGET_TIMEOUT_MS
       if (timedOut && callbacks.current.onTargetTimeout) {
         finished = true
         callbacks.current.onTargetTimeout(

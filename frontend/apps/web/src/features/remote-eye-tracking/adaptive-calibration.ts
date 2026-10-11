@@ -32,10 +32,11 @@ import type {
   RemoteCalibration,
   RemoteMode,
 } from "./remote-eye-tracking.types"
+import { SCREEN_HEAD_HOLD } from "../tracking-calibration/screen-calibration-protocol"
 
 export { PERSONAL_TARGETS } from "./base-point-calibration"
 const HEAD_TARGET: Point[] = [[0.5, 0.5]]
-export const HEAD_HOLD_DURATION_MS = 6000
+export const HEAD_HOLD_DURATION_MS = SCREEN_HEAD_HOLD.minimumDurationMs
 
 export function createAdaptiveCalibration(
   mode: RemoteMode,

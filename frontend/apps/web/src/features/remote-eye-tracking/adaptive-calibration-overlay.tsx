@@ -4,7 +4,6 @@ import {
   createAdaptiveCalibration,
   createHeadCalibration,
   finishAdaptiveCapture,
-  HEAD_HOLD_DURATION_MS,
   retryAdaptiveCalibration,
 } from "./adaptive-calibration"
 import { RemoteCalibrationOverlay } from "./calibration-overlay"
@@ -15,16 +14,11 @@ import type {
   CaptureViewport,
   RemoteCalibrationOverlayProps,
 } from "./calibration-overlay.types"
-import type { TargetCollectorOptions } from "./sample-collector.types"
-
-const FIXATION_HOLD: TargetCollectorOptions = {
-  minimumSamples: 18,
-  minimumDurationMs: 600,
-}
-const HEAD_HOLD: TargetCollectorOptions = {
-  minimumSamples: 48,
-  minimumDurationMs: HEAD_HOLD_DURATION_MS,
-}
+import {
+  SCREEN_FIXATION_HOLD,
+  SCREEN_HEAD_HOLD,
+  screenCalibrationIntroduction,
+} from "../tracking-calibration/screen-calibration-protocol"
 
 /** One screen-wide setup, with an optional learned motion correction at the center. */
 export function AdaptiveCalibrationOverlay({
@@ -82,12 +76,7 @@ export function AdaptiveCalibrationOverlay({
   let instruction = ""
   let title: string | undefined
   let startLabel: string | undefined
-  let welcome =
-    "Follow 9 dots, including the edges. Keep looking until each dot pops."
-  if (headMovement) {
-    welcome =
-      "Follow 9 dots, then watch the center dot while gently moving your head."
-  }
+  let welcome = screenCalibrationIntroduction(headMovement)
   if (state.phase === "head") {
     label = "Head compensation"
     instruction = "Keep watching. Repeat gentle turns, nods and tilts."
@@ -126,7 +115,9 @@ export function AdaptiveCalibrationOverlay({
           ? () => applyCaptureResult(retryAdaptiveCalibration(state))
           : undefined
       }
-      collectionOptions={state.phase === "head" ? HEAD_HOLD : FIXATION_HOLD}
+      collectionOptions={
+        state.phase === "head" ? SCREEN_HEAD_HOLD : SCREEN_FIXATION_HOLD
+      }
       fixationGuide={state.phase === "personal" ? fixationGuide : undefined}
       autoStart={
         state.phase === "head" ||

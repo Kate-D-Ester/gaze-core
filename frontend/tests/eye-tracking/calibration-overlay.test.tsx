@@ -219,7 +219,7 @@ test("the recovery overlay offers only the head pass while keeping the saved gaz
   const start = host.querySelector<HTMLButtonElement>(".eye-calibration-start")!
   await act(async () => start.click())
   expect(host.querySelector(".eye-calibration-caption")?.textContent).toBe(
-    "HEAD MOVEMENT · 1 / 12"
+    "Head compensation · 1 / 1"
   )
   const finish = Array.from(
     host.querySelectorAll<HTMLButtonElement>("button")
@@ -564,7 +564,7 @@ test("lagged validation readings finish as rejected measurements", async () => {
     for (now = 100; now < 10000 && !complete.mock.calls.length; now += 100) {
       tracker.latest.current = {
         id: now,
-        timestamp: now - 450,
+        timestamp: now - 650,
         gaze: { direction: [0, 0, -1] },
         detection: { ellipse: { confidence: 0.9 } },
       } as TrackingFrame

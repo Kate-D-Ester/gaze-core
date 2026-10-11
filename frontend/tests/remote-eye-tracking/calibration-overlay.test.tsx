@@ -521,49 +521,54 @@ test.each(["webcam", "mobile", "ir"] as const)(
   }
 )
 
-test("head compensation learns one center hold after the nine spatial targets without claiming accuracy", async () => {
-  const accepted = mock<AdaptiveCalibrationOverlayProps["onComplete"]>(() => {})
-  await renderUnified(accepted, true)
-  await start()
-  for (
-    let frame = 0;
-    frame < 350 && !host.textContent?.includes("Head compensation");
-    frame++
-  ) {
-    await tick(100, null, true)
+test.each(["webcam", "mobile"] as const)(
+  "%s head compensation learns one center hold after the nine spatial targets without claiming accuracy",
+  async (mode) => {
+    const accepted = mock<AdaptiveCalibrationOverlayProps["onComplete"]>(
+      () => {}
+    )
+    await renderUnified(accepted, true, mode)
+    await start()
+    for (
+      let frame = 0;
+      frame < 350 && !host.textContent?.includes("Head compensation");
+      frame++
+    ) {
+      await tick(100, null, true)
+    }
+    expect(host.textContent).toContain("Head compensation")
+    expect(host.textContent).toContain(
+      "Keep watching. Repeat gentle turns, nods and tilts."
+    )
+    const headStartedAt = now
+    await tick(700, null, true, true)
+    for (let frame = 0; frame < 48; frame++) await tick(16, null, true, true)
+    expect(accepted).not.toHaveBeenCalled()
+    expect(host.querySelector(".is-bursting")).toBeNull()
+    while (now - headStartedAt < 5900) await tick(100, null, true, true)
+    expect(accepted).not.toHaveBeenCalled()
+    expect(host.querySelector<HTMLElement>(".remote-target")?.style.left).toBe(
+      "50%"
+    )
+    expect(host.querySelector<HTMLElement>(".remote-target")?.style.top).toBe(
+      "50%"
+    )
+    for (let frame = 0; frame < 150 && !accepted.mock.calls.length; frame++)
+      await tick(100, null, true, true)
+    expect(accepted).toHaveBeenCalledTimes(1)
+    const result = accepted.mock.calls[0][0]
+    expect(result.model.sampleCount).toBe(162)
+    expect(result.model.targetCount).toBe(9)
+    expect(result.headMovementLearned).toBe(true)
+    expect(result.headCorrectionUpdated).toBe(true)
+    expect(result.headSamples.length).toBeGreaterThanOrEqual(48)
+    expect(result.model.headCorrection).toBeDefined()
+    expect(result.validation).toBeNull()
+    expect(result.accuracyVerified).toBe(false)
+    await tick(21000, null, true, true)
+    expect(accepted).toHaveBeenCalledTimes(1)
   }
-  expect(host.textContent).toContain("Head compensation")
-  expect(host.textContent).toContain(
-    "Keep watching. Repeat gentle turns, nods and tilts."
-  )
-  const headStartedAt = now
-  await tick(700, null, true, true)
-  for (let frame = 0; frame < 48; frame++) await tick(16, null, true, true)
-  expect(accepted).not.toHaveBeenCalled()
-  expect(host.querySelector(".is-bursting")).toBeNull()
-  while (now - headStartedAt < 5900) await tick(100, null, true, true)
-  expect(accepted).not.toHaveBeenCalled()
-  expect(host.querySelector<HTMLElement>(".remote-target")?.style.left).toBe(
-    "50%"
-  )
-  expect(host.querySelector<HTMLElement>(".remote-target")?.style.top).toBe(
-    "50%"
-  )
-  for (let frame = 0; frame < 150 && !accepted.mock.calls.length; frame++)
-    await tick(100, null, true, true)
-  expect(accepted).toHaveBeenCalledTimes(1)
-  const result = accepted.mock.calls[0][0]
-  expect(result.model.sampleCount).toBe(162)
-  expect(result.model.targetCount).toBe(9)
-  expect(result.headMovementLearned).toBe(true)
-  expect(result.headCorrectionUpdated).toBe(true)
-  expect(result.headSamples.length).toBeGreaterThanOrEqual(48)
-  expect(result.model.headCorrection).toBeDefined()
-  expect(result.validation).toBeNull()
-  expect(result.accuracyVerified).toBe(false)
-  await tick(21000, null, true, true)
-  expect(accepted).toHaveBeenCalledTimes(1)
-})
+)
 
 test("head compensation keeps all accepted spatial dots and the original viewport across a resize pause", async () => {
   const descriptor = Object.getOwnPropertyDescriptor(window, "innerHeight")
@@ -603,6 +608,36 @@ test("head compensation keeps all accepted spatial dots and the original viewpor
     if (descriptor) Object.defineProperty(window, "innerHeight", descriptor)
     else Reflect.deleteProperty(window, "innerHeight")
   }
+})
+
+test("remote IR follows the same optional center hold and retains the grid when motion cannot be learned", async () => {
+  const accepted = mock<AdaptiveCalibrationOverlayProps["onComplete"]>(() => {})
+  await renderUnified(accepted, true, "ir")
+  await start()
+  for (
+    let frame = 0;
+    frame < 350 && !host.textContent?.includes("Head compensation");
+    frame++
+  ) {
+    await tick(100, null, false, false, 0, true)
+  }
+  expect(host.textContent).toContain("Head compensation")
+  expect(host.querySelector<HTMLElement>(".remote-target")?.style.left).toBe(
+    "50%"
+  )
+  expect(host.querySelector<HTMLElement>(".remote-target")?.style.top).toBe(
+    "50%"
+  )
+  for (let frame = 0; frame < 100 && !accepted.mock.calls.length; frame++) {
+    await tick(100, null, false, false, 0, true)
+  }
+  expect(accepted).toHaveBeenCalledTimes(1)
+  const result = accepted.mock.calls[0][0]
+  expect(result.model.mode).toBe("ir")
+  expect(result.samples).toHaveLength(162)
+  expect(result.headSamples.length).toBeGreaterThanOrEqual(48)
+  expect(result.headMovementLearned).toBe(false)
+  expect(result.validation).toBeNull()
 })
 
 test.each([null, "face-not-found"])(
@@ -734,16 +769,23 @@ test("a missing spatial location retries its hold without repeating previously a
   expect(accepted.mock.calls[0][0].validation).toBeNull()
 })
 
-test.each([3, 7])(
-  "nine-point capture completes with unique camera frames at %p FPS",
-  async (fps) => {
+test.each([
+  { mode: "webcam", fps: 3 },
+  { mode: "webcam", fps: 7 },
+  { mode: "mobile", fps: 3 },
+  { mode: "mobile", fps: 7 },
+  { mode: "ir", fps: 3 },
+  { mode: "ir", fps: 7 },
+] as const)(
+  "nine-point %p capture completes with unique slow-camera frames",
+  async ({ mode, fps }) => {
     const accepted = mock<AdaptiveCalibrationOverlayProps["onComplete"]>(
       () => {}
     )
-    await renderUnified(accepted, false, "mobile")
+    await renderUnified(accepted, false, mode)
     await start()
     for (let frame = 0; frame < 450 && !accepted.mock.calls.length; frame++)
-      await tick(1000 / fps, null, true)
+      await tick(1000 / fps, null, mode !== "ir", false, 0, mode === "ir")
     expect(accepted).toHaveBeenCalledTimes(1)
     expect(accepted.mock.calls[0][0].model.sampleCount).toBe(162)
     expect(accepted.mock.calls[0][0].validation).toBeNull()

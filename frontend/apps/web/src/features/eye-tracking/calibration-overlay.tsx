@@ -26,6 +26,10 @@ import type { CalibrationObservation } from "./calibration-session.types"
 import { CalibrationTarget } from "./calibration-target"
 import { HeadPreview } from "./head-tracking/head-preview"
 import { GazeFrameSynchronizer } from "./head-tracking/head-synchronization"
+import {
+  SCREEN_CAPTURE_SETTLE_MS,
+  screenCalibrationIntroduction,
+} from "../tracking-calibration/screen-calibration-protocol"
 export function CalibrationOverlay({
   tracker,
   targets,
@@ -132,7 +136,7 @@ export function CalibrationOverlay({
         calibration &&
         before.phase === "fixation" &&
         frame &&
-        frame.timestamp >= targetStarted + 650 &&
+        frame.timestamp >= targetStarted + SCREEN_CAPTURE_SETTLE_MS &&
         frame.timestamp > lastAttempt &&
         frame.timestamp <= now &&
         attempts.length < 12000
@@ -160,7 +164,7 @@ export function CalibrationOverlay({
       if (
         validation &&
         before.phase === "fixation" &&
-        now >= targetStarted + 650 &&
+        now >= targetStarted + SCREEN_CAPTURE_SETTLE_MS &&
         (!frame || now - frame.timestamp > CALIBRATION_READING_MAX_AGE_MS) &&
         now - lastOutage >= 200 &&
         attempts.length < 12000
@@ -235,17 +239,20 @@ export function CalibrationOverlay({
   const capturing = !intro && !failed && !fitting
   const waiting =
     snapshot.progress === 0 && snapshot.instruction !== "Look at the dot"
+  const headPass = !validation && needsHead && session.samples.length >= 9
   let title = "Look at each dot until it pops"
   let startLabel = "Start calibration"
-  let introduction = "Dots first, then gentle head movements."
+  let introduction = screenCalibrationIntroduction(needsHead)
   if (seedSamples) {
     title = "Retry head movements"
     startLabel = "Start head pass"
-    introduction = "Your gaze dots are saved. Follow the head movements."
+    introduction =
+      "Your gaze dots are saved. Watch the center dot while gently moving your head."
   }
   if (validation) {
     title = "Validation test"
     startLabel = "Continue"
+    introduction = "Look at each dot until it pops."
   }
   if (failed) {
     title = "Let’s try that again"
@@ -296,7 +303,7 @@ export function CalibrationOverlay({
           <X size={20} />
         </button>
       </div>
-      {!validation && needsHead && session.samples.length >= 9 && !fitting && (
+      {headPass && !fitting && (
         <button
           className={`eye-button ${EyeButtonStyles}`}
           onClick={() => {
@@ -319,12 +326,7 @@ export function CalibrationOverlay({
           className={`eye-calibration-welcome ${EyeCalibrationWelcomeStyles}`}
         >
           <h2>{fitting ? "Fitting calibration…" : title}</h2>
-          {intro && validation && !fitting && (
-            <p>Look at each dot until it pops.</p>
-          )}
-          {intro && needsHead && !validation && !fitting && (
-            <p className={`eye-small ${EyeSmallStyles}`}>{introduction}</p>
-          )}
+          {intro && !fitting && <p>{introduction}</p>}
           {source?.kind === "sample" && (
             <p className={`eye-small ${EyeSmallStyles}`}>
               Synthetic sample · simulated results
@@ -390,7 +392,7 @@ export function CalibrationOverlay({
           <CalibrationFeedback
             target={snapshot.target}
             label={snapshot.label}
-            instruction={waiting ? snapshot.instruction : undefined}
+            instruction={waiting || headPass ? snapshot.instruction : undefined}
           />
         </>
       )}

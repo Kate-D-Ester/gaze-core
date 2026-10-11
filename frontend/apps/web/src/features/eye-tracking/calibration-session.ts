@@ -2,7 +2,6 @@ import {
   CALIBRATION_TARGETS,
   VALIDATION_TARGETS,
   fitInitialCalibration,
-  mapGaze,
 } from "./calibration"
 import {
   ScreenCalibrationGuide,
@@ -14,29 +13,29 @@ import type {
   CalibrationSessionOptions,
   CalibrationSessionSnapshot,
 } from "./calibration-session.types"
-import type {
-  Calibration,
-  CalibrationSample,
-  GazeOrientation,
-} from "./calibration.types"
+import type { CalibrationSample, GazeOrientation } from "./calibration.types"
 import type { Point } from "./eye-tracking.types"
-import {
-  HEAD_MOVEMENTS,
-  isNeutralHeadPose,
-  matchesHeadMovement,
-} from "./head-tracking/head-movement"
 import {
   relativeHeadPose,
   synchronizedHeadPose,
 } from "./head-tracking/head-pose"
 import type { HeadPose } from "./head-tracking/head-pose.types"
-export const CALIBRATION_READING_MAX_AGE_MS = 350
-const SETTLE_MS = 650
-const TARGET_MAX_MS = 20000
-const VALIDATION_MAX_MS = 8000
-const FIXATION_MS = 1000
-const MIN_FIXATION_SAMPLES = 12
-const BURST_MS = 260
+import {
+  SCREEN_CAPTURE_SETTLE_MS,
+  SCREEN_TARGET_POP_MS,
+  SCREEN_TARGET_TIMEOUT_MS,
+  SCREEN_VALIDATION_TIMEOUT_MS,
+  SCREEN_FRAME_MAX_AGE_MS,
+  SCREEN_ACCEPTED_FRAME_MAX_AGE_MS,
+  SCREEN_FIXATION_HOLD,
+  SCREEN_HEAD_HOLD,
+  SCREEN_VALIDATION_HOLD,
+  SCREEN_COMFORTABLE_HOLD,
+} from "../tracking-calibration/screen-calibration-protocol"
+export const CALIBRATION_READING_MAX_AGE_MS = SCREEN_FRAME_MAX_AGE_MS
+const SPATIAL_HEAD_MOTION_LIMITS = [0.025, 0.025, 0.04, 0.04, 0.04, 0.04]
+const HEAD_HOLD_INSTRUCTION =
+  "Keep watching. Gently turn, nod, tilt and shift nearer or farther."
 function averageFeature(points: Point[]): Point {
   const mean: Point = [0, 0]
   for (const point of points) {
@@ -67,6 +66,29 @@ function averagePose(
   }
   return { ...last, position, rotation }
 }
+function calibrationSample(
+  observations: CalibrationObservation[],
+  target: Point,
+  headEnabled: boolean
+): CalibrationSample {
+  const sample: CalibrationSample = {
+    feature: averageFeature(observations.map((reading) => reading.feature)),
+    target: [...target],
+    measurements: observations.map((reading) => ({
+      feature: [...reading.feature],
+      timestamp: reading.timestamp,
+      headPose: reading.headPose,
+    })),
+  }
+  if (headEnabled && observations.every((reading) => reading.headPose)) {
+    sample.headPose = averagePose(observations)
+    sample.headMeasurements = observations.map((reading) => ({
+      feature: [...reading.feature],
+      pose: reading.headPose!,
+    }))
+  }
+  return sample
+}
 export class CalibrationSession {
   readonly samples: CalibrationSample[] = []
   snapshot: CalibrationSessionSnapshot = {
@@ -77,20 +99,15 @@ export class CalibrationSession {
     label: "CALIBRATION",
   }
   private pointIndex = 0
-  private movementDirections = Array<number>(6).fill(0)
   private observations: CalibrationObservation[] = []
-  private stablePoints: Point[] = []
   private lastEyeId = -1
   private targetStarted = 0
   private burstStarted = 0
-  private mapping: Calibration | null
-  private referencePose: HeadPose | null = null
   private readonly guide: ScreenCalibrationGuide
   private readonly orientation: GazeOrientation
   private readonly options: CalibrationSessionOptions
   constructor(options: CalibrationSessionOptions) {
     this.options = options
-    this.mapping = options.validation ?? null
     this.orientation = options.orientation ?? DEFAULT_GAZE_ORIENTATION
     this.guide = new ScreenCalibrationGuide([
       this.orientation.horizontal,
@@ -122,10 +139,8 @@ export class CalibrationSession {
     }
     this.samples.push(...grid)
     this.pointIndex = CALIBRATION_TARGETS.length
-    this.referencePose = grid[0].headPose!
-    this.mapping = mapping
     this.updateSnapshot({
-      label: "HEAD MOVEMENT",
+      label: "Head compensation",
       instruction: "Keep looking at the center dot while moving your head",
     })
   }
@@ -134,27 +149,28 @@ export class CalibrationSession {
       return this.options.targets ?? VALIDATION_TARGETS
     }
     if (this.options.headEnabled) {
-      return [
-        ...CALIBRATION_TARGETS,
-        ...HEAD_MOVEMENTS.map((): Point => [0.5, 0.5]),
-      ]
+      return [...CALIBRATION_TARGETS, [0.5, 0.5]]
     }
     return CALIBRATION_TARGETS
   }
-  private get movement() {
-    if (!this.options.headEnabled || this.options.validation) {
-      return null
+  private get headHold(): boolean {
+    return (
+      this.options.headEnabled &&
+      !this.options.validation &&
+      this.pointIndex === CALIBRATION_TARGETS.length
+    )
+  }
+  private get hold() {
+    if (this.headHold) {
+      return SCREEN_HEAD_HOLD
     }
-    const index = this.pointIndex - CALIBRATION_TARGETS.length
-    const movement = HEAD_MOVEMENTS[index]
-    if (!movement) {
-      return null
+    if (this.options.comfortableHold) {
+      return SCREEN_COMFORTABLE_HOLD
     }
-    let direction = 0
-    if (index % 2 === 1) {
-      direction = -this.movementDirections[movement.axis]
+    if (this.options.validation) {
+      return SCREEN_VALIDATION_HOLD
     }
-    return { ...movement, direction }
+    return SCREEN_FIXATION_HOLD
   }
   start(now: number): void {
     if (this.snapshot.phase === "intro") {
@@ -171,31 +187,37 @@ export class CalibrationSession {
   }
   private resetCollection(instruction: string): void {
     this.observations = []
-    this.stablePoints = []
     this.updateSnapshot({ progress: 0, instruction })
+  }
+  private interruptCollection(instruction: string): void {
+    if (this.headHold) {
+      this.updateSnapshot({ instruction })
+      return
+    }
+    this.resetCollection(instruction)
   }
   private beginFixation(now: number): void {
     this.targetStarted = now
     this.lastEyeId = -1
     this.resetCollection("Look at the dot")
-    if (this.movement) {
-      this.resetCollection(this.movement.instruction)
+    if (this.headHold) {
+      this.resetCollection(HEAD_HOLD_INSTRUCTION)
     }
     let label = "CALIBRATION"
     if (this.options.validation) {
       label = "VALIDATION"
     }
-    if (this.movement) {
-      label = "HEAD MOVEMENT"
+    if (this.headHold) {
+      label = "Head compensation"
     }
     let position = this.pointIndex + 1
     let count = this.targets.length
     if (this.options.headEnabled && !this.options.validation) {
       count = CALIBRATION_TARGETS.length
     }
-    if (this.movement) {
+    if (this.headHold) {
       position -= CALIBRATION_TARGETS.length
-      count = HEAD_MOVEMENTS.length
+      count = 1
     }
     this.updateSnapshot({
       phase: "fixation",
@@ -210,7 +232,7 @@ export class CalibrationSession {
       return
     }
     if (phase === "burst") {
-      if (now - this.burstStarted < BURST_MS) {
+      if (now - this.burstStarted < SCREEN_TARGET_POP_MS) {
         return
       }
       if (this.pointIndex === this.targets.length) {
@@ -220,13 +242,20 @@ export class CalibrationSession {
       }
       return
     }
-    if (!this.options.validation && now - this.targetStarted >= TARGET_MAX_MS) {
+    if (
+      !this.options.validation &&
+      now - this.targetStarted >= SCREEN_TARGET_TIMEOUT_MS
+    ) {
+      if (this.headHold) {
+        // Missing motion must not erase an accepted nine-dot calibration.
+        this.finishHeadHold(now)
+        return
+      }
       this.updateSnapshot({
         phase: "error",
         retryable: true,
-        instruction: this.movement
-          ? "This head movement could not be captured. Retry this dot or finish eye-only calibration."
-          : "This dot could not be captured. Check the eye reading and retry this dot; your completed dots are saved.",
+        instruction:
+          "This dot could not be captured. Check the eye reading and retry this dot; your completed dots are saved.",
       })
       return
     }
@@ -236,14 +265,22 @@ export class CalibrationSession {
     }
     if (
       !observation ||
-      now - observation.timestamp > CALIBRATION_READING_MAX_AGE_MS ||
+      now - observation.timestamp > SCREEN_ACCEPTED_FRAME_MAX_AGE_MS ||
       now < observation.timestamp
     ) {
-      this.resetCollection("Eye lost. Keep your pupil visible.")
+      this.interruptCollection("Eye lost. Keep your pupil visible.")
       return
     }
     if (!observation.feature.every(Number.isFinite)) {
-      this.resetCollection("Waiting for a clear eye reading")
+      this.interruptCollection("Waiting for a clear eye reading")
+      return
+    }
+    // Like remote capture, polling an accepted frame never restarts its hold.
+    if (observation.id === this.lastEyeId) {
+      return
+    }
+    if (now - observation.timestamp > SCREEN_FRAME_MAX_AGE_MS) {
+      this.interruptCollection("Waiting for a fresh eye reading")
       return
     }
     if (
@@ -254,18 +291,34 @@ export class CalibrationSession {
         now
       )
     ) {
-      this.resetCollection("Face lost. Face the front camera.")
-      return
-    }
-    if (observation.id === this.lastEyeId) {
+      this.interruptCollection("Face lost. Face the front camera.")
       return
     }
     this.lastEyeId = observation.id
-    if (now - this.targetStarted < SETTLE_MS) {
+    if (observation.timestamp < this.targetStarted + SCREEN_CAPTURE_SETTLE_MS) {
       return
     }
-    if (!this.referencePose && observation.headPose) {
-      this.referencePose = observation.headPose
+    const previous = this.observations.at(-1)?.timestamp
+    if (previous !== undefined && observation.timestamp <= previous) {
+      return
+    }
+    if (
+      previous !== undefined &&
+      observation.timestamp - previous > SCREEN_FRAME_MAX_AGE_MS
+    ) {
+      this.resetCollection("Keep looking")
+    }
+    if (this.headHold) {
+      this.observations.push(observation)
+      const progress = this.collectionProgress()
+      this.updateSnapshot({
+        progress,
+        instruction: HEAD_HOLD_INSTRUCTION,
+      })
+      if (progress >= 1) {
+        this.finishHeadHold(now)
+      }
+      return
     }
     this.collectFixation(observation, now)
   }
@@ -274,31 +327,32 @@ export class CalibrationSession {
     now: number
   ): void {
     const elapsed = now - this.targetStarted
-    if (elapsed < SETTLE_MS) {
+    if (elapsed < SCREEN_CAPTURE_SETTLE_MS) {
       return
     }
+    const previousTimestamp = this.observations.at(-1)?.timestamp ?? -Infinity
     if (
       observation &&
       observation.id !== this.lastEyeId &&
-      observation.timestamp >= this.targetStarted + SETTLE_MS &&
+      observation.timestamp > previousTimestamp &&
+      observation.timestamp >= this.targetStarted + SCREEN_CAPTURE_SETTLE_MS &&
       now >= observation.timestamp &&
       now - observation.timestamp <= CALIBRATION_READING_MAX_AGE_MS &&
       observation.feature.every(Number.isFinite)
     ) {
       this.lastEyeId = observation.id
+      if (observation.timestamp - previousTimestamp > SCREEN_FRAME_MAX_AGE_MS) {
+        this.observations = []
+      }
       this.observations.push(observation)
     }
-    const span =
-      this.observations.length > 1
-        ? this.observations.at(-1)!.timestamp - this.observations[0].timestamp
-        : 0
-    const ready =
-      span >= FIXATION_MS && this.observations.length >= MIN_FIXATION_SAMPLES
+    const progress = this.collectionProgress()
+    const ready = progress >= 1
     this.updateSnapshot({
-      progress: Math.min(1, (elapsed - SETTLE_MS) / VALIDATION_MAX_MS),
+      progress,
       instruction: "Keep looking",
     })
-    if (!ready && elapsed < SETTLE_MS + VALIDATION_MAX_MS) {
+    if (!ready && elapsed < SCREEN_VALIDATION_TIMEOUT_MS) {
       return
     }
     if (this.observations.length) {
@@ -314,130 +368,79 @@ export class CalibrationSession {
     now: number
   ): void {
     const feature = observation.feature
-    if (
-      this.options.headEnabled &&
-      !this.options.validation &&
-      this.referencePose &&
-      observation.headPose
-    ) {
-      if (this.movement) {
-        if (
-          !matchesHeadMovement(
-            observation.headPose,
-            this.referencePose,
-            this.movement
-          )
-        ) {
-          this.resetCollection(this.movement.instruction)
-          return
-        }
-      } else if (!isNeutralHeadPose(observation.headPose, this.referencePose)) {
-        this.resetCollection("Keep your head centered for these dots")
-        return
-      }
-    }
-    if (
-      !this.options.validation &&
-      !this.movement &&
-      !this.guide.matches(feature, this.snapshot.target)
-    ) {
+    if (!this.guide.matches(feature, this.snapshot.target)) {
       this.resetCollection("Look toward the dot from the center")
       return
     }
-    let stabilityFeature = feature
-    if (this.mapping && !this.movement) {
-      const predicted = mapGaze(
-        this.mapping,
-        observation.feature,
-        observation.headPose
-      )
-      if (!predicted) {
-        this.resetCollection("Face the screen and keep your face visible.")
-        return
-      }
-      stabilityFeature = predicted
-    }
-    this.observations.push(observation)
-    this.stablePoints.push(stabilityFeature)
-    const mean = averageFeature(this.stablePoints)
+    const recent = this.observations.slice(-5).map((reading) => reading.feature)
+    recent.push(feature)
+    const mean = averageFeature(recent)
     const variance =
-      this.stablePoints.reduce(
+      recent.reduce(
         (sum, point) =>
           sum + (point[0] - mean[0]) ** 2 + (point[1] - mean[1]) ** 2,
         0
-      ) / this.stablePoints.length
-    const moved =
-      Math.hypot(stabilityFeature[0] - mean[0], stabilityFeature[1] - mean[1]) >
-      0.06
+      ) / recent.length
     let headMoved = false
-    if (this.movement && observation.headPose) {
-      const relative = relativeHeadPose(
-        observation.headPose,
-        this.observations[0].headPose!
-      )
+    const firstPose = this.observations[0]?.headPose
+    if (firstPose && observation.headPose) {
+      const relative = relativeHeadPose(observation.headPose, firstPose)
       headMoved =
         !relative ||
         relative.some(
-          (value, axis) => Math.abs(value) > (axis < 3 ? 0.012 : 0.025)
+          (value, axis) => Math.abs(value) > SPATIAL_HEAD_MOTION_LIMITS[axis]
         )
     }
-    if (Math.sqrt(variance) > 0.025 || moved || headMoved) {
-      this.resetCollection("Hold your gaze steady")
-      this.observations.push(observation)
-      this.stablePoints.push(stabilityFeature)
+    if (Math.sqrt(variance) > 0.025 || headMoved) {
+      this.resetCollection(
+        headMoved ? "Hold your head steady" : "Hold your gaze steady"
+      )
       return
     }
-    const elapsed = observation.timestamp - this.observations[0].timestamp
-    const progress = Math.min(
-      1,
-      elapsed / (this.options.comfortableHold ? 700 : FIXATION_MS),
-      this.observations.length /
-        (this.options.comfortableHold ? 4 : MIN_FIXATION_SAMPLES)
-    )
+    this.observations.push(observation)
+    const progress = this.collectionProgress()
     this.updateSnapshot({ progress, instruction: "Keep looking" })
     if (progress < 1) {
       return
     }
     this.saveFixation(now)
   }
+  private collectionProgress(): number {
+    const first = this.observations[0]?.timestamp ?? 0
+    const last = this.observations.at(-1)?.timestamp ?? 0
+    return Math.min(
+      1,
+      (last - first) / this.hold.minimumDurationMs,
+      this.observations.length / this.hold.minimumSamples
+    )
+  }
+  private finishHeadHold(now: number): void {
+    // One visible hold, independent temporal groups for the existing model's
+    // whole-group validation. Every synchronized measurement stays paired.
+    const count = Math.min(
+      12,
+      Math.max(1, Math.floor(this.observations.length / 4))
+    )
+    for (let index = 0; index < count; index++) {
+      const start = Math.floor((index * this.observations.length) / count)
+      const end = Math.floor(((index + 1) * this.observations.length) / count)
+      const group = this.observations.slice(start, end)
+      if (group.length) {
+        this.samples.push(calibrationSample(group, [0.5, 0.5], true))
+      }
+    }
+    this.pointIndex++
+    this.burstStarted = now
+    this.updateSnapshot({ phase: "burst", progress: 1 })
+  }
   private saveFixation(now: number): void {
-    const sample: CalibrationSample = {
-      feature: averageFeature(
-        this.observations.map((observation) => observation.feature)
-      ),
-      target: this.snapshot.target,
-      measurements: this.observations.map((observation) => ({
-        feature: [...observation.feature],
-        timestamp: observation.timestamp,
-        headPose: observation.headPose,
-      })),
-    }
-    if (
-      this.options.headEnabled &&
-      this.observations.every((observation) => observation.headPose)
-    ) {
-      sample.headPose = averagePose(this.observations)
-      sample.headMeasurements = this.observations.map((observation) => ({
-        feature: observation.feature,
-        pose: observation.headPose!,
-      }))
-    }
+    const sample = calibrationSample(
+      this.observations,
+      this.snapshot.target,
+      this.options.headEnabled
+    )
     this.samples.push(sample)
-    if (this.movement && sample.headPose && this.referencePose) {
-      const relative = relativeHeadPose(sample.headPose, this.referencePose)
-      if (relative) {
-        this.movementDirections[this.movement.axis] = Math.sign(
-          relative[this.movement.axis]
-        )
-      }
-    }
-    if (this.pointIndex === 0 && !this.options.validation) {
-      // Collection and the geometry fit must share this stable, averaged head baseline.
-      if (sample.headPose) {
-        this.referencePose = sample.headPose
-      }
-    }
-    if (!this.options.validation && !this.movement) {
+    if (!this.options.validation) {
       this.guide.record(
         this.snapshot.target,
         this.observations.map((reading) => reading.feature)
@@ -448,8 +451,8 @@ export class CalibrationSession {
       !this.options.validation &&
       this.pointIndex === CALIBRATION_TARGETS.length
     ) {
-      this.mapping = fitInitialCalibration(this.samples, this.orientation)
-      if (!this.mapping) {
+      const mapping = fitInitialCalibration(this.samples, this.orientation)
+      if (!mapping) {
         this.updateSnapshot({
           phase: "error",
           instruction:
