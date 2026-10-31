@@ -57,7 +57,8 @@ enum AppleSceneDetector {
     for index in 0..<count {
       let offset = index * 4
       let r = Int(pixels[offset]), g = Int(pixels[offset + 1]), b = Int(pixels[offset + 2])
-      red[index] = r > 110 && r > g * 1.4 && r > b * 1.2 && g < 135 && b < 165
+      red[index] =
+        r > 110 && r * 10 > g * 14 && r * 10 > b * 12 && g < 135 && b < 165
     }
     var visited = [Bool](repeating: false, count: count)
     var queue = [Int]()

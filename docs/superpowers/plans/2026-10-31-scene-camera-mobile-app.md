@@ -18,8 +18,8 @@
 - Keep raw camera frames in native processing; send measurement objects and rendered previews across the React Native boundary.
 - Pin Android USB capture to `io.github.mikimn:droiduvc:0.2.1`; include its Apache notice and document bundled LGPL-2.1-or-later `libusb` obligations for distribution review.
 - Keep data and recordings local; preserve 10-minute/128-MiB session limits, 64-MiB per-video limit, 18,000 gaze rows, and 18,000 hand observations.
-- Use Bun >=1.4.2 as required by the repo. The current shell reports Bun 1.3.14; resolve the toolchain mismatch before claiming successful app builds.
-- Xcode is not installed on this host (`xcode-select -p` points to Command Line Tools), so author iOS code but mark native iOS build verification pending until full Xcode is available.
+- Use Bun >=1.4.4 as required by the repo. Bun 1.4.4 is installed via Homebrew.
+- Xcode 27.2 and the iOS 27.2 SDK are installed at `/Applications/Xcode.app`; `xcode-select` points to Command Line Tools, so use `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for native iOS builds.
 - Do not add or run tests unless requested. Use type checks, lint, native builds, and rendered workflow inspection for verification.
 
 ## Review Focus

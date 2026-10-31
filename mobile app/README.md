@@ -6,7 +6,7 @@ device. The existing web app and backend are not used by this mobile workflow.
 
 ## Setup
 
-Use Bun 1.4.2 or newer and Node 22.1 or newer. Expo Go is not supported because
+Use Bun 1.4.4 or newer and Node 22.13 or newer. Expo Go is not supported because
 the app includes native camera, USB UVC, vision, and video-encoding modules.
 
 ```sh
@@ -71,8 +71,9 @@ camera resources are released when it enters the background.
   preview, and local MP4 encoding.
 - iOS/iPadOS native code uses AVFoundation, Vision hand-pose observations,
   Core Image marker processing, AVPlayer/URLSession stream sources, and
-  AVAssetWriter MP4 encoding. Build and physical-device verification require full
-  Xcode; the current development host only has Command Line Tools.
+  AVAssetWriter MP4 encoding. Xcode 27.2 and the iOS 27.2 SDK are installed on
+  the current host. `xcode-select` points to Command Line Tools, so use
+  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for local builds.
 - Pupil detection is a native dark-ellipse heuristic; it is not the web app's
   OpenCV eye-model implementation. Marker detection is an on-device contrast
   detector for the printed nested-circle marker. Validate accuracy with the

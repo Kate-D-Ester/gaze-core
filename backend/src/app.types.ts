@@ -1,5 +1,5 @@
-import type { auth } from "./lib/auth"
+import type { openAPI } from "better-auth/plugins"
 
 export type AuthOpenApiSchema = Awaited<
-  ReturnType<typeof auth.api.generateOpenAPISchema>
+  ReturnType<ReturnType<typeof openAPI>["endpoints"]["generateOpenAPISchema"]>
 >

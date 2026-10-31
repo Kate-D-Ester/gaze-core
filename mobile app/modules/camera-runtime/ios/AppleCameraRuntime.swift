@@ -129,10 +129,17 @@ final class AppleCameraRuntime: NSObject {
     guard AVCaptureMultiCamSession.isMultiCamSupported else {
       return unsupported("This iPad or iPhone does not support two simultaneous camera streams.")
     }
-    let supportedSets = AVCaptureMultiCamSession.supportedMultiCamDeviceSets
+    let discovery = AVCaptureDevice.DiscoverySession(
+      deviceTypes: Array(Set(cameraDevices.map(\.deviceType))),
+      mediaType: .video,
+      position: .unspecified
+    )
+    let supportedSets = discovery.supportedMultiCamDeviceSets
+    let firstDeviceId = cameraDevices[0].uniqueID
+    let secondDeviceId = cameraDevices[1].uniqueID
     let isSupported = supportedSets.contains { deviceSet in
-      deviceSet.contains { $0.uniqueID == cameraDevices[0].uniqueID }
-        && deviceSet.contains { $0.uniqueID == cameraDevices[1].uniqueID }
+      deviceSet.contains { $0.uniqueID == firstDeviceId }
+        && deviceSet.contains { $0.uniqueID == secondDeviceId }
     }
     return isSupported
       ? ["supported": true]
@@ -196,7 +203,7 @@ final class AppleCameraRuntime: NSObject {
         promise.resolve(nil)
       } catch {
         self.close()
-        promise.reject("CAMERA_PAIR_OPEN_FAILED", error.localizedDescription, error)
+        promise.reject("CAMERA_PAIR_OPEN_FAILED", error.localizedDescription)
       }
     }
   }

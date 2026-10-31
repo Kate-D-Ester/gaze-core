@@ -84,9 +84,10 @@ without obscuring it.
 - UVC USB cameras are supported by Android host stacks on compatible devices. On
   Apple platforms, system UVC camera discovery is available on compatible iPads
   running iPadOS 17 or later; generic UVC on iPhone is not assumed.
-- Local environment inspection found Bun 1.3.14 while this repo declares Bun
-  `>=1.4.2`; Android SDK/platform-tools are installed. No connected Android device
-  was available for hardware checks during design.
+- At design review, the installed Bun version was 1.3.14. The current toolchain
+  check confirms Bun 1.4.4, Xcode 27.2 with the iOS 27.2 SDK, and Android
+  SDK/platform-tools. `xcode-select` points to Command Line Tools, so native iOS
+  builds use `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
 
 ## Approaches
 

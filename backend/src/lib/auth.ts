@@ -26,14 +26,19 @@ export const auth = betterAuth({
   baseURL: process.env.BETTER_AUTH_URL || "http://localhost:4000",
   basePath: "/api/auth",
   trustedOrigins: getFrontendOrigins(),
-  advanced: isProduction
-    ? {
-        defaultCookieAttributes: {
-          sameSite: "none",
-          secure: true,
-        },
-      }
-    : undefined,
+  advanced: {
+    database: {
+      joins: true,
+    },
+    ...(isProduction
+      ? {
+          defaultCookieAttributes: {
+            sameSite: "none",
+            secure: true,
+          },
+        }
+      : {}),
+  },
   session: {
     // Keep users signed in with rolling sessions, but expire after 14 days.
     expiresIn: 60 * 60 * 24 * 14,
@@ -104,7 +109,4 @@ export const auth = betterAuth({
       },
     }),
   ],
-  experimental: {
-    joins: true,
-  },
 });

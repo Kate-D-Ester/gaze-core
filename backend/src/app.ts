@@ -38,8 +38,23 @@ function normalizeAuthOpenApiSchema(
   }
 }
 
+const authOpenApiResponse = await auth.handler(
+  new Request(
+    new URL(
+      `${auth.options.basePath ?? "/api/auth"}/open-api/generate-schema`,
+      process.env.BETTER_AUTH_URL || "http://localhost:4000"
+    )
+  )
+)
+
+if (!authOpenApiResponse.ok) {
+  throw new Error(
+    `Failed to generate Better Auth OpenAPI schema: ${authOpenApiResponse.status}`
+  )
+}
+
 const authOpenApiSchema = normalizeAuthOpenApiSchema(
-  await auth.api.generateOpenAPISchema()
+  (await authOpenApiResponse.json()) as AuthOpenApiSchema
 )
 
 export function createApp() {
