@@ -15,5 +15,8 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     "modules/**/*.ts"
+  ],
+  "exclude": [
+    "src/vision/tracker-page.ts"
   ]
 }

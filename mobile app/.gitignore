@@ -6,3 +6,4 @@ node_modules/
 /modules/*/ios/build/
 .tmp/
 *.tsbuildinfo
+/assets/eye-tracker.html

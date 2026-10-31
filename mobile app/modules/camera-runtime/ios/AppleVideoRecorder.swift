@@ -13,8 +13,9 @@ final class AppleVideoRecorder {
   private var lastPresentationTime = CMTime.invalid
   private var finished = false
   private let queue = DispatchQueue(label: "com.gazecore.scene-camera.video-writer")
+  private let appendSlot = DispatchSemaphore(value: 1)
 
-  init(url: URL, width: Int = 640, height: Int = 480) throws {
+  init(url: URL, width: Int = 640, height: Int = 480, framesPerSecond: Int = 30, bitRate: Int = 650_000) throws {
     self.url = url
     self.width = width
     self.height = height
@@ -25,8 +26,8 @@ final class AppleVideoRecorder {
       AVVideoWidthKey: width,
       AVVideoHeightKey: height,
       AVVideoCompressionPropertiesKey: [
-        AVVideoAverageBitRateKey: 650_000,
-        AVVideoExpectedSourceFrameRateKey: 10,
+        AVVideoAverageBitRateKey: bitRate,
+        AVVideoExpectedSourceFrameRateKey: framesPerSecond,
         AVVideoMaxKeyFrameIntervalDurationKey: 2,
       ],
     ])
@@ -50,8 +51,11 @@ final class AppleVideoRecorder {
   }
 
   func append(_ source: CVPixelBuffer, timestampNs: Int64) {
+    guard appendSlot.wait(timeout: .now()) == .success else { return }
     queue.async { [weak self] in
-      guard let self, !self.finished, self.input.isReadyForMoreMediaData else { return }
+      guard let self else { return }
+      defer { self.appendSlot.signal() }
+      guard !self.finished, self.input.isReadyForMoreMediaData else { return }
       if self.firstTimestampNs == nil { self.firstTimestampNs = timestampNs }
       let relativeNs = max(0, timestampNs - (self.firstTimestampNs ?? timestampNs))
       let presentationTime = CMTime(value: relativeNs, timescale: 1_000_000_000)

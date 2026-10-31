@@ -11,7 +11,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Base64
 import android.view.Surface
+import com.mikimn.droiduvc.StreamFormat
 import com.mikimn.droiduvc.StreamMode
 import com.mikimn.droiduvc.UvcCamera
 import com.mikimn.droiduvc.isUvc
@@ -21,6 +23,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.Executors
+import java.io.ByteArrayOutputStream
 
 object CameraRuntimeRegistry {
   @Volatile var current: CameraRuntimeCoordinator? = null
@@ -53,9 +56,15 @@ class CameraRuntimeCoordinator(
   private val previews = java.util.concurrent.ConcurrentHashMap<String, CameraPreviewView>()
   private val activeFeeds = java.util.concurrent.ConcurrentHashMap<String, CameraFeed>()
   private val activeCamera2Feeds = java.util.concurrent.ConcurrentHashMap<String, Camera2Feed>()
+  private val previewDimensions = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
+  private val previewFrameRates = java.util.concurrent.ConcurrentHashMap<String, Int>()
   private val activeSourceIds = java.util.concurrent.ConcurrentHashMap<String, String>()
   private val liveRoles = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
   private val eyeFrameIds = AtomicLong(0)
+  private val eyeFramePending = AtomicBoolean(false)
+  private val eyeFrameExecutor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "GazeCoreEyeFrames").apply { isDaemon = true }
+  }
   private val sceneFrameIds = AtomicLong(0)
   private val sceneInferenceExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "GazeCoreSceneInference").apply { isDaemon = true }
@@ -63,7 +72,6 @@ class CameraRuntimeCoordinator(
   private val sceneInferencePending = AtomicBoolean(false)
   private val handDetectorErrorSent = AtomicBoolean(false)
   private val videoRecorders = java.util.concurrent.ConcurrentHashMap<String, SurfaceFrameRecorder>()
-  private val lastRecordedAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
   private val recordingSnapshotPending = java.util.concurrent.ConcurrentHashMap<String, AtomicBoolean>()
   private val recordingExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "GazeCoreVideoRecording").apply { isDaemon = true }
@@ -72,13 +80,11 @@ class CameraRuntimeCoordinator(
   @Volatile private var recordingSessionId: String? = null
   private var handLandmarker: HandLandmarkerAdapter? = null
   private var lastHandTimestampMs = 0L
-  private var lastEyeObservationAtNs = 0L
   private var lastSceneObservationAtNs = 0L
   private val permissionPromises = java.util.concurrent.ConcurrentHashMap<Int, Promise>()
   private val permissionAction = "${context.packageName}.CAMERA_RUNTIME_USB_PERMISSION"
   private var usbReceiverRegistered = false
   @Volatile private var closed = false
-  @Volatile private var eyeRegionInsetPercent = 18.0
 
   private val usbReceiver = object : BroadcastReceiver() {
     override fun onReceive(receiverContext: Context, intent: Intent) {
@@ -127,20 +133,17 @@ class CameraRuntimeCoordinator(
 
   fun discoverSources(): List<Map<String, Any>> = catalog.discoverSources()
 
-  fun setEyeRegion(insetPercent: Double) {
-    eyeRegionInsetPercent = insetPercent.coerceIn(4.0, 40.0)
-  }
-
   fun captureSceneSnapshot(sessionId: String): String {
     val view = previews["scene"] ?: throw IllegalStateException("Keep the scene preview visible before capturing a heatmap background.")
-    val bitmap = snapshotOnMainThread(view, 640, 480)
+    val (width, height) = previewDimensions["scene"] ?: (640 to 480)
+    val bitmap = snapshotOnMainThread(view, width, height)
       ?: throw IllegalStateException("Wait for a live scene frame before capturing a heatmap background.")
     val safeId = sessionId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
     val directory = java.io.File(context.filesDir, "recordings").apply { if (!exists()) mkdirs() }
     val file = java.io.File(directory, "$safeId-scene.jpg")
     try {
       file.outputStream().use { stream ->
-        if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, stream)) {
+        if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, stream)) {
           throw IllegalStateException("Could not save a scene-camera snapshot.")
         }
       }
@@ -336,7 +339,12 @@ class CameraRuntimeCoordinator(
           { message -> failure[0] = message },
         )
         activeCamera2Feeds[role] = feed
-        feed.start(640, 480)
+        val configuration = catalog.previewConfiguration(cameraId, role)
+        val size = configuration.size
+        previewDimensions[role] = size.width to size.height
+        previewFrameRates[role] = configuration.framesPerSecond
+        view.setBufferSize(size.width, size.height)
+        feed.start(size.width, size.height, configuration.frameRateRange)
         if (!feed.awaitOpened()) throw IllegalStateException("Android could not open the selected $role camera.")
       }
       "uvc" -> {
@@ -353,14 +361,48 @@ class CameraRuntimeCoordinator(
         try {
           val openedCamera = UvcCamera.open(connection.fileDescriptor)
           camera = openedCamera
-          val mode = openedCamera.supportedModes()
-            .sortedWith(compareBy<StreamMode> { kotlin.math.abs(it.width - 640) + kotlin.math.abs(it.height - 480) }.thenByDescending { it.fps })
-            .firstOrNull()
-            ?: throw IllegalStateException("This UVC camera did not report a renderable MJPEG or YUYV mode.")
+          val supportedModes = openedCamera.supportedModes()
+          if (supportedModes.isEmpty()) {
+            throw IllegalStateException("This UVC camera did not report a renderable MJPEG or YUYV mode.")
+          }
           val previewSurface = view.createSurface()
             ?: throw IllegalStateException("The $role camera preview is not ready.")
           surface = previewSurface
-          val negotiated = openedCamera.start(previewSurface, mode)
+          val candidates = if (role == "scene") {
+            supportedModes.sortedWith(
+              compareByDescending<StreamMode> { it.fps }
+                .thenByDescending { it.width.toLong() * it.height }
+                .thenBy { if (it.format == StreamFormat.MJPEG) 0 else 1 },
+            )
+          } else {
+            supportedModes.sortedWith(
+              compareBy<StreamMode> { kotlin.math.abs(it.width - 640) + kotlin.math.abs(it.height - 480) }
+                .thenByDescending { it.fps }
+                .thenBy { if (it.format == StreamFormat.MJPEG) 0 else 1 },
+            )
+          }
+          var selected: StreamMode? = null
+          var lastError: Exception? = null
+          for (mode in candidates) {
+            try {
+              selected = openedCamera.start(previewSurface, mode)
+              break
+            } catch (error: Exception) {
+              lastError = error
+            }
+          }
+          val negotiated = selected ?: throw lastError ?: IllegalStateException("No advertised camera mode could be started.")
+          previewDimensions[role] = negotiated.width to negotiated.height
+          previewFrameRates[role] = negotiated.fps
+          view.setBufferSize(negotiated.width, negotiated.height)
+          val modesSummary = supportedModes.joinToString { mode ->
+            "${mode.format} ${mode.width}x${mode.height}@${mode.fps}"
+          }
+          android.util.Log.i(
+            "GazeCoreUvc",
+            "${device.productName ?: "USB camera ${device.deviceId}"}: modes=$modesSummary; " +
+              "negotiated=${negotiated.format} ${negotiated.width}x${negotiated.height}@${negotiated.fps}",
+          )
           activeFeeds[role] = UvcFeed(connection, openedCamera, previewSurface, negotiated)
           uvcFirstFrameLatches[role] = firstFrames
           emitSourceState(role, sourceId, "connecting", negotiated.width, negotiated.height, negotiated.fps)
@@ -382,6 +424,10 @@ class CameraRuntimeCoordinator(
           url,
           surface,
           { onPreviewFrame(role, view) },
+          { width, height ->
+            previewDimensions[role] = width to height
+            view.setBufferSize(width, height)
+          },
           { message ->
             liveRoles.remove(role)
             emitSourceState(role, sourceId, "reconnecting")
@@ -394,6 +440,8 @@ class CameraRuntimeCoordinator(
           },
         )
         activeFeeds[role] = feed
+        previewDimensions.putIfAbsent(role, 640 to 480)
+        previewFrameRates.putIfAbsent(role, 60)
         feed.start()
       }
       else -> throw IllegalStateException("The selected camera source is unsupported.")
@@ -428,7 +476,7 @@ class CameraRuntimeCoordinator(
       emitSourceState(role, sourceId, "live")
     }
     recordPreviewFrame(role, view)
-    if (role == "eye") emitEyeObservation(view)
+    if (role == "eye") emitEyeFrame(view)
     if (role == "scene") emitSceneObservation(view)
   }
 
@@ -447,7 +495,10 @@ class CameraRuntimeCoordinator(
     try {
       for (role in listOf("eye", "scene")) {
         val file = java.io.File(directory, "$safeId-$role.mp4")
-        created[role] = SurfaceFrameRecorder(file, 640, 480)
+        val (width, height) = if (role == "scene") previewDimensions[role] ?: (640 to 480) else (640 to 480)
+        val framesPerSecond = previewFrameRates[role] ?: 30
+        val bitRate = recordingBitRate(width, height, framesPerSecond)
+        created[role] = SurfaceFrameRecorder(file, width, height, framesPerSecond, bitRate)
       }
     } catch (error: Exception) {
       created.values.forEach { runCatching { it.close() } }
@@ -456,9 +507,7 @@ class CameraRuntimeCoordinator(
     videoRecorders.putAll(created)
     recordingSessionId = safeId
     recordingStartedAtMs = startedAt
-    lastRecordedAtMs.clear()
     created.forEach { (role, _) ->
-      lastRecordedAtMs[role] = 0L
       recordingSnapshotPending[role] = AtomicBoolean(false)
     }
     return mapOf("sessionId" to safeId, "startedAtMs" to startedAt, "startedAtNs" to startedAtNs, "mimeType" to "video/mp4")
@@ -468,7 +517,6 @@ class CameraRuntimeCoordinator(
     if (videoRecorders.isEmpty()) return emptyList()
     val recorders = videoRecorders.toMap()
     videoRecorders.clear()
-    lastRecordedAtMs.clear()
     recordingSnapshotPending.clear()
     recordingSessionId = null
     val artifacts = recorders.mapNotNull { (role, recorder) ->
@@ -489,7 +537,6 @@ class CameraRuntimeCoordinator(
   private fun recordPreviewFrame(role: String, view: CameraPreviewView) {
     val recorder = videoRecorders[role] ?: return
     val now = SystemClock.elapsedRealtime()
-    if (now - (lastRecordedAtMs[role] ?: 0L) < 100L) return
     if (now - recordingStartedAtMs >= 10 * 60 * 1000L || recorder.outputSizeBytes() >= 64L * 1024 * 1024) {
       val sessionId = recordingSessionId
       val artifacts = stopRecording("limit")
@@ -498,9 +545,9 @@ class CameraRuntimeCoordinator(
     }
     val pending = recordingSnapshotPending[role] ?: return
     if (!pending.compareAndSet(false, true)) return
-    lastRecordedAtMs[role] = now
     recordingExecutor.execute {
-      val bitmap = snapshotOnMainThread(view, 640, 480)
+      val (width, height) = if (role == "scene") previewDimensions[role] ?: (640 to 480) else (640 to 480)
+      val bitmap = snapshotOnMainThread(view, width, height)
       try {
         if (bitmap != null && videoRecorders[role] === recorder) recorder.append(bitmap)
       } catch (error: Exception) {
@@ -526,43 +573,34 @@ class CameraRuntimeCoordinator(
     return result[0]
   }
 
-  private fun emitEyeObservation(view: CameraPreviewView) {
+  private fun recordingBitRate(width: Int, height: Int, framesPerSecond: Int): Int =
+    (width.toLong() * height * framesPerSecond / 8L).coerceIn(650_000L, 20_000_000L).toInt()
+
+  private fun emitEyeFrame(view: CameraPreviewView) {
     val timestampNs = SystemClock.elapsedRealtimeNanos()
-    if (timestampNs - lastEyeObservationAtNs < 125_000_000L) return
-    lastEyeObservationAtNs = timestampNs
-    val bitmap = view.snapshot(160, 120) ?: return
-    try {
-      val pixels = IntArray(bitmap.width * bitmap.height)
-      bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-      val pupil = PupilDetector.detect(pixels, bitmap.width, bitmap.height, eyeRegionInsetPercent)
-      val tracking = pupil != null && pupil.confidence >= 0.4
-      val observation = mutableMapOf<String, Any?>(
-        "frameId" to eyeFrameIds.incrementAndGet(),
-        "timestampNs" to timestampNs,
-        "width" to bitmap.width,
-        "height" to bitmap.height,
-        "pupil" to pupil?.let {
-          mapOf(
-            "x" to it.x,
-            "y" to it.y,
-            "major" to it.major,
-            "minor" to it.minor,
-            "angle" to it.angle,
-            "confidence" to it.confidence,
-          )
-        },
-        "gazeFeature" to if (tracking && pupil != null) {
-          mapOf(
-            "x" to ((pupil.x / bitmap.width) - 0.5) * 2.0,
-            "y" to ((pupil.y / bitmap.height) - 0.5) * 2.0,
-          )
-        } else null,
-        "status" to if (tracking) "tracking" else "lost",
-      )
-      if (!tracking) observation["lossReason"] = "No stable pupil shape found in the eye camera frame."
-      sendEvent(mapOf("type" to "eye-observation", "observation" to observation))
-    } finally {
-      bitmap.recycle()
+    if (!eyeFramePending.compareAndSet(false, true)) return
+    val bitmap = snapshotOnMainThread(view, 640, 480)
+    if (bitmap == null) {
+      eyeFramePending.set(false)
+      return
+    }
+    val frameId = eyeFrameIds.incrementAndGet()
+    eyeFrameExecutor.execute {
+      try {
+        val jpeg = ByteArrayOutputStream()
+        if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, jpeg)) return@execute
+        sendEvent(mapOf(
+          "type" to "eye-frame",
+          "frameId" to frameId,
+          "timestampNs" to timestampNs,
+          "width" to bitmap.width,
+          "height" to bitmap.height,
+          "jpegBase64" to Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP),
+        ))
+      } finally {
+        bitmap.recycle()
+        eyeFramePending.set(false)
+      }
     }
   }
 
@@ -636,6 +674,8 @@ class CameraRuntimeCoordinator(
     val sources = activeSourceIds.toMap()
     activeCamera2Feeds.clear()
     activeFeeds.clear()
+    previewDimensions.clear()
+    previewFrameRates.clear()
     activeSourceIds.clear()
     liveRoles.clear()
     uvcFirstFrameLatches.clear()
@@ -650,6 +690,8 @@ class CameraRuntimeCoordinator(
   private fun closeRole(role: String) {
     activeCamera2Feeds.remove(role)?.close()
     activeFeeds.remove(role)?.close()
+    previewDimensions.remove(role)
+    previewFrameRates.remove(role)
     val sourceId = activeSourceIds.remove(role)
     liveRoles.remove(role)
     if (sourceId != null) emitSourceState(role, sourceId, "disconnected")

@@ -20,6 +20,7 @@ class NetworkStreamFeed(
   private val streamUrl: String,
   private val surface: Surface,
   private val onFrame: () -> Unit,
+  private val onDimensions: (Int, Int) -> Unit,
   private val onRetry: (String) -> Unit,
   private val onFailure: (String) -> Unit,
 ) : CameraFeed {
@@ -27,6 +28,7 @@ class NetworkStreamFeed(
   private val mainHandler = Handler(Looper.getMainLooper())
   @Volatile private var connection: HttpURLConnection? = null
   @Volatile private var player: MediaPlayer? = null
+  @Volatile private var lastDimensions: Pair<Int, Int>? = null
   private var readerThread: Thread? = null
 
   fun start() {
@@ -98,6 +100,7 @@ class NetworkStreamFeed(
       val bitmap = BitmapFactory.decodeByteArray(frame, 0, frame.size)
         ?: continue
       try {
+        reportDimensions(bitmap.width, bitmap.height)
         val canvas = surface.lockCanvas(null)
         try {
           canvas.drawColor(android.graphics.Color.BLACK)
@@ -154,8 +157,12 @@ class NetworkStreamFeed(
         nextPlayer.setSurface(surface)
         nextPlayer.isLooping = true
         nextPlayer.setOnPreparedListener { mediaPlayer ->
-          if (!stopped.get()) mediaPlayer.start()
+          if (!stopped.get()) {
+            reportDimensions(mediaPlayer.videoWidth, mediaPlayer.videoHeight)
+            mediaPlayer.start()
+          }
         }
+        nextPlayer.setOnVideoSizeChangedListener { _, width, height -> reportDimensions(width, height) }
         nextPlayer.setOnInfoListener { _, what, _ ->
           if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && !stopped.get()) onFrame()
           false
@@ -170,6 +177,15 @@ class NetworkStreamFeed(
         player = null
         if (!stopped.get()) onFailure(error.message ?: "Android could not play this video URL.")
       }
+    }
+  }
+
+  private fun reportDimensions(width: Int, height: Int) {
+    if (width <= 0 || height <= 0) return
+    val dimensions = width to height
+    if (lastDimensions != dimensions) {
+      lastDimensions = dimensions
+      onDimensions(width, height)
     }
   }
 

@@ -14,19 +14,22 @@
     }
   },
   "scripts": {
-    "dev": "expo start --dev-client",
-    "start": "expo start --dev-client",
-    "android": "expo run:android",
-    "ios": "expo run:ios",
+    "preprebuild": "bun run scripts/build-eye-tracker.ts",
+    "dev": "bun run scripts/build-eye-tracker.ts && expo start --dev-client",
+    "start": "bun run scripts/build-eye-tracker.ts && expo start --dev-client",
+    "android": "bun run scripts/build-eye-tracker.ts && expo run:android",
+    "ios": "bun run scripts/build-eye-tracker.ts && expo run:ios",
     "prebuild": "expo prebuild",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
-    "build:android": "expo run:android --variant release",
-    "build:ios": "expo run:ios --configuration Release"
+    "build:android": "bun run scripts/build-eye-tracker.ts && expo run:android --variant release",
+    "build:ios": "bun run scripts/build-eye-tracker.ts && expo run:ios --configuration Release"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
+    "@expo/dom-webview": "~58.0.2",
     "expo": "^58.0.0",
+    "expo-asset": "~58.0.19",
     "expo-build-properties": "~58.0.12",
     "expo-dev-client": "~58.0.18",
     "expo-file-system": "~58.0.13",

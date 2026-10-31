@@ -53,7 +53,6 @@ export const cameraRuntime: CameraRuntime = {
   canOpenPair: (eye, scene) => getNativeModule().canOpenPair(eye, scene),
   openPair: (input) => getNativeModule().openPair(input),
   close: () => getNativeModule().close(),
-  setEyeRegion: (insetPercent) => getNativeModule().setEyeRegion(insetPercent),
   captureSceneSnapshot: (sessionId) => getNativeModule().captureSceneSnapshot(sessionId),
   startRecording: (sessionId) => getNativeModule().startRecording(sessionId),
   stopRecording: (reason) => getNativeModule().stopRecording(reason ?? "user"),

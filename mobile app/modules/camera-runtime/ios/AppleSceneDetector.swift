@@ -8,6 +8,7 @@ struct AppleHandObservation {
 }
 
 enum AppleSceneDetector {
+  private static let imageContext = CIContext(options: [.cacheIntermediates: false])
   private static let jointNames: [VNHumanHandPoseObservation.JointName] = [
     .wrist,
     .thumbCMC, .thumbMP, .thumbIP, .thumbTip,
@@ -20,7 +21,12 @@ enum AppleSceneDetector {
   static func hands(in buffer: CVPixelBuffer) throws -> [AppleHandObservation] {
     let request = VNDetectHumanHandPoseRequest()
     request.maximumHandCount = 2
-    try VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up, options: [:]).perform([request])
+    let source = CIImage(cvPixelBuffer: buffer)
+    let sourceMaxDimension = Double(max(CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer)))
+    let scale = min(1.0, 640.0 / sourceMaxDimension)
+    let resized = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    guard let image = imageContext.createCGImage(resized, from: resized.extent) else { return [] }
+    try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
     return (request.results ?? []).compactMap { observation in
       let points = jointNames.compactMap { name -> [String: Double]? in
         guard let point = try? observation.recognizedPoint(name), point.confidence >= 0.1 else { return nil }
@@ -40,7 +46,7 @@ enum AppleSceneDetector {
     let width = min(480, sourceWidth)
     let height = max(1, Int(Double(sourceHeight) * Double(width) / Double(sourceWidth)))
     let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-    guard let image = CIContext(options: [.cacheIntermediates: false]).createCGImage(ciImage, from: ciImage.extent),
+    guard let image = imageContext.createCGImage(ciImage, from: ciImage.extent),
       let context = CGContext(
         data: nil,
         width: width,

@@ -40,8 +40,26 @@ export type EyeObservation = {
     angle: number
     confidence: number
   } | null
+  candidate?: {
+    x: number
+    y: number
+    major: number
+    minor: number
+    angle: number
+    confidence: number
+  } | null
   gazeFeature: { x: number; y: number } | null
-  status: "acquiring" | "tracking" | "lost"
+  roi?: { x: number; y: number; width: number; height: number }
+  model?: {
+    x: number
+    y: number
+    radius: number
+    samples: number
+    coverage: number
+    ready: boolean
+    progress: number
+  } | null
+  status: "acquiring" | "tracking" | "reacquiring" | "lost"
   lossReason?: string
 }
 
@@ -74,6 +92,14 @@ export type CameraRuntimeEvent =
       fps?: number
     }
   | { type: "eye-observation"; observation: EyeObservation }
+  | {
+      type: "eye-frame"
+      frameId: number
+      timestampNs: number
+      width: number
+      height: number
+      jpegBase64: string
+    }
   | { type: "scene-observation"; observation: SceneObservation }
   | {
       type: "recording-stopped"
@@ -101,7 +127,6 @@ export type CameraRuntime = {
   ): Promise<{ supported: boolean; reason?: string }>
   openPair(input: { eye: CameraSource; scene: CameraSource }): Promise<void>
   close(): Promise<void>
-  setEyeRegion(insetPercent: number): Promise<void>
   captureSceneSnapshot(sessionId: string): Promise<string>
   startRecording(sessionId: string): Promise<{ sessionId: string; mimeType: string; startedAtMs?: number; startedAtNs?: number }>
   stopRecording(reason?: string): Promise<VideoArtifact[]>

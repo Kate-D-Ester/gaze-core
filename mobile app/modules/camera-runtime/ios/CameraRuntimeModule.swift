@@ -53,10 +53,6 @@ public final class CameraRuntimeModule: Module {
       self.cameraRuntime?.close()
     }
 
-    AsyncFunction("setEyeRegion") { (insetPercent: Double) in
-      self.cameraRuntime?.setEyeRegion(insetPercent: insetPercent)
-    }
-
     AsyncFunction("captureSceneSnapshot") { (sessionId: String) throws -> String in
       guard let runtime = self.cameraRuntime else {
         throw CameraRuntimeError("Camera runtime is not ready.")

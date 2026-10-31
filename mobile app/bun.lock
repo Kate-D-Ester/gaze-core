@@ -5,8 +5,10 @@
     "": {
       "name": "gazecore-scene-mobile",
       "dependencies": {
+        "@expo/dom-webview": "~58.0.2",
         "@react-native-async-storage/async-storage": "2.2.0",
         "expo": "^58.0.0",
+        "expo-asset": "~58.0.19",
         "expo-build-properties": "~58.0.12",
         "expo-dev-client": "~58.0.18",
         "expo-file-system": "~58.0.13",

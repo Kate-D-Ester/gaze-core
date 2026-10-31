@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Range
 import android.view.Surface
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -31,7 +32,7 @@ class Camera2Feed(
   @Volatile private var closed = false
 
   @SuppressLint("MissingPermission")
-  fun start(width: Int, height: Int) {
+  fun start(width: Int, height: Int, frameRateRange: Range<Int>) {
     surfaceTexture.setDefaultBufferSize(width, height)
     surface = Surface(surfaceTexture)
     manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
@@ -55,6 +56,7 @@ class Camera2Feed(
                 addTarget(target)
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, frameRateRange)
               }
               value.setRepeatingRequest(request.build(), null, handler)
               opened.countDown()

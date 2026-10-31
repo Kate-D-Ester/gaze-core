@@ -12,6 +12,9 @@ import {
   View,
 } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
+import { Asset } from "expo-asset"
+import { WebView } from "@expo/dom-webview"
+import type { DomWebViewRef } from "@expo/dom-webview"
 import {
   CameraPreview,
   cameraRuntime,
@@ -28,6 +31,9 @@ import type {
   VideoArtifact,
 } from "../cameras/types"
 import { createStreamSource } from "../cameras/network/stream-url"
+import { EyeRegionEditor } from "./EyeRegionEditor"
+import { EyeTrackingOverlay } from "./EyeTrackingOverlay"
+import type { CameraTransform } from "../../../frontend/apps/web/src/features/eye-tracking/camera-transform.types"
 import {
   estimateOnePoint,
   fitCalibration,
@@ -133,9 +139,24 @@ function SceneAppContent() {
   const [isConnecting, setIsConnecting] = useState(false)
   const [eyeObservation, setEyeObservation] = useState<ReceivedEye | null>(null)
   const [sceneObservation, setSceneObservation] = useState<ReceivedScene | null>(null)
-  const [modelSamples, setModelSamples] = useState<Point[]>([])
   const [modelLocked, setModelLocked] = useState(false)
-  const [roiInset, setRoiInset] = useState(18)
+  const [eyeRegion, setEyeRegion] = useState({ x: 48, y: 36, width: 544, height: 408 })
+  const [eyeTransform, setEyeTransform] = useState<CameraTransform>({ rotation: 0, mirrorX: false, mirrorY: false })
+  const [thresholdMode, setThresholdMode] = useState<"auto" | "manual">("auto")
+  const [threshold, setThreshold] = useState(50)
+  const [cameraFov, setCameraFov] = useState(45)
+  const [cameraFovText, setCameraFovText] = useState("45")
+  const [eyeRadiusMm, setEyeRadiusMm] = useState(12)
+  const [eyeRadiusText, setEyeRadiusText] = useState("12")
+  const [trackerAssetUri, setTrackerAssetUri] = useState<string | null>(null)
+  const trackerViewRef = useRef<DomWebViewRef>(null)
+  const trackerReadyRef = useRef(false)
+  const latestEyeFrameRef = useRef<Extract<CameraRuntimeEvent, { type: "eye-frame" }> | null>(null)
+  const modelLockedRef = useRef(false)
+  const eyeRegionRef = useRef(eyeRegion)
+  const eyeTransformRef = useRef(eyeTransform)
+  const trackingSettingsRef = useRef({ thresholdMode, threshold, cameraFov, eyeRadiusMm })
+  const [trackerMessage, setTrackerMessage] = useState("")
   const [method, setMethod] = useState<CalibrationMethod>("fingertip")
   const [calibrationSamples, setCalibrationSamples] = useState<CalibrationSample[]>([])
   const [validationSamples, setValidationSamples] = useState<CalibrationSample[]>([])
@@ -161,9 +182,85 @@ function SceneAppContent() {
   useEffect(() => { calibrationRef.current = calibration }, [calibration])
   useEffect(() => { offsetRef.current = offset }, [offset])
   useEffect(() => { cameraDelayRef.current = cameraDelayMs }, [cameraDelayMs])
-  useEffect(() => { void cameraRuntime.setEyeRegion(roiInset) }, [roiInset])
+  eyeRegionRef.current = eyeRegion
+  eyeTransformRef.current = eyeTransform
+  trackingSettingsRef.current = { thresholdMode, threshold, cameraFov, eyeRadiusMm }
+  modelLockedRef.current = modelLocked
 
-  const eyeReady = modelLocked && eyeObservation?.value.status === "tracking"
+  const sendTrackerMessage = (value: Record<string, unknown>) => {
+    const encoded = JSON.stringify(value)
+    trackerViewRef.current?.injectJavaScript(
+      `window.gazeCoreTracker?.message(${encoded}); true;`,
+    )
+  }
+
+  const configureTracker = () => sendTrackerMessage({
+    type: "configure",
+    settings: {
+      format: "spatial",
+      roi: eyeRegionRef.current,
+      threshold: trackingSettingsRef.current.threshold,
+      thresholdMode: trackingSettingsRef.current.thresholdMode,
+      fov: trackingSettingsRef.current.cameraFov,
+      radiusMm: trackingSettingsRef.current.eyeRadiusMm,
+      corners: null,
+      locked: modelLockedRef.current,
+    },
+    transform: eyeTransformRef.current,
+  })
+
+  const rotateEyeCamera = (delta: -90 | 90) => {
+    const nextTransform = {
+      ...eyeTransform,
+      rotation: (eyeTransform.rotation + delta + 360) % 360,
+    }
+    setEyeRegion((current) => transformEyeRegion(current, eyeTransform, nextTransform))
+    setEyeTransform(nextTransform)
+  }
+
+  const toggleEyeMirror = (axis: "mirrorX" | "mirrorY") => {
+    const nextTransform = { ...eyeTransform, [axis]: !eyeTransform[axis] }
+    setEyeRegion((current) => transformEyeRegion(current, eyeTransform, nextTransform))
+    setEyeTransform(nextTransform)
+  }
+
+  const acceptEyeObservationRef = useRef<(observation: EyeObservation) => void>(() => undefined)
+  acceptEyeObservationRef.current = (observation) => {
+    const received = { value: observation, receivedAt: Date.now() }
+    setEyeObservation(received)
+    const session = sessionRef.current
+    if (!recordingRef.current || !session) return
+    const next = appendObservedFrame(session, received, sceneObservationRef.current, calibrationRef.current, offsetRef.current, cameraDelayRef.current)
+    if (next === session) return
+    sessionRef.current = next
+    setActiveSession(next)
+    if (!next.stoppedAt || session.stoppedAt) return
+    recordingRef.current = false
+    setIsRecording(false)
+    setNotice("The gaze-data limit was reached. Finalizing camera video files.")
+    void cameraRuntime.stopRecording("session-limit").then((videos) => {
+      const final = { ...(sessionRef.current ?? next), videos: mergeVideos((sessionRef.current ?? next).videos, videos) }
+      sessionRef.current = final
+      setActiveSession(final)
+    }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not finalize camera videos."))
+  }
+
+  useEffect(() => {
+    let active = true
+    void Asset.fromModule(require("../../assets/eye-tracker.html"))
+      .downloadAsync()
+      .then((asset) => {
+        if (active && asset.localUri) setTrackerAssetUri(asset.localUri)
+      })
+      .catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not load the bundled eye tracker."))
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (trackerReadyRef.current) configureTracker()
+  }, [eyeRegion, eyeTransform, modelLocked, thresholdMode, threshold, cameraFov, eyeRadiusMm])
+
+  const eyeReady = modelLocked && eyeObservation?.value.model?.ready === true && eyeObservation?.value.status === "tracking"
   const mappedGaze = useMemo(() => {
     const feature = eyeObservation?.value.gazeFeature
     if (!calibration || !feature || eyeObservation?.value.status !== "tracking") return null
@@ -202,27 +299,20 @@ function SceneAppContent() {
         setStatuses((current) => ({ ...current, [event.role]: event.status }))
         return
       }
-      if (event.type === "eye-observation") {
-        const received = { value: event.observation, receivedAt: Date.now() }
-        setEyeObservation(received)
-        const session = sessionRef.current
-        if (recordingRef.current && session) {
-          const next = appendObservedFrame(session, received, sceneObservationRef.current, calibrationRef.current, offsetRef.current, cameraDelayRef.current)
-          if (next !== session) {
-            sessionRef.current = next
-            setActiveSession(next)
-            if (next.stoppedAt && !session.stoppedAt) {
-              recordingRef.current = false
-              setIsRecording(false)
-              setNotice("The gaze-data limit was reached. Finalizing camera video files.")
-              void cameraRuntime.stopRecording("session-limit").then((videos) => {
-                const final = { ...(sessionRef.current ?? next), videos: mergeVideos((sessionRef.current ?? next).videos, videos) }
-                sessionRef.current = final
-                setActiveSession(final)
-              }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not finalize camera videos."))
-            }
-          }
+      if (event.type === "eye-frame") {
+        latestEyeFrameRef.current = event
+        if (trackerReadyRef.current) {
+          sendTrackerMessage({
+            type: "frame",
+            frameId: event.frameId,
+            timestampNs: event.timestampNs,
+            jpegBase64: event.jpegBase64,
+          })
         }
+        return
+      }
+      if (event.type === "eye-observation") {
+        acceptEyeObservationRef.current(event.observation)
         return
       }
       if (event.type === "scene-observation") {
@@ -260,6 +350,35 @@ function SceneAppContent() {
       void cameraRuntime.close()
     }
   }, [])
+
+  const onTrackerMessage = (event: { nativeEvent: { data: string } }) => {
+    try {
+      const message = JSON.parse(event.nativeEvent.data) as {
+        type: "ready" | "frame" | "error"
+        message?: string
+      } & Partial<EyeObservation>
+      if (message.type === "ready") {
+        trackerReadyRef.current = true
+        setTrackerMessage("")
+        configureTracker()
+        const latest = latestEyeFrameRef.current
+        if (latest) {
+          sendTrackerMessage({
+            type: "frame",
+            frameId: latest.frameId,
+            timestampNs: latest.timestampNs,
+            jpegBase64: latest.jpegBase64,
+          })
+        }
+      } else if (message.type === "frame") {
+        acceptEyeObservationRef.current(message as EyeObservation)
+      } else if (message.type === "error") {
+        setTrackerMessage(message.message ?? "Eye tracking failed.")
+      }
+    } catch (error) {
+      setTrackerMessage(error instanceof Error ? error.message : "Could not read an eye tracker result.")
+    }
+  }
 
   useEffect(() => {
     if (!isRecording) return
@@ -372,17 +491,6 @@ function SceneAppContent() {
     } finally {
       setIsConnecting(false)
     }
-  }
-
-  const captureEyeModelSample = () => {
-    const eye = eyeObservation?.value
-    if (!eye || Date.now() - (eyeObservation?.receivedAt ?? 0) > 250 || eye.status !== "tracking" || !eye.gazeFeature) {
-      setNotice("Wait for a fresh, clear pupil before capturing a sample.")
-      return
-    }
-    setModelSamples((current) => [...current, [eye.gazeFeature!.x, eye.gazeFeature!.y]])
-    setModelLocked(false)
-    setNotice("Pupil sample captured. Look in another direction and capture again.")
   }
 
   const captureCalibrationPoint = (
@@ -589,7 +697,7 @@ function SceneAppContent() {
   const canContinue = stageIndex === 0
     ? statuses.eye === "live"
     : stageIndex === 2
-      ? modelSamples.length >= 3 && modelLocked
+      ? eyeReady
       : stageIndex === 3
         ? statuses.eye === "live" && statuses.scene === "live"
         : stageIndex === 4
@@ -607,6 +715,24 @@ function SceneAppContent() {
   const previewStatus = statuses[previewRole]
   const secondaryStatus = statuses[secondaryRole]
   const secondaryObservation = secondaryRole === "eye" ? eyeObservation : null
+  const eyeFrameWidth = eyeObservation?.value.width ?? (eyeTransform.rotation % 180 === 0 ? 640 : 480)
+  const eyeFrameHeight = eyeObservation?.value.height ?? (eyeTransform.rotation % 180 === 0 ? 480 : 640)
+  const eyeAspect = eyeFrameWidth / eyeFrameHeight
+  const eyeOutputWidth = Math.max(1, Math.min(previewSize.width, previewSize.height * eyeAspect))
+  const eyeOutputHeight = eyeOutputWidth / eyeAspect
+  const eyeInputWidth = eyeTransform.rotation % 180 === 0 ? eyeOutputWidth : eyeOutputHeight
+  const eyeInputHeight = eyeTransform.rotation % 180 === 0 ? eyeOutputHeight : eyeOutputWidth
+  const eyeOutputLeft = (previewSize.width - eyeOutputWidth) / 2
+  const eyeOutputTop = (previewSize.height - eyeOutputHeight) / 2
+  const eyeInputLeft = (previewSize.width - eyeInputWidth) / 2
+  const eyeInputTop = (previewSize.height - eyeInputHeight) / 2
+  const eyePreviewStyle = eyeTransform.rotation !== 0 || eyeTransform.mirrorX || eyeTransform.mirrorY
+    ? { transform: [
+        { scaleX: eyeTransform.mirrorX ? -1 : 1 },
+        { scaleY: eyeTransform.mirrorY ? -1 : 1 },
+        { rotate: `${eyeTransform.rotation}deg` },
+      ] }
+    : undefined
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -651,7 +777,30 @@ function SceneAppContent() {
                 height: Math.max(1, event.nativeEvent.layout.height),
               })}
             >
-              <CameraPreview role={previewRole} mirror={previewRole === "eye"} style={StyleSheet.absoluteFill} />
+              {previewRole === "eye" ? (
+                <>
+                  <View style={{ position: "absolute", left: eyeInputLeft, top: eyeInputTop, width: eyeInputWidth, height: eyeInputHeight }}>
+                    <CameraPreview role="eye" mirror={false} style={[StyleSheet.absoluteFill, eyePreviewStyle]} />
+                  </View>
+                  <View style={{ position: "absolute", left: eyeOutputLeft, top: eyeOutputTop, width: eyeOutputWidth, height: eyeOutputHeight }}>
+                    {eyeObservation ? <EyeTrackingOverlay
+                      observation={eyeObservation.value}
+                      width={eyeFrameWidth}
+                      height={eyeFrameHeight}
+                      showRegion={stageIndex !== 1}
+                    /> : null}
+                    {stageIndex === 1 ? <EyeRegionEditor
+                      region={eyeRegion}
+                      frameWidth={eyeFrameWidth}
+                      frameHeight={eyeFrameHeight}
+                      previewWidth={eyeOutputWidth}
+                      previewHeight={eyeOutputHeight}
+                      observation={eyeObservation?.value ?? null}
+                      onCommit={setEyeRegion}
+                    /> : null}
+                  </View>
+                </>
+              ) : <CameraPreview role="scene" mirror={false} style={StyleSheet.absoluteFill} />}
               {mappedGaze && stageIndex === 5 ? (
                 <View pointerEvents="none" style={[
                   styles.gazeDot,
@@ -677,15 +826,25 @@ function SceneAppContent() {
                   <Text style={styles.emptyPreviewText}>No camera connected</Text>
                 </View>
               ) : null}
-              <Pressable
+              {stageIndex === 4 || stageIndex === 5 ? <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={stageIndex === 4 ? "Capture gaze point at this scene location" : "Capture validation point at this scene location"}
                 onPress={onScenePreviewPress}
                 style={StyleSheet.absoluteFill}
-              />
+              /> : null}
             </View>
             {stageIndex >= 3 ? <View style={styles.eyeTile}>
-              <View style={styles.eyePreview}><CameraPreview role={secondaryRole} mirror={secondaryRole === "eye"} style={StyleSheet.absoluteFill} /></View>
+              <View style={styles.eyePreview}>
+                <CameraPreview role={secondaryRole} mirror={false} style={[StyleSheet.absoluteFill, secondaryRole === "eye" ? eyePreviewStyle : undefined]} />
+                {secondaryRole === "eye" && secondaryObservation ? <EyeTrackingOverlay
+                  observation={secondaryObservation.value}
+                  width={secondaryObservation.value.width}
+                  height={secondaryObservation.value.height}
+                  showRegion={false}
+                  showModel={false}
+                  showStatus={false}
+                /> : null}
+              </View>
               <View style={styles.eyeTileCopy}>
                 <Text style={styles.eyeTileTitle}>{secondaryRole === "eye" ? "Eye camera" : "Scene camera"}</Text>
                 <Text style={styles.eyeTileStatus}>{secondaryObservation?.value.status === "tracking"
@@ -728,27 +887,86 @@ function SceneAppContent() {
 
             {stageIndex === 1 ? (
               <View style={styles.sourceCard}>
-                <Text style={styles.sectionLabel}>EYE REGION · {roiInset}% INSET</Text>
-                <Text style={styles.bodyText}>Move the crop to include the complete eye and keep reflections near the center.</Text>
-                <View style={styles.roiAdjuster}>
-                  <Pressable style={styles.smallButton} accessibilityRole="button" accessibilityLabel="Widen eye region" onPress={() => setRoiInset((value) => Math.max(4, value - 2))}><Text style={styles.smallButtonText}>−</Text></Pressable>
-                  <View style={styles.roiBox}><Text style={styles.roiText}>EYE REGION</Text></View>
-                  <Pressable style={styles.smallButton} accessibilityRole="button" accessibilityLabel="Narrow eye region" onPress={() => setRoiInset((value) => Math.min(40, value + 2))}><Text style={styles.smallButtonText}>+</Text></Pressable>
+                <Text style={styles.sectionLabel}>EYE REGION</Text>
+                <Text style={styles.bodyText}>Drag inside the box to move it. Drag a handle to resize, or drag outside to draw a new region.</Text>
+                <View style={styles.buttonRow}>
+                  <ActionButton label="Full frame" subtle onPress={() => setEyeRegion({ x: 0, y: 0, width: eyeFrameWidth, height: eyeFrameHeight })} />
+                  <ActionButton label="Reset" subtle onPress={() => setEyeRegion({
+                    x: Math.round(eyeFrameWidth * 0.075),
+                    y: Math.round(eyeFrameHeight * 0.075),
+                    width: Math.round(eyeFrameWidth * 0.85),
+                    height: Math.round(eyeFrameHeight * 0.85),
+                  })} />
                 </View>
-                <View style={styles.noticeCard}><Text style={styles.noticeText}>Pupil status: {eyeObservation?.value.status === "tracking" ? "tracking" : eyeObservation?.value.lossReason ?? "waiting for eye frames"}</Text></View>
+                <Text style={styles.sectionLabel}>CAMERA ORIENTATION</Text>
+                <View style={styles.buttonRow}>
+                  <ActionButton label="↶ 90°" subtle onPress={() => rotateEyeCamera(-90)} />
+                  <ActionButton label="↷ 90°" subtle onPress={() => rotateEyeCamera(90)} />
+                  <ActionButton label="Reset" subtle onPress={() => setEyeTransform({ rotation: 0, mirrorX: false, mirrorY: false })} />
+                </View>
+                <View style={styles.buttonRow}>
+                  <ActionButton label={eyeTransform.mirrorX ? "Unmirror ↔" : "Mirror ↔"} subtle onPress={() => toggleEyeMirror("mirrorX")} />
+                  <ActionButton label={eyeTransform.mirrorY ? "Unflip ↕" : "Flip ↕"} subtle onPress={() => toggleEyeMirror("mirrorY")} />
+                </View>
+                <Text style={styles.sectionLabel}>PUPIL DETECTION</Text>
+                <View style={styles.chipRow}>
+                  <MethodChip label="Auto threshold" selected={thresholdMode === "auto"} onPress={() => setThresholdMode("auto")} />
+                  <MethodChip label="Manual" selected={thresholdMode === "manual"} onPress={() => setThresholdMode("manual")} />
+                </View>
+                {thresholdMode === "manual" ? <View style={styles.offsetRow}>
+                  <Text style={styles.offsetLabel}>THRESHOLD</Text>
+                  <Pressable style={styles.smallButton} onPress={() => setThreshold((value) => Math.max(0, value - 5))}><Text style={styles.smallButtonText}>−</Text></Pressable>
+                  <Text style={styles.offsetValue}>{threshold}</Text>
+                  <Pressable style={styles.smallButton} onPress={() => setThreshold((value) => Math.min(255, value + 5))}><Text style={styles.smallButtonText}>+</Text></Pressable>
+                </View> : null}
+                {trackerMessage ? <View style={styles.errorCard}><Text style={styles.errorText}>{trackerMessage}</Text></View> : null}
               </View>
             ) : null}
 
             {stageIndex === 2 ? (
               <View style={styles.sourceCard}>
-                <Text style={styles.sectionLabel}>PUPIL MODEL</Text>
-                <Text style={styles.bodyText}>Samples {modelSamples.length} / 3 minimum · Current state: {eyeObservation?.value.status ?? "waiting"}</Text>
+                <Text style={styles.sectionLabel}>SPATIAL EYE MODEL</Text>
+                <Text style={styles.bodyText}>{eyeObservation?.value.model
+                  ? `${eyeObservation.value.model.samples} frames · ${Math.round(eyeObservation.value.model.coverage * 100)}% movement coverage`
+                  : "Look around the camera view to fit the model."}</Text>
+                <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${eyeObservation?.value.model?.progress ?? 0}%` }]} /></View>
+                <Text style={styles.noticeText}>{eyeObservation?.value.model?.ready
+                  ? "The eye model is ready to lock. Keep your head still while exploring the edge of the eye region."
+                  : "Keep your head still and move your pupil toward different edges and corners."}</Text>
                 <View style={styles.buttonRow}>
-                  <ActionButton label="Capture pupil sample" disabled={eyeObservation?.value.status !== "tracking"} onPress={captureEyeModelSample} />
-                  <ActionButton label="Reset" subtle onPress={() => { setModelSamples([]); setModelLocked(false) }} />
+                  <ActionButton label={modelLocked ? "Unlock model" : "Lock eye model"} disabled={!modelLocked && !eyeObservation?.value.model?.ready} onPress={() => {
+                    const nextLocked = !modelLocked
+                    modelLockedRef.current = nextLocked
+                    setModelLocked(nextLocked)
+                    configureTracker()
+                    setNotice(nextLocked ? "Eye model locked." : "Eye model unlocked. Move your pupil to rebuild it.")
+                  }} />
+                  <ActionButton label="Rebuild" subtle onPress={() => {
+                    modelLockedRef.current = false
+                    setModelLocked(false)
+                    setEyeObservation(null)
+                    sendTrackerMessage({ type: "reset" })
+                    setNotice("Model cleared. Move your pupil across the eye region to rebuild it.")
+                  }} />
                 </View>
-                <ActionButton label={modelLocked ? "Model locked · unlock" : "Lock eye model"} disabled={modelSamples.length < 3} subtle onPress={() => { setModelLocked((value) => !value); setNotice(modelLocked ? "Eye model unlocked." : "Eye model locked. Continue to scene setup.") }} />
-                <View style={styles.noticeCard}><Text style={styles.noticeText}>{eyeReady ? "Eye model ready · fresh pupil samples enabled" : "Capture at least three tracked pupil positions, then lock the model."}</Text></View>
+                <Text style={styles.sectionLabel}>CAMERA GEOMETRY</Text>
+                <View style={styles.numberFieldRow}>
+                  <Text style={styles.bodyText}>Field of view · °</Text>
+                  <TextInput keyboardType="decimal-pad" value={cameraFovText} onChangeText={(value) => {
+                    setCameraFovText(value)
+                    const next = Number(value)
+                    if (value.trim() && next >= 10 && next <= 140) setCameraFov(next)
+                  }} onEndEditing={() => setCameraFovText(String(cameraFov))} style={styles.numberInput} accessibilityLabel="Eye camera field of view" />
+                </View>
+                <View style={styles.numberFieldRow}>
+                  <Text style={styles.bodyText}>Eye radius · mm</Text>
+                  <TextInput keyboardType="decimal-pad" value={eyeRadiusText} onChangeText={(value) => {
+                    setEyeRadiusText(value)
+                    const next = Number(value)
+                    if (value.trim() && next >= 8 && next <= 16) setEyeRadiusMm(next)
+                  }} onEndEditing={() => setEyeRadiusText(String(eyeRadiusMm))} style={styles.numberInput} accessibilityLabel="Eye radius in millimeters" />
+                </View>
+                <View style={styles.noticeCard}><Text style={styles.noticeText}>{eyeReady ? "Eye model locked · fresh gaze rays enabled" : trackerMessage || eyeObservation?.value.lossReason || "Waiting for the shared web tracker to analyze eye frames."}</Text></View>
               </View>
             ) : null}
 
@@ -838,6 +1056,18 @@ function SceneAppContent() {
             <Text style={styles.nextArrow}>›</Text>
           </Pressable>
         </View>
+        {trackerAssetUri ? (
+          <WebView
+            ref={trackerViewRef}
+            source={{ uri: trackerAssetUri }}
+            style={styles.trackerWebView}
+            containerStyle={styles.trackerWebView}
+            onMessage={onTrackerMessage}
+            allowFileAccess
+            allowFileAccessFromFileURLs
+            originWhitelist={["file://", "about:"]}
+          />
+        ) : null}
       </View>
     </SafeAreaView>
   )
@@ -1015,6 +1245,25 @@ function cameraPointToPreview(point: Point, sourceWidth: number, sourceHeight: n
   return [point[0], (point[1] - (1 - visibleHeight) / 2) / visibleHeight]
 }
 
+function transformEyeRegion(
+  region: { x: number; y: number; width: number; height: number },
+  previous: CameraTransform,
+  next: CameraTransform,
+) {
+  let result = { ...region }
+  const turns = ((next.rotation - previous.rotation + 360) % 360) / 90
+  const [baseWidth, baseHeight] = previous.rotation % 180 === 0 ? [640, 480] : [480, 640]
+  let width = baseWidth
+  let height = baseHeight
+  for (let turn = 0; turn < turns; turn += 1) {
+    result = { x: height - result.y - result.height, y: result.x, width: result.height, height: result.width }
+    ;[width, height] = [height, width]
+  }
+  if (next.mirrorX !== previous.mirrorX) result.x = width - result.x - result.width
+  if (next.mirrorY !== previous.mirrorY) result.y = height - result.y - result.height
+  return result
+}
+
 function mergeVideos(existing: VideoArtifact[], incoming: VideoArtifact[]): VideoArtifact[] {
   const byUri = new Map(existing.map((video) => [video.uri, video]))
   for (const video of incoming) byUri.set(video.uri, video)
@@ -1081,6 +1330,7 @@ function appendObservedFrame(
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
   page: { flex: 1, paddingHorizontal: spacing.md, paddingBottom: spacing.sm },
+  trackerWebView: { position: "absolute", left: -2, bottom: -2, width: 1, height: 1, opacity: 0 },
   header: { height: 58, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   brandLockup: { flexDirection: "row", alignItems: "center", gap: 11 },
   brandMark: { width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
@@ -1179,6 +1429,10 @@ const styles = StyleSheet.create({
   roiAdjuster: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 68, paddingHorizontal: 12, borderRadius: 6, backgroundColor: colors.background },
   roiBox: { width: "55%", height: 40, borderWidth: 1, borderColor: colors.accentStrong, borderRadius: 20, alignItems: "center", justifyContent: "center" },
   roiText: { color: colors.accentStrong, fontSize: 10, fontWeight: "600", letterSpacing: 0.6 },
+  progressTrack: { height: 5, borderRadius: 3, overflow: "hidden", backgroundColor: colors.border },
+  progressFill: { height: "100%", backgroundColor: colors.accentStrong },
+  numberFieldRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  numberInput: { minWidth: 76, paddingHorizontal: 10, paddingVertical: 7, borderWidth: 1, borderColor: colors.border, borderRadius: 6, color: colors.text, textAlign: "right" },
   smallButton: { width: 34, height: 34, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised, alignItems: "center", justifyContent: "center" },
   smallButtonText: { color: colors.text, fontSize: 17, lineHeight: 20 },
   profileRow: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 10, borderRadius: 6, backgroundColor: colors.background },

@@ -16,6 +16,8 @@ internal class SurfaceFrameRecorder(
   private val file: File,
   private val width: Int,
   private val height: Int,
+  private val framesPerSecond: Int,
+  bitRate: Int = 650_000,
 ) : AutoCloseable {
   private val codec: MediaCodec
   private val inputSurface: Surface
@@ -29,8 +31,8 @@ internal class SurfaceFrameRecorder(
     file.delete()
     val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
       setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-      setInteger(MediaFormat.KEY_BIT_RATE, 650_000)
-      setInteger(MediaFormat.KEY_FRAME_RATE, 10)
+      setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+      setInteger(MediaFormat.KEY_FRAME_RATE, framesPerSecond)
       setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
     }
     codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)

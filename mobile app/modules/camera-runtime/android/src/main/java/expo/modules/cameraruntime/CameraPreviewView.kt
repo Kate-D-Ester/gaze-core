@@ -40,6 +40,10 @@ class CameraPreviewView(context: Context, appContext: AppContext) : ExpoView(con
 
   fun surfaceTexture(): SurfaceTexture? = textureView.surfaceTexture
 
+  fun setBufferSize(width: Int, height: Int) {
+    if (width > 0 && height > 0) textureView.surfaceTexture?.setDefaultBufferSize(width, height)
+  }
+
   fun snapshot(width: Int, height: Int): Bitmap? =
     if (textureView.isAvailable) textureView.getBitmap(width, height) else null
 

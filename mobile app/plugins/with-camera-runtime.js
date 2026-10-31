@@ -2,6 +2,7 @@ const {
   AndroidConfig,
   withAndroidManifest,
   withInfoPlist,
+  withSettingsGradle,
 } = require("@expo/config-plugins")
 
 function withCameraRuntime(config) {
@@ -22,6 +23,24 @@ function withCameraRuntime(config) {
     manifest.manifest["uses-feature"] = usesFeatures
     AndroidConfig.Permissions.ensurePermission(manifest, "android.permission.CAMERA")
     AndroidConfig.Permissions.ensurePermission(manifest, "android.permission.INTERNET")
+    return config
+  })
+
+  config = withSettingsGradle(config, (config) => {
+    const contents = config.modResults.contents
+    const includeLine = "include ':droiduvc'"
+    const projectLine = "project(':droiduvc').projectDir = new File(rootDir, '../modules/droiduvc')"
+
+    if (!contents.includes(projectLine)) {
+      const appInclude = "include ':app'"
+      if (!contents.includes(appInclude)) {
+        throw new Error("Could not add the local droiduvc module to android/settings.gradle.")
+      }
+      config.modResults.contents = contents.replace(
+        appInclude,
+        `${appInclude}\n${includeLine}\n${projectLine}`,
+      )
+    }
     return config
   })
 

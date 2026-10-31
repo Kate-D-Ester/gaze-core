@@ -10,7 +10,6 @@ final class AppleCameraRuntime: NSObject {
   private let sessionQueue = DispatchQueue(label: "com.gazecore.scene-camera.session")
   private let frameQueue = DispatchQueue(label: "com.gazecore.scene-camera.frames", qos: .userInitiated)
   private let recordingLock = NSLock()
-  private let eyeRegionLock = NSLock()
   private let snapshotLock = NSLock()
   private let imageContext = CIContext(options: [.cacheIntermediates: false])
   private var devices: [String: AVCaptureDevice] = [:]
@@ -21,7 +20,6 @@ final class AppleCameraRuntime: NSObject {
   private var outputs: [String: AVCaptureVideoDataOutput] = [:]
   private var frameDelegates: [String: CameraFrameDelegate] = [:]
   private var nextEyeFrameId: Int64 = 0
-  private var lastEyeObservationAt: TimeInterval = 0
   private var lastSceneObservationAt: TimeInterval = 0
   private var streamSessions: [String: URLSession] = [:]
   private var streamDelegates: [String: MjpegStreamDelegate] = [:]
@@ -32,10 +30,10 @@ final class AppleCameraRuntime: NSObject {
   private var streamGeneration: [String: Int] = [:]
   private var lastStreamFrameAt: [String: TimeInterval] = [:]
   private var videoRecorders: [String: AppleVideoRecorder] = [:]
-  private var lastRecordedAtNs: [String: Int64] = [:]
+  private var sourceDimensions: [String: (width: Int, height: Int)] = [:]
+  private var sourceFrameRates: [String: Int] = [:]
   private var recordingStartedAtNs: Int64 = 0
   private var recordingSessionId: String?
-  private var eyeRegionInsetPercent = 18.0
   private var latestScenePixelBuffer: CVPixelBuffer?
 
   init(emit: @escaping ([String: Any]) -> Void) {
@@ -77,19 +75,13 @@ final class AppleCameraRuntime: NSObject {
     }
   }
 
-  func setEyeRegion(insetPercent: Double) {
-    eyeRegionLock.lock()
-    eyeRegionInsetPercent = min(40, max(4, insetPercent))
-    eyeRegionLock.unlock()
-  }
-
   func captureSceneSnapshot(sessionId: String) throws -> String {
     snapshotLock.lock()
     let buffer = latestScenePixelBuffer
     snapshotLock.unlock()
     guard let buffer,
       let image = imageContext.createCGImage(CIImage(cvPixelBuffer: buffer), from: CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))),
-      let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.82) else {
+      let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.92) else {
       throw CameraRuntimeError("Wait for a live scene frame before capturing a heatmap background.")
     }
     let safeId = String(sessionId.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression).prefix(80))
@@ -303,6 +295,13 @@ final class AppleCameraRuntime: NSObject {
   private func startMultiCam(eye: AVCaptureDevice, scene: AVCaptureDevice) throws {
     closeSessionSynchronously()
     let nextSession = AVCaptureMultiCamSession()
+    let eyeFormat = try captureFormat(for: eye, role: "eye", multiCam: true)
+    let sceneFormats = try captureFormats(for: scene, multiCam: true)
+    guard let initialSceneFormat = sceneFormats.first else {
+      throw CameraRuntimeError("The selected scene camera has no format that supports multi-camera capture.")
+    }
+    try setCaptureFormat(eyeFormat, on: eye)
+    try setCaptureFormat(initialSceneFormat, on: scene)
     nextSession.beginConfiguration()
 
     let sourceDevices = [("eye", eye), ("scene", scene)]
@@ -340,6 +339,19 @@ final class AppleCameraRuntime: NSObject {
     }
 
     nextSession.commitConfiguration()
+    if nextSession.hardwareCost > 1 {
+      for format in sceneFormats.dropFirst() {
+        try setCaptureFormat(format, on: scene)
+        nextSession.beginConfiguration()
+        nextSession.commitConfiguration()
+        if nextSession.hardwareCost <= 1 { break }
+      }
+      guard nextSession.hardwareCost <= 1 else {
+        throw CameraRuntimeError("The selected camera pair cannot run at a supported scene-camera resolution.")
+      }
+    }
+    setPlannedSourceDimensions("eye", format: eyeFormat)
+    setPlannedSourceDimensions("scene", format: scene.activeFormat)
     session = nextSession
     outputs = sourceOutputs
     nextSession.startRunning()
@@ -349,7 +361,9 @@ final class AppleCameraRuntime: NSObject {
     closeSessionSynchronously()
     let nextSession = AVCaptureSession()
     nextSession.beginConfiguration()
-    nextSession.sessionPreset = .high
+    nextSession.sessionPreset = .inputPriority
+    let selectedFormat = try captureFormat(for: device, role: role, multiCam: false)
+    try setCaptureFormat(selectedFormat, on: device)
     let input = try AVCaptureDeviceInput(device: device)
     guard nextSession.canAddInput(input) else {
       throw CameraRuntimeError("The selected camera could not be added to the capture session.")
@@ -372,12 +386,75 @@ final class AppleCameraRuntime: NSObject {
     session = nextSession
     outputs = [role: output]
     frameDelegates = [role: frameDelegate]
+    setPlannedSourceDimensions(role, format: selectedFormat)
     nextSession.startRunning()
+  }
+
+  private func captureFormats(for device: AVCaptureDevice, multiCam: Bool) throws -> [AVCaptureDevice.Format] {
+    let formats = device.formats.filter { !multiCam || $0.isMultiCamSupported }
+    guard !formats.isEmpty else {
+      throw CameraRuntimeError("The selected camera does not expose a usable capture format.")
+    }
+    return formats.sorted { left, right in
+      let leftFrameRate = maximumFrameRate(of: left)
+      let rightFrameRate = maximumFrameRate(of: right)
+      if leftFrameRate != rightFrameRate { return leftFrameRate > rightFrameRate }
+      let leftSize = dimensions(of: left)
+      let rightSize = dimensions(of: right)
+      let leftArea = leftSize.width * leftSize.height
+      let rightArea = rightSize.width * rightSize.height
+      if leftArea != rightArea { return leftArea > rightArea }
+      return false
+    }
+  }
+
+  private func captureFormat(for device: AVCaptureDevice, role: String, multiCam: Bool) throws -> AVCaptureDevice.Format {
+    let formats = try captureFormats(for: device, multiCam: multiCam)
+    if role == "scene" { return formats[0] }
+    return formats.min { left, right in
+      let leftSize = dimensions(of: left)
+      let rightSize = dimensions(of: right)
+      let leftDistance = abs(leftSize.width - 640) + abs(leftSize.height - 480)
+      let rightDistance = abs(rightSize.width - 640) + abs(rightSize.height - 480)
+      if leftDistance != rightDistance { return leftDistance < rightDistance }
+      return maximumFrameRate(of: left) > maximumFrameRate(of: right)
+    } ?? formats[0]
+  }
+
+  private func setCaptureFormat(_ format: AVCaptureDevice.Format, on device: AVCaptureDevice) throws {
+    try device.lockForConfiguration()
+    defer { device.unlockForConfiguration() }
+    device.activeFormat = format
+    let range = format.videoSupportedFrameRateRanges.max { $0.maxFrameRate < $1.maxFrameRate }
+    let frameRate = range?.maxFrameRate ?? 30
+    let duration = CMTimeMakeWithSeconds(1.0 / max(1, frameRate), preferredTimescale: 1_000_000)
+    device.activeVideoMinFrameDuration = duration
+    device.activeVideoMaxFrameDuration = duration
+  }
+
+  private func maximumFrameRate(of format: AVCaptureDevice.Format) -> Double {
+    format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
+  }
+
+  private func dimensions(of format: AVCaptureDevice.Format) -> (width: Int, height: Int) {
+    let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+    return (Int(dimensions.width), Int(dimensions.height))
+  }
+
+  private func setPlannedSourceDimensions(_ role: String, format: AVCaptureDevice.Format) {
+    let size = dimensions(of: format)
+    recordingLock.lock()
+    sourceDimensions[role] = size
+    sourceFrameRates[role] = Int(maximumFrameRate(of: format).rounded())
+    recordingLock.unlock()
   }
 
   private func startStream(role: String, url: URL) {
     streamURLs[role] = url
     streamAttempts[role] = 0
+    recordingLock.lock()
+    sourceFrameRates[role] = 60
+    recordingLock.unlock()
     let generation = (streamGeneration[role] ?? 0) + 1
     streamGeneration[role] = generation
     beginStream(role: role, url: url, generation: generation)
@@ -437,7 +514,7 @@ final class AppleCameraRuntime: NSObject {
       }
       markLive(role: role, generation: generation)
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+    DispatchQueue.main.asyncAfter(deadline: .now() + (1.0 / 60.0)) { [weak self] in
       self?.sessionQueue.async { self?.checkVideoFrame(role: role, generation: generation) }
     }
     if player.currentItem?.status == .failed {
@@ -508,6 +585,9 @@ final class AppleCameraRuntime: NSObject {
   }
 
   private func receive(_ pixelBuffer: CVPixelBuffer, role: String, timestampNs: Int64) {
+    recordingLock.lock()
+    sourceDimensions[role] = (CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer))
+    recordingLock.unlock()
     if role == "scene" {
       snapshotLock.lock()
       latestScenePixelBuffer = pixelBuffer
@@ -515,7 +595,7 @@ final class AppleCameraRuntime: NSObject {
     }
     appendVideoFrame(pixelBuffer, role: role, timestampNs: timestampNs)
     if role == "eye" {
-      emitEyeObservation(pixelBuffer, timestampNs: timestampNs)
+      emitEyeFrame(pixelBuffer, timestampNs: timestampNs)
     } else {
       emitSceneObservation(pixelBuffer, timestampNs: timestampNs)
     }
@@ -524,71 +604,30 @@ final class AppleCameraRuntime: NSObject {
     emitState(role: role, sourceId: sourceId, status: "live")
   }
 
-  private func emitEyeObservation(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64) {
-    let now = ProcessInfo.processInfo.systemUptime
-    guard now - lastEyeObservationAt >= 0.125 else { return }
-    lastEyeObservationAt = now
-    CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+  private func emitEyeFrame(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64) {
+    let input = CIImage(cvPixelBuffer: pixelBuffer)
     let width = CVPixelBufferGetWidth(pixelBuffer)
     let height = CVPixelBufferGetHeight(pixelBuffer)
-    eyeRegionLock.lock()
-    let insetPercent = eyeRegionInsetPercent
-    eyeRegionLock.unlock()
-    let pupil: PupilMeasurement?
-    if CVPixelBufferGetPlaneCount(pixelBuffer) > 0,
-      let base = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) {
-      pupil = PupilDetector.detect(
-        pixels: base.assumingMemoryBound(to: UInt8.self),
-        width: CVPixelBufferGetWidthOfPlane(pixelBuffer, 0),
-        height: CVPixelBufferGetHeightOfPlane(pixelBuffer, 0),
-        bytesPerRow: CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0),
-        insetPercent: insetPercent
-      )
-    } else if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
-      let source = base.assumingMemoryBound(to: UInt8.self)
-      let rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer)
-      var gray = [UInt8](repeating: 0, count: width * height)
-      for y in 0..<height { for x in 0..<width {
-        let index = y * rowBytes + x * 4
-        let blue = Double(source[index]), green = Double(source[index + 1]), red = Double(source[index + 2])
-        gray[y * width + x] = UInt8(min(255, max(0, Int(0.114 * blue + 0.587 * green + 0.299 * red))))
-      }}
-      pupil = gray.withUnsafeBufferPointer { values in
-        guard let pointer = values.baseAddress else { return nil }
-        return PupilDetector.detect(pixels: pointer, width: width, height: height, bytesPerRow: width, insetPercent: insetPercent)
-      }
-    } else {
-      pupil = nil
+    let targetWidth = 640
+    let targetHeight = 480
+    let resized = input.transformed(by: CGAffineTransform(
+      scaleX: CGFloat(targetWidth) / CGFloat(width),
+      y: CGFloat(targetHeight) / CGFloat(height)
+    ))
+    let bounds = CGRect(x: 0, y: 0, width: CGFloat(targetWidth), height: CGFloat(targetHeight))
+    guard let image = imageContext.createCGImage(resized, from: bounds),
+      let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.92) else {
+      return
     }
     nextEyeFrameId += 1
-    let tracking = (pupil?.confidence ?? 0) >= 0.4
-    var observation: [String: Any] = [
+    emit([
+      "type": "eye-frame",
       "frameId": nextEyeFrameId,
       "timestampNs": timestampNs,
-      "width": width,
-      "height": height,
-      "status": tracking ? "tracking" : "lost",
-    ]
-    if tracking, let pupil {
-      observation["pupil"] = [
-        "x": pupil.x,
-        "y": pupil.y,
-        "major": pupil.major,
-        "minor": pupil.minor,
-        "angle": pupil.angle,
-        "confidence": pupil.confidence,
-      ]
-      observation["gazeFeature"] = [
-        "x": (pupil.x / Double(width) - 0.5) * 2,
-        "y": (pupil.y / Double(height) - 0.5) * 2,
-      ]
-    } else {
-      observation["pupil"] = NSNull()
-      observation["gazeFeature"] = NSNull()
-      observation["lossReason"] = "No stable pupil shape found in the eye camera frame."
-    }
-    emit(["type": "eye-observation", "observation": observation])
+      "width": targetWidth,
+      "height": targetHeight,
+      "jpegBase64": jpeg.base64EncodedString(),
+    ])
   }
 
   private func emitSceneObservation(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64) {
@@ -628,14 +667,23 @@ final class AppleCameraRuntime: NSObject {
     var created: [String: AppleVideoRecorder] = [:]
     do {
       for role in ["eye", "scene"] {
-        created[role] = try AppleVideoRecorder(url: directory.appendingPathComponent("\(safeId)-\(role).mp4"))
+        let captureSize = sourceDimensions[role] ?? (width: 640, height: 480)
+        let size = role == "scene" ? captureSize : (width: 640, height: 480)
+        let framesPerSecond = sourceFrameRates[role] ?? 30
+        let bitRate = recordingBitRate(width: size.width, height: size.height, framesPerSecond: framesPerSecond)
+        created[role] = try AppleVideoRecorder(
+          url: directory.appendingPathComponent("\(safeId)-\(role).mp4"),
+          width: size.width,
+          height: size.height,
+          framesPerSecond: framesPerSecond,
+          bitRate: bitRate
+        )
       }
     } catch {
       created.values.forEach { recorder in recorder.finish { _ in } }
       throw error
     }
     videoRecorders = created
-    lastRecordedAtNs = [:]
     recordingSessionId = safeId
     recordingStartedAtNs = Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
     return ["sessionId": safeId, "startedAtNs": recordingStartedAtNs, "mimeType": "video/mp4"]
@@ -645,7 +693,6 @@ final class AppleCameraRuntime: NSObject {
     recordingLock.lock()
     let recorders = videoRecorders
     videoRecorders.removeAll()
-    lastRecordedAtNs.removeAll()
     recordingLock.unlock()
     guard !recorders.isEmpty else { completion([]); return }
     let group = DispatchGroup()
@@ -671,8 +718,6 @@ final class AppleCameraRuntime: NSObject {
     recordingLock.lock()
     let recorder = videoRecorders[role]
     let startedAt = recordingStartedAtNs
-    let previousAt = lastRecordedAtNs[role] ?? 0
-    if recorder != nil && timestampNs - previousAt >= 100_000_000 { lastRecordedAtNs[role] = timestampNs }
     let sessionId = recordingSessionId
     recordingLock.unlock()
     guard let recorder else { return }
@@ -683,13 +728,17 @@ final class AppleCameraRuntime: NSObject {
       }
       return
     }
-    if timestampNs - previousAt >= 100_000_000 { recorder.append(buffer, timestampNs: timestampNs) }
+    recorder.append(buffer, timestampNs: timestampNs)
+  }
+
+  private func recordingBitRate(width: Int, height: Int, framesPerSecond: Int) -> Int {
+    min(20_000_000, max(650_000, width * height * framesPerSecond / 8))
   }
 
   private func pixelBuffer(fromJPEG data: Data) -> CVPixelBuffer? {
     guard let image = CIImage(data: data) else { return nil }
-    let width = min(1280, max(1, Int(image.extent.width)))
-    let height = min(720, max(1, Int(image.extent.height)))
+    let width = max(1, Int(image.extent.width))
+    let height = max(1, Int(image.extent.height))
     var buffer: CVPixelBuffer?
     let attributes: [String: Any] = [
       kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -709,6 +758,10 @@ final class AppleCameraRuntime: NSObject {
     session = nil
     outputs.removeAll()
     frameDelegates.removeAll()
+    recordingLock.lock()
+    sourceDimensions.removeAll()
+    sourceFrameRates.removeAll()
+    recordingLock.unlock()
   }
 
   private func device(for sourceId: String) -> AVCaptureDevice? {

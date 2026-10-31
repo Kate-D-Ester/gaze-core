@@ -49,10 +49,6 @@ class CameraRuntimeModule : Module() {
       coordinator?.close()
     }
 
-    AsyncFunction("setEyeRegion") { insetPercent: Double ->
-      coordinator?.setEyeRegion(insetPercent)
-    }
-
     AsyncFunction("captureSceneSnapshot") { sessionId: String ->
       coordinator?.captureSceneSnapshot(sessionId)
         ?: throw IllegalStateException("Camera runtime is not ready.")
