@@ -6,11 +6,16 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  Platform,
   useWindowDimensions,
   View,
 } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
-import { CameraPreview, cameraRuntime } from "../../modules/camera-runtime/src"
+import {
+  CameraPreview,
+  cameraRuntime,
+  cameraRuntimeAvailable,
+} from "../../modules/camera-runtime/src"
 import type {
   CameraRole,
   CameraRuntimeEvent,
@@ -60,6 +65,58 @@ type ReceivedScene = { value: SceneObservation; receivedAt: number }
 type CalibrationMethod = "fingertip" | "marker" | "one-point"
 
 export function SceneApp() {
+  if (!cameraRuntimeAvailable) {
+    return <DevelopmentBuildNotice />
+  }
+  return <SceneAppContent />
+}
+
+function DevelopmentBuildNotice() {
+  const android = Platform.OS === "android"
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <View style={styles.page}>
+        <View style={styles.header}>
+          <View style={styles.brandLockup}>
+            <View style={styles.brandMark}><View style={styles.brandEye}><View style={styles.brandDot} /></View></View>
+            <View>
+              <Text style={styles.brand}>GazeCore</Text>
+              <Text style={styles.brandSub}>SCENE CAMERA</Text>
+            </View>
+          </View>
+        </View>
+        <View style={styles.buildNotice}>
+          <Text style={styles.stageEyebrow}>DEVELOPMENT BUILD REQUIRED</Text>
+          <Text style={styles.title}>Open this in GazeCore Scene</Text>
+          <Text style={styles.help}>
+            Expo Go does not include this app’s native camera and UVC module. A matching Expo SDK version cannot add native modules.
+          </Text>
+          <View style={styles.sourceCard}>
+            <Text style={styles.sectionLabel}>{android ? "ANDROID PHONE" : "IPHONE OR IPAD"}</Text>
+            {android ? (
+              <>
+                <Text style={styles.bodyText}>1. Connect your phone with USB debugging enabled and accept the computer authorization prompt.</Text>
+                <Text style={styles.bodyText}>2. Run <Text style={styles.inlineCode}>adb devices -l</Text>. Your phone must appear as <Text style={styles.inlineCode}>device</Text>.</Text>
+                <Text style={styles.bodyText}>3. From the mobile app folder, run <Text style={styles.inlineCode}>bun run android --device</Text> and select your phone, not the emulator.</Text>
+              </>
+            ) : (
+              <>
+                <Text style={styles.bodyText}>1. From the mobile app folder, run <Text style={styles.inlineCode}>DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bun run ios</Text> to build and install this app.</Text>
+                <Text style={styles.bodyText}>2. Open GazeCore Scene on this device. Expo Go cannot load its camera module.</Text>
+              </>
+            )}
+          </View>
+          <Text style={styles.finePrint}>
+            After the one-time install, run <Text style={styles.inlineCode}>bun run dev</Text> for JavaScript updates and open the QR in GazeCore Scene. If the terminal says “Switching to --go”, restart <Text style={styles.inlineCode}>bun run dev</Text> and keep the development build selected.
+          </Text>
+        </View>
+      </View>
+    </SafeAreaView>
+  )
+}
+
+function SceneAppContent() {
   const { width, height } = useWindowDimensions()
   const wide = width >= 760 || width > height
   const [stageIndex, setStageIndex] = useState(0)
@@ -476,13 +533,18 @@ export function SceneApp() {
           ? !!calibration
           : true
   const stage = stages[stageIndex] ?? stages[0]
+  const previewRole: CameraRole = stageIndex <= 2 ? "eye" : "scene"
+  const secondaryRole: CameraRole = previewRole === "eye" ? "scene" : "eye"
+  const previewStatus = statuses[previewRole]
+  const secondaryStatus = statuses[secondaryRole]
+  const secondaryObservation = secondaryRole === "eye" ? eyeObservation : null
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.page}>
         <View style={styles.header}>
           <View style={styles.brandLockup}>
-            <View style={styles.brandMark}><View style={styles.brandDot} /></View>
+            <View style={styles.brandMark}><View style={styles.brandEye}><View style={styles.brandDot} /></View></View>
             <View>
               <Text style={styles.brand}>GazeCore</Text>
               <Text style={styles.brandSub}>SCENE CAMERA</Text>
@@ -502,9 +564,9 @@ export function SceneApp() {
         <View style={[styles.workspace, wide && styles.workspaceWide]}>
           <View style={[styles.previewColumn, wide && styles.previewColumnWide]}>
             <View style={styles.previewHeader}>
-              <View style={[styles.liveDot, statuses.scene === "live" && styles.liveDotOn]} />
-              <Text style={styles.previewLabel}>SCENE PREVIEW</Text>
-              <Text style={styles.previewMeta}>{statusText(statuses.scene)}</Text>
+              <View style={[styles.liveDot, previewStatus === "live" && styles.liveDotOn]} />
+              <Text style={styles.previewLabel}>{previewRole === "eye" ? "Eye camera" : "Scene camera"}</Text>
+              <Text style={styles.previewMeta}>{statusText(previewStatus)}</Text>
             </View>
             <View
               style={[styles.scenePreview, wide && styles.scenePreviewWide]}
@@ -513,16 +575,11 @@ export function SceneApp() {
                 height: Math.max(1, event.nativeEvent.layout.height),
               })}
             >
-              <CameraPreview role="scene" style={StyleSheet.absoluteFill} />
-              <View pointerEvents="none" style={styles.previewReticle}>
-                <View style={styles.reticleLineH} />
-                <View style={styles.reticleLineV} />
-                <View style={styles.reticleCenter} />
-              </View>
+              <CameraPreview role={previewRole} mirror={previewRole === "eye"} style={StyleSheet.absoluteFill} />
               {mappedGaze && stageIndex === 5 ? (
                 <View pointerEvents="none" style={[
                   styles.gazeDot,
-                  { left: String(mappedGaze[0] * 100) + "%", top: String(mappedGaze[1] * 100) + "%" },
+                  { left: `${mappedGaze[0] * 100}%`, top: `${mappedGaze[1] * 100}%` },
                 ]} />
               ) : null}
               {stageIndex === 4 && method === "fingertip" && sceneObservation?.value.hands[0]?.landmarks[8] ? (() => {
@@ -535,7 +592,15 @@ export function SceneApp() {
                 const point = cameraPointToPreview([marker.x, marker.y], sceneObservation.value.width, sceneObservation.value.height, previewSize.width, previewSize.height)
                 return <View pointerEvents="none" style={[styles.referenceDot, styles.markerDot, { left: `${point[0] * 100}%`, top: `${point[1] * 100}%` }]} />
               })() : null}
-              {statuses.scene !== "live" ? <Text pointerEvents="none" style={styles.previewHint}>Connect a scene source to show fresh frames</Text> : null}
+              {previewStatus !== "live" ? (
+                <View pointerEvents="none" style={styles.emptyPreview}>
+                  <View style={styles.emptyCameraIcon}>
+                    <View style={styles.cameraGlyphTop} />
+                    <View style={styles.cameraGlyphBody}><View style={styles.cameraGlyphLens} /></View>
+                  </View>
+                  <Text style={styles.emptyPreviewText}>No camera connected</Text>
+                </View>
+              ) : null}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={stageIndex === 4 ? "Capture gaze point at this scene location" : "Capture validation point at this scene location"}
@@ -545,20 +610,20 @@ export function SceneApp() {
               <View pointerEvents="none" style={styles.previewFooter}>
                 <Text style={styles.previewFooterText}>{stageIndex === 4
                   ? method === "one-point" ? "TAP THE REFERENCE POINT" : "TAP THE FINGERTIP OR MARKER"
-                  : stageIndex === 5 && validationMode ? "TAP FIVE FRESH REFERENCE POINTS" : statuses.scene === "live" ? "LIVE SCENE IMAGE" : "WAITING FOR SOURCE"}</Text>
+                  : stageIndex === 5 && validationMode ? "TAP FIVE FRESH REFERENCE POINTS" : previewStatus === "live" ? `LIVE ${previewRole.toUpperCase()} IMAGE` : "WAITING FOR SOURCE"}</Text>
                 {mappedGaze && stageIndex === 5 ? <Text style={styles.previewFooterText}>{mappedGaze[0] < 0 || mappedGaze[0] > 1 || mappedGaze[1] < 0 || mappedGaze[1] > 1 ? "OUTSIDE VIEW" : "GAZE"}</Text> : null}
               </View>
             </View>
             <View style={styles.eyeTile}>
-              <View style={styles.eyePreview}><CameraPreview role="eye" mirror style={StyleSheet.absoluteFill} /></View>
+              <View style={styles.eyePreview}><CameraPreview role={secondaryRole} mirror={secondaryRole === "eye"} style={StyleSheet.absoluteFill} /></View>
               <View style={styles.eyeTileCopy}>
-                <Text style={styles.eyeTileTitle}>Eye camera</Text>
-                <Text style={styles.eyeTileStatus}>{eyeObservation?.value.status === "tracking"
-                  ? "Pupil " + Math.round((eyeObservation.value.pupil?.confidence ?? 0) * 100) + "%"
-                  : statusText(statuses.eye)}</Text>
+                <Text style={styles.eyeTileTitle}>{secondaryRole === "eye" ? "Eye camera" : "Scene camera"}</Text>
+                <Text style={styles.eyeTileStatus}>{secondaryObservation?.value.status === "tracking"
+                  ? "Pupil " + Math.round((secondaryObservation.value.pupil?.confidence ?? 0) * 100) + "%"
+                  : statusText(secondaryStatus)}</Text>
               </View>
-              <View style={[styles.statusPill, statuses.eye === "live" && styles.statusPillOn]}>
-                <Text style={[styles.statusPillText, statuses.eye === "live" && styles.statusPillTextOn]}>{statuses.eye === "live" ? "LIVE" : statusText(statuses.eye).toUpperCase()}</Text>
+              <View style={[styles.statusPill, secondaryStatus === "live" && styles.statusPillOn]}>
+                <Text style={[styles.statusPillText, secondaryStatus === "live" && styles.statusPillTextOn]}>{secondaryStatus === "live" ? "LIVE" : statusText(secondaryStatus).toUpperCase()}</Text>
               </View>
             </View>
           </View>
@@ -886,12 +951,13 @@ const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: spacing.md, paddingBottom: spacing.sm },
   header: { height: 58, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   brandLockup: { flexDirection: "row", alignItems: "center", gap: 11 },
-  brandMark: { width: 30, height: 30, borderRadius: 10, backgroundColor: colors.accent, alignItems: "center", justifyContent: "center" },
-  brandDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.background },
-  brand: { color: colors.text, fontSize: 15, fontWeight: "700", letterSpacing: 0.2 },
-  brandSub: { marginTop: 2, color: colors.muted, fontSize: 8, fontWeight: "700", letterSpacing: 1.5 },
+  brandMark: { width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
+  brandEye: { width: 17, height: 12, borderWidth: 1.5, borderColor: colors.accentStrong, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+  brandDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: colors.accentStrong },
+  brand: { color: colors.text, fontSize: 18, fontWeight: "600", letterSpacing: -0.3 },
+  brandSub: { marginTop: 2, color: colors.muted, fontSize: 9, fontWeight: "600", letterSpacing: 1.2 },
   stageCounter: { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 99, paddingHorizontal: 12, paddingVertical: 7 },
-  stageCounterText: { color: colors.accent, fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  stageCounterText: { color: colors.accent, fontSize: 12, fontWeight: "700", letterSpacing: 0.6 },
   counterMuted: { color: colors.muted, fontWeight: "500" },
   progressTrack: { flexDirection: "row", gap: 5, height: 3, marginBottom: 12 },
   progressSegment: { flex: 1, borderRadius: 2, backgroundColor: colors.border },
@@ -900,84 +966,87 @@ const styles = StyleSheet.create({
   workspaceWide: { flexDirection: "row", gap: spacing.lg },
   previewColumn: { flex: 1, minHeight: 150 },
   previewColumnWide: { flex: 1.5 },
-  previewHeader: { height: 28, flexDirection: "row", alignItems: "center", gap: 8 },
+  previewHeader: { height: 32, flexDirection: "row", alignItems: "center", gap: 8 },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.muted },
   liveDotOn: { backgroundColor: colors.accentStrong },
-  previewLabel: { color: colors.muted, fontSize: 9, fontWeight: "700", letterSpacing: 1.1 },
-  previewMeta: { marginLeft: "auto", color: colors.muted, fontSize: 8, letterSpacing: 0.7 },
-  scenePreview: { flex: 1, minHeight: 120, borderRadius: 17, borderColor: colors.border, borderWidth: 1, backgroundColor: colors.preview, alignItems: "center", justifyContent: "center", overflow: "hidden" },
+  previewLabel: { color: colors.text, fontSize: 12, fontWeight: "500" },
+  previewMeta: { marginLeft: "auto", color: colors.muted, fontSize: 11 },
+  scenePreview: { flex: 1, minHeight: 120, borderRadius: 11, borderColor: colors.border, borderWidth: 1, backgroundColor: colors.preview, alignItems: "center", justifyContent: "center", overflow: "hidden" },
   scenePreviewWide: { minHeight: 210 },
-  previewReticle: { width: 48, height: 48, borderRadius: 24, borderWidth: 1, borderColor: "#34403D", alignItems: "center", justifyContent: "center" },
-  reticleLineH: { position: "absolute", width: 68, height: 1, backgroundColor: "#202927" },
-  reticleLineV: { position: "absolute", height: 68, width: 1, backgroundColor: "#202927" },
-  reticleCenter: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accentStrong },
+  emptyPreview: { position: "absolute", left: 16, right: 16, top: 0, bottom: 0, alignItems: "center", justifyContent: "center", gap: 14 },
+  emptyCameraIcon: { width: 56, height: 56, borderRadius: 14, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
+  cameraGlyphTop: { position: "absolute", top: 17, left: 17, width: 9, height: 5, borderTopWidth: 1.5, borderLeftWidth: 1.5, borderRightWidth: 1.5, borderColor: colors.muted, borderTopLeftRadius: 2, borderTopRightRadius: 2 },
+  cameraGlyphBody: { width: 25, height: 18, borderWidth: 1.5, borderColor: colors.muted, borderRadius: 4, alignItems: "center", justifyContent: "center" },
+  cameraGlyphLens: { width: 8, height: 8, borderWidth: 1.5, borderColor: colors.muted, borderRadius: 5 },
+  emptyPreviewText: { color: colors.muted, fontSize: 13 },
   gazeDot: { position: "absolute", width: 17, height: 17, borderRadius: 9, marginLeft: -8, marginTop: -8, borderWidth: 2, borderColor: "#DDFCEF", backgroundColor: "#62E7B0", zIndex: 5 },
   referenceDot: { position: "absolute", width: 15, height: 15, borderRadius: 8, marginLeft: -7, marginTop: -7, borderWidth: 2, borderColor: "#FFF2CE", backgroundColor: "#FFC85B", zIndex: 6 },
   markerDot: { backgroundColor: "#F07878", borderColor: "#FFE0E0" },
-  previewHint: { position: "absolute", bottom: 38, color: "#72807D", fontSize: 10 },
   previewFooter: { position: "absolute", left: 10, right: 10, bottom: 8, flexDirection: "row", justifyContent: "space-between" },
-  previewFooterText: { color: "#8F9D99", fontSize: 7, fontWeight: "700", letterSpacing: 0.7 },
-  eyeTile: { minHeight: 48, marginTop: 8, paddingHorizontal: 9, flexDirection: "row", alignItems: "center", borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.surface },
-  eyePreview: { width: 40, height: 36, borderRadius: 7, overflow: "hidden", backgroundColor: colors.preview },
-  eyeTileCopy: { marginLeft: 9, gap: 2 },
-  eyeTileTitle: { color: colors.text, fontSize: 10, fontWeight: "600" },
-  eyeTileStatus: { color: colors.muted, fontSize: 8 },
-  statusPill: { marginLeft: "auto", paddingHorizontal: 7, paddingVertical: 4, borderRadius: 6, backgroundColor: "#232B2D" },
+  previewFooterText: { color: "#999", fontSize: 10, fontWeight: "600", letterSpacing: 0.5 },
+  eyeTile: { minHeight: 56, marginTop: 8, paddingHorizontal: 10, flexDirection: "row", alignItems: "center", borderWidth: 1, borderColor: colors.border, borderRadius: 10, backgroundColor: colors.surface },
+  eyePreview: { width: 48, height: 40, borderRadius: 6, overflow: "hidden", backgroundColor: colors.preview },
+  eyeTileCopy: { marginLeft: 10, gap: 3 },
+  eyeTileTitle: { color: colors.text, fontSize: 12, fontWeight: "500" },
+  eyeTileStatus: { color: colors.muted, fontSize: 11 },
+  statusPill: { marginLeft: "auto", paddingHorizontal: 8, paddingVertical: 5, borderRadius: 6, backgroundColor: colors.surfaceRaised },
   statusPillOn: { backgroundColor: "#17352C" },
-  statusPillText: { color: colors.muted, fontSize: 7, fontWeight: "700", letterSpacing: 0.6 },
+  statusPillText: { color: colors.muted, fontSize: 9, fontWeight: "700", letterSpacing: 0.5 },
   statusPillTextOn: { color: colors.accentStrong },
   controlsColumn: { flexGrow: 0, maxHeight: "54%" },
-  controlsContent: { paddingTop: 4, paddingBottom: spacing.md },
-  stageEyebrow: { color: colors.accentStrong, fontSize: 9, fontWeight: "700", letterSpacing: 1.1 },
-  title: { marginTop: 5, color: colors.text, fontSize: 23, fontWeight: "700", letterSpacing: -0.5 },
-  help: { marginTop: 6, color: colors.muted, fontSize: 11, lineHeight: 16 },
-  sourceCard: { marginTop: 13, padding: 13, borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 9 },
+  controlsContent: { paddingTop: 6, paddingBottom: spacing.md },
+  stageEyebrow: { color: colors.accentStrong, fontSize: 11, fontWeight: "600", letterSpacing: 0.8 },
+  title: { marginTop: 5, color: colors.text, fontSize: 18, fontWeight: "500", letterSpacing: -0.2 },
+  help: { marginTop: 6, color: colors.muted, fontSize: 13, lineHeight: 19 },
+  buildNotice: { flex: 1, justifyContent: "center", gap: 12, paddingBottom: 28 },
+  inlineCode: { color: colors.text, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", fontSize: 12 },
+  sourceCard: { marginTop: 13, padding: 16, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 12 },
   cardHeadingRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  sectionLabel: { color: colors.muted, fontSize: 8, fontWeight: "700", letterSpacing: 1 },
-  bodyText: { color: "#A6B1AE", fontSize: 10, lineHeight: 15 },
-  placeholderText: { color: "#778481", fontSize: 10 },
-  fieldHint: { color: colors.muted, fontSize: 9, lineHeight: 13 },
-  input: { minHeight: 40, paddingHorizontal: 11, borderRadius: 9, borderColor: colors.border, borderWidth: 1, backgroundColor: colors.background, color: colors.text, fontSize: 11 },
+  sectionLabel: { color: colors.muted, fontSize: 11, fontWeight: "600", letterSpacing: 0.7 },
+  bodyText: { color: "#DDD", fontSize: 13, lineHeight: 19 },
+  placeholderText: { color: colors.muted, fontSize: 12 },
+  fieldHint: { color: colors.muted, fontSize: 12, lineHeight: 18 },
+  input: { minHeight: 46, paddingHorizontal: 12, borderRadius: 6, borderColor: colors.border, borderWidth: 1, backgroundColor: colors.background, color: colors.text, fontSize: 14 },
   sourceList: { gap: 7, paddingVertical: 2 },
   chipRow: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
-  chip: { minHeight: 31, paddingHorizontal: 10, borderRadius: 9, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background, justifyContent: "center" },
-  chipSelected: { borderColor: colors.accentStrong, backgroundColor: "#153329" },
-  chipText: { color: "#A6B1AE", fontSize: 9, fontWeight: "600" },
+  chip: { minHeight: 38, paddingHorizontal: 12, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background, justifyContent: "center" },
+  chipSelected: { borderColor: colors.accent, backgroundColor: "#a7d7c51a" },
+  chipText: { color: colors.muted, fontSize: 12, fontWeight: "500" },
   chipTextSelected: { color: colors.accentStrong },
-  actionButton: { minHeight: 38, paddingHorizontal: 12, borderRadius: 10, backgroundColor: colors.accent, alignItems: "center", justifyContent: "center", marginTop: 4 },
+  actionButton: { minHeight: 44, paddingHorizontal: 14, borderRadius: 6, backgroundColor: colors.accent, alignItems: "center", justifyContent: "center", marginTop: 4 },
   actionButtonSubtle: { backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border },
-  actionText: { color: colors.background, fontSize: 10, fontWeight: "700" },
+  actionText: { color: colors.background, fontSize: 13, fontWeight: "600" },
   actionTextSubtle: { color: colors.text },
   buttonRow: { flexDirection: "row", gap: 8, alignItems: "center" },
-  linkText: { color: colors.accentStrong, fontSize: 9, fontWeight: "600" },
-  errorCard: { marginTop: 9, padding: 10, borderRadius: 9, borderWidth: 1, borderColor: "#573E3B", backgroundColor: "#2B1D1C" },
-  errorText: { color: "#F0A79D", fontSize: 10, lineHeight: 15 },
-  noticeCard: { padding: 10, borderRadius: 9, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background },
-  noticeText: { color: "#A6B1AE", fontSize: 9, lineHeight: 14 },
-  readyText: { color: colors.accentStrong, fontSize: 10, fontWeight: "600" },
-  roiAdjuster: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 68, paddingHorizontal: 12, borderRadius: 10, backgroundColor: colors.background },
+  linkText: { color: colors.accentStrong, fontSize: 12, fontWeight: "500" },
+  errorCard: { marginTop: 9, padding: 12, borderRadius: 6, borderWidth: 1, borderColor: "#573E3B", backgroundColor: "#2B1D1C" },
+  errorText: { color: "#F0A79D", fontSize: 12, lineHeight: 18 },
+  noticeCard: { padding: 12, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background },
+  noticeText: { color: "#DDD", fontSize: 12, lineHeight: 18 },
+  readyText: { color: colors.accentStrong, fontSize: 12, fontWeight: "500" },
+  finePrint: { color: colors.muted, fontSize: 11, lineHeight: 16 },
+  roiAdjuster: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 68, paddingHorizontal: 12, borderRadius: 6, backgroundColor: colors.background },
   roiBox: { width: "55%", height: 40, borderWidth: 1, borderColor: colors.accentStrong, borderRadius: 20, alignItems: "center", justifyContent: "center" },
-  roiText: { color: colors.accentStrong, fontSize: 8, fontWeight: "700", letterSpacing: 0.7 },
-  smallButton: { width: 28, height: 28, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised, alignItems: "center", justifyContent: "center" },
-  smallButtonText: { color: colors.text, fontSize: 15, lineHeight: 18 },
-  profileRow: { minHeight: 38, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 9, borderRadius: 8, backgroundColor: colors.background },
-  profileName: { color: colors.text, fontSize: 10, fontWeight: "600" },
-  profileMeta: { color: colors.muted, fontSize: 8 },
+  roiText: { color: colors.accentStrong, fontSize: 10, fontWeight: "600", letterSpacing: 0.6 },
+  smallButton: { width: 34, height: 34, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised, alignItems: "center", justifyContent: "center" },
+  smallButtonText: { color: colors.text, fontSize: 17, lineHeight: 20 },
+  profileRow: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 10, borderRadius: 6, backgroundColor: colors.background },
+  profileName: { color: colors.text, fontSize: 12, fontWeight: "500" },
+  profileMeta: { color: colors.muted, fontSize: 11 },
   offsetRow: { flexDirection: "row", alignItems: "center", gap: 5 },
-  offsetLabel: { color: colors.muted, fontSize: 9, fontWeight: "700" },
-  offsetValue: { minWidth: 34, textAlign: "center", color: colors.text, fontSize: 9 },
-  recordCard: { marginTop: 5, padding: 11, borderRadius: 10, backgroundColor: colors.background, gap: 6 },
-  recordTitle: { color: colors.text, fontSize: 10, fontWeight: "700" },
-  recordMeta: { color: colors.muted, fontSize: 9 },
-  finePrint: { color: "#727D7A", fontSize: 8, lineHeight: 12 },
+  offsetLabel: { color: colors.muted, fontSize: 11, fontWeight: "600" },
+  offsetValue: { minWidth: 40, textAlign: "center", color: colors.text, fontSize: 12 },
+  recordCard: { marginTop: 5, padding: 12, borderRadius: 6, backgroundColor: colors.background, gap: 8 },
+  recordTitle: { color: colors.text, fontSize: 13, fontWeight: "600" },
+  recordMeta: { color: colors.muted, fontSize: 11 },
   deviceNote: { marginTop: 12, flexDirection: "row", gap: 8, paddingHorizontal: 2 },
-  deviceNoteIcon: { width: 16, height: 16, textAlign: "center", lineHeight: 16, borderRadius: 8, overflow: "hidden", color: colors.accent, backgroundColor: "#17352C", fontSize: 10, fontWeight: "700" },
-  deviceNoteText: { flex: 1, color: colors.muted, fontSize: 9, lineHeight: 14 },
-  footer: { minHeight: 54, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 8 },
-  backButton: { minWidth: 85, minHeight: 40, alignItems: "center", justifyContent: "center", borderRadius: 12 },
-  backText: { color: colors.muted, fontSize: 11, fontWeight: "600" },
-  nextButton: { minWidth: 124, minHeight: 40, paddingHorizontal: 15, borderRadius: 12, backgroundColor: colors.accent, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 12 },
-  nextText: { color: colors.background, fontSize: 11, fontWeight: "700" },
+  deviceNoteIcon: { width: 18, height: 18, textAlign: "center", lineHeight: 18, borderRadius: 9, overflow: "hidden", color: colors.background, backgroundColor: colors.accent, fontSize: 11, fontWeight: "700" },
+  deviceNoteText: { flex: 1, color: colors.muted, fontSize: 11, lineHeight: 16 },
+  footer: { minHeight: 62, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 8 },
+  backButton: { minWidth: 85, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 6 },
+  backText: { color: colors.muted, fontSize: 13, fontWeight: "500" },
+  nextButton: { minWidth: 124, minHeight: 44, paddingHorizontal: 15, borderRadius: 6, backgroundColor: colors.accent, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 12 },
+  nextText: { color: colors.background, fontSize: 13, fontWeight: "600" },
   nextArrow: { color: colors.background, fontSize: 19, lineHeight: 21 },
   buttonDisabled: { opacity: 0.35 },
 })

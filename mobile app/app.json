@@ -6,7 +6,6 @@
     "version": "1.0.0",
     "orientation": "default",
     "userInterfaceStyle": "dark",
-    "newArchEnabled": true,
     "ios": {
       "bundleIdentifier": "com.gazecore.scenemobile",
       "supportsTablet": true,
@@ -21,16 +20,26 @@
     },
     "android": {
       "package": "com.gazecore.scenemobile",
-      "permissions": ["CAMERA", "INTERNET", "ACCESS_NETWORK_STATE"],
-      "usesCleartextTraffic": true
+      "permissions": [
+        "CAMERA",
+        "INTERNET",
+        "ACCESS_NETWORK_STATE"
+      ]
     },
     "plugins": [
       "expo-dev-client",
-      "./plugins/with-camera-runtime"
+      "./plugins/with-camera-runtime",
+      "expo-sharing",
+      "expo-status-bar",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
     ],
-    "autolinking": {
-      "nativeModulesDir": "modules"
-    },
     "experiments": {
       "typedRoutes": false
     }

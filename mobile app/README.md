@@ -6,19 +6,48 @@ device. The existing web app and backend are not used by this mobile workflow.
 
 ## Setup
 
-Use Bun 1.4.4 or newer and Node 22.13 or newer. Expo Go is not supported because
-the app includes native camera, USB UVC, vision, and video-encoding modules.
+Use Expo SDK 58 with Bun 1.4.4 or newer and Node 22.13 or newer. Expo Go cannot
+run this app: it includes native camera, USB UVC, vision, and video encoding
+modules. A matching Expo SDK version does not add those modules to Expo Go.
+Install the GazeCore Scene development build once, then use that app to open the
+Metro QR code for JavaScript updates.
+
+For the first launch, install and build the native development app:
 
 ```sh
 bun install
-bun run prebuild
-bun run dev
+bun run android --device
 ```
 
-The local camera module is under `modules/camera-runtime/`. Re-run prebuild after
-changing native module configuration. `bun run dev` and `bun run start` start the
-Expo development client server. `bun run typecheck` and `bun run lint` check the
-React Native app.
+Select the target emulator or phone. This builds and installs GazeCore Scene,
+which includes the native camera and USB UVC module. Open **GazeCore Scene** on
+the device. In the Expo terminal, keep the development build selected; if it
+prints `Switching to --go` or says the QR opens in Expo Go, restart with
+`bun run dev` and open the QR from GazeCore Scene.
+
+### Install on a physical Android phone
+
+The phone must be visible to Android Debug Bridge before it can be selected.
+Connect it by USB, enable **Developer options → USB debugging**, unlock it, and
+accept the authorization prompt. Check the connection from the mobile app
+folder:
+
+```sh
+adb devices -l
+bun run android --device
+```
+
+The phone should appear with the state `device`. Select the phone by its model
+name. If only `Medium_Phone_API_37.0` appears, the build will install on the
+emulator; it has not been installed on the phone. After installation, start
+Metro with `bun run dev` and open its QR code from **GazeCore Scene**, not Expo
+Go.
+
+For later JavaScript changes, start Metro with `bun run dev` and open the
+installed GazeCore Scene development app. Rebuild with `bun run android --device`
+after changing native code, native configuration, or the Expo SDK. The local
+camera module is under `modules/camera-runtime/`; rerun prebuild after changing
+its native configuration. `bun run typecheck` and `bun run lint` check the app.
 
 On macOS, if Expo cannot find `simctl` because `xcode-select` points to Command
 Line Tools, pass the full Xcode directory when starting Expo or building iOS:
@@ -28,7 +57,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bun run dev
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bun run ios
 ```
 
-Build the native apps with `bun run android` or `bun run ios`.
+For an iOS first build, run `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bun run ios`.
 
 ## Camera sources
 

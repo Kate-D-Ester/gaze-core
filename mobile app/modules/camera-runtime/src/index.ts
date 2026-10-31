@@ -1,6 +1,9 @@
-import { requireNativeModule, requireNativeViewManager } from "expo-modules-core"
-import type { ComponentType } from "react"
-import { PermissionsAndroid, Platform } from "react-native"
+import { createElement, type ComponentType } from "react"
+import {
+  requireNativeView as requireNativeViewManager,
+  requireOptionalNativeModule,
+} from "expo"
+import { PermissionsAndroid, Platform, View } from "react-native"
 import type { CameraRole, CameraRuntime, CameraRuntimeEvent } from "../../../src/cameras/types"
 
 type NativeCameraRuntime = Omit<CameraRuntime, "subscribe"> & {
@@ -10,10 +13,21 @@ type NativeCameraRuntime = Omit<CameraRuntime, "subscribe"> & {
   ): { remove(): void }
 }
 
-const nativeModule = requireNativeModule<NativeCameraRuntime>("CameraRuntime")
+const nativeModule = requireOptionalNativeModule<NativeCameraRuntime>("CameraRuntime")
+
+export const cameraRuntimeAvailable = nativeModule !== null
+
+function getNativeModule(): NativeCameraRuntime {
+  if (!nativeModule) {
+    throw new Error(
+      "GazeCore Scene needs its installed development build. Expo Go does not include the native camera and UVC module.",
+    )
+  }
+  return nativeModule
+}
 
 export const cameraRuntime: CameraRuntime = {
-  discoverSources: () => nativeModule.discoverSources(),
+  discoverSources: () => getNativeModule().discoverSources(),
   async requestPermission(sourceId) {
     if (Platform.OS === "android" && !sourceId.startsWith("stream:")) {
       const permission = await PermissionsAndroid.request(
@@ -23,17 +37,17 @@ export const cameraRuntime: CameraRuntime = {
         return false
       }
     }
-    return nativeModule.requestPermission(sourceId)
+    return getNativeModule().requestPermission(sourceId)
   },
-  canOpenPair: (eye, scene) => nativeModule.canOpenPair(eye, scene),
-  openPair: (input) => nativeModule.openPair(input),
-  close: () => nativeModule.close(),
-  setEyeRegion: (insetPercent) => nativeModule.setEyeRegion(insetPercent),
-  captureSceneSnapshot: (sessionId) => nativeModule.captureSceneSnapshot(sessionId),
-  startRecording: (sessionId) => nativeModule.startRecording(sessionId),
-  stopRecording: (reason) => nativeModule.stopRecording(reason ?? "user"),
+  canOpenPair: (eye, scene) => getNativeModule().canOpenPair(eye, scene),
+  openPair: (input) => getNativeModule().openPair(input),
+  close: () => getNativeModule().close(),
+  setEyeRegion: (insetPercent) => getNativeModule().setEyeRegion(insetPercent),
+  captureSceneSnapshot: (sessionId) => getNativeModule().captureSceneSnapshot(sessionId),
+  startRecording: (sessionId) => getNativeModule().startRecording(sessionId),
+  stopRecording: (reason) => getNativeModule().stopRecording(reason ?? "user"),
   subscribe(listener) {
-    const subscription = nativeModule.addListener("onRuntimeEvent", listener)
+    const subscription = getNativeModule().addListener("onRuntimeEvent", listener)
     return () => subscription.remove()
   },
 }
@@ -44,6 +58,13 @@ export type CameraPreviewProps = {
   style?: object
 }
 
-export const CameraPreview = requireNativeViewManager<CameraPreviewProps>(
-  "CameraRuntime",
-) as ComponentType<CameraPreviewProps>
+const NativeCameraPreview = nativeModule
+  ? (requireNativeViewManager<CameraPreviewProps>("CameraRuntime") as ComponentType<CameraPreviewProps>)
+  : null
+
+export function CameraPreview(props: CameraPreviewProps) {
+  if (!NativeCameraPreview) {
+    return createElement(View, { style: props.style })
+  }
+  return createElement(NativeCameraPreview, props)
+}
