@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <limits>
 #include <vector>
 
 #define TAG "UvcCamera"
@@ -31,10 +32,45 @@ struct Camera {
     uvc_device_handle_t *devh = nullptr;
     ANativeWindow *window = nullptr;
     uvc_frame_t *rgb = nullptr;
+    JavaVM *jvm = nullptr;
+    jobject frameCallback = nullptr;
+    jmethodID frameCallbackMethod = nullptr;
     int failedFrames = 0;
     long frames = 0;
     std::mutex mutex;
 };
+
+void sendFrameToJava(Camera *cam, uvc_frame_t *frame) {
+    if (!cam->jvm || !cam->frameCallback || !cam->frameCallbackMethod || !frame->data || frame->data_bytes == 0 ||
+        frame->data_bytes > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+        return;
+    }
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    const jint status = cam->jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) {
+        if (cam->jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        attached = true;
+    } else if (status != JNI_OK) {
+        return;
+    }
+
+    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(frame->data_bytes));
+    if (bytes) {
+        env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(frame->data_bytes), static_cast<const jbyte *>(frame->data));
+        const jint format = frame->frame_format == UVC_FRAME_FORMAT_MJPEG ? droiduvc::kMjpeg
+            : frame->frame_format == UVC_FRAME_FORMAT_YUYV ? droiduvc::kYuyv
+            : droiduvc::kOtherFormat;
+        env->CallVoidMethod(cam->frameCallback, cam->frameCallbackMethod, bytes,
+                            static_cast<jint>(frame->width), static_cast<jint>(frame->height), format);
+        env->DeleteLocalRef(bytes);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            LOGE("Frame callback failed");
+        }
+    }
+    if (attached) cam->jvm->DetachCurrentThread();
+}
 
 void throwIOException(JNIEnv *env, const char *what, uvc_error_t err) {
     char msg[160];
@@ -176,6 +212,13 @@ void onFrame(uvc_frame_t *frame, void *user) {
                             cam->rgb->width, cam->rgb->height, static_cast<uint8_t *>(buf.bits),
                             static_cast<size_t>(buf.stride) * 4, buf.width, buf.height);
     ANativeWindow_unlockAndPost(cam->window);
+    sendFrameToJava(cam, frame);
+}
+
+void clearFrameCallback(JNIEnv *env, Camera *cam) {
+    if (cam->frameCallback) env->DeleteGlobalRef(cam->frameCallback);
+    cam->frameCallback = nullptr;
+    cam->frameCallbackMethod = nullptr;
 }
 
 void releaseWindow(Camera *cam) {
@@ -196,6 +239,7 @@ Java_com_mikimn_droiduvc_NativeUvc_open(JNIEnv *env, jobject, jint fd) {
     libusb_set_option(nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
 
     auto *cam = new Camera();
+    env->GetJavaVM(&cam->jvm);
     uvc_error_t err = uvc_init(&cam->ctx, nullptr);
     if (err == UVC_SUCCESS) err = uvc_wrap(fd, cam->ctx, &cam->devh);
     if (err != UVC_SUCCESS) {
@@ -246,10 +290,18 @@ Java_com_mikimn_droiduvc_NativeUvc_listModes(JNIEnv *env, jobject, jlong handle)
 JNIEXPORT jintArray JNICALL
 Java_com_mikimn_droiduvc_NativeUvc_start(JNIEnv *env, jobject, jlong handle,
                                                   jobject surface, jint width, jint height,
-                                                  jint fps, jint preferredFormat) {
+                                                  jint fps, jint preferredFormat, jobject frameCallback) {
     auto *cam = reinterpret_cast<Camera *>(handle);
     uvc_stop_streaming(cam->devh);
     releaseWindow(cam);
+    clearFrameCallback(env, cam);
+    if (frameCallback) {
+        jclass callbackClass = env->GetObjectClass(frameCallback);
+        cam->frameCallbackMethod = env->GetMethodID(callbackClass, "onFrame", "([BIII)V");
+        if (!cam->frameCallbackMethod) return nullptr;
+        cam->frameCallback = env->NewGlobalRef(frameCallback);
+        if (!cam->frameCallback) return nullptr;
+    }
 
     uvc_stream_ctrl_t ctrl;
     uvc_error_t err = getStreamCtrl(cam->devh, &ctrl, width, height, fps, preferredFormat);
@@ -391,6 +443,10 @@ Java_com_mikimn_droiduvc_NativeUvc_stop(JNIEnv *, jobject, jlong handle) {
     auto *cam = reinterpret_cast<Camera *>(handle);
     uvc_stop_streaming(cam->devh);  // joins the callback thread; must not hold the mutex
     releaseWindow(cam);
+    if (cam->jvm && cam->frameCallback) {
+        JNIEnv *env = nullptr;
+        if (cam->jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK) clearFrameCallback(env, cam);
+    }
 }
 
 JNIEXPORT void JNICALL
@@ -398,6 +454,10 @@ Java_com_mikimn_droiduvc_NativeUvc_close(JNIEnv *, jobject, jlong handle) {
     auto *cam = reinterpret_cast<Camera *>(handle);
     uvc_stop_streaming(cam->devh);
     releaseWindow(cam);
+    if (cam->jvm && cam->frameCallback) {
+        JNIEnv *env = nullptr;
+        if (cam->jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK) clearFrameCallback(env, cam);
+    }
     uvc_close(cam->devh);
     uvc_exit(cam->ctx);
     delete cam;

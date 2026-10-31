@@ -6,6 +6,7 @@ export type CameraMode = {
   width: number
   height: number
   fps: number
+  format?: "mjpeg" | "yuyv" | "camera"
 }
 
 export type CameraSource = {
@@ -15,6 +16,12 @@ export type CameraSource = {
   facing?: CameraFacing
   url?: string
   modes?: CameraMode[]
+  selectedMode?: CameraMode
+}
+
+export type MjpegStreamInfo = {
+  url: string
+  port: number
 }
 
 export type CameraSourceStatus =
@@ -102,6 +109,7 @@ export type CameraRuntimeEvent =
       jpegBase64: string
     }
   | { type: "scene-observation"; observation: SceneObservation }
+  | { type: "mjpeg-clients"; count: number }
   | {
       type: "recording-stopped"
       sessionId: string | null
@@ -120,8 +128,12 @@ export type CameraRuntimeEvent =
 
 export type CameraRuntime = {
   discoverSources(): Promise<CameraSource[]>
+  getCameraModes(sourceId: string): Promise<CameraMode[]>
   requestPermission(sourceId: string): Promise<boolean>
   openSource(role: CameraRole, source: CameraSource): Promise<void>
+  startMjpegServer(): Promise<MjpegStreamInfo>
+  stopMjpegServer(): Promise<void>
+  copyToClipboard(value: string): Promise<void>
   canOpenPair(
     eye: CameraSource,
     scene: CameraSource,

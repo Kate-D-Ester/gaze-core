@@ -75,20 +75,21 @@ type ReceivedScene = { value: SceneObservation; receivedAt: number }
 type CalibrationMethod = "fingertip" | "marker" | "one-point"
 const initialCameraTransform: CameraTransform = { rotation: 0, mirrorX: false, mirrorY: false }
 
-export function SceneApp() {
+export function SceneApp({ onBack }: { onBack?: () => void }) {
   if (!cameraRuntimeAvailable) {
-    return <DevelopmentBuildNotice />
+    return <DevelopmentBuildNotice onBack={onBack} />
   }
-  return <SceneAppContent />
+  return <SceneAppContent onBack={onBack} />
 }
 
-function DevelopmentBuildNotice() {
+function DevelopmentBuildNotice({ onBack }: { onBack?: () => void }) {
   const android = Platform.OS === "android"
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.page}>
         <View style={styles.header}>
+          {onBack ? <Pressable accessibilityRole="button" accessibilityLabel="Back to home" onPress={onBack} style={styles.backHomeButton}><Text style={styles.backHomeGlyph}>‹</Text></Pressable> : null}
           <View style={styles.brandLockup}>
             <View style={styles.brandMark}><View style={styles.brandEye}><View style={styles.brandDot} /></View></View>
             <View>
@@ -127,7 +128,7 @@ function DevelopmentBuildNotice() {
   )
 }
 
-function SceneAppContent() {
+function SceneAppContent({ onBack }: { onBack?: () => void }) {
   const { width, height } = useWindowDimensions()
   const wide = width >= 760 || width > height
   const [stageIndex, setStageIndex] = useState(0)
@@ -373,6 +374,7 @@ function SceneAppContent() {
         if (event.message) setRuntimeError(event.message)
         return
       }
+      if (event.type === "mjpeg-clients") return
       setRuntimeError(event.message)
       if (event.code === "SOURCE_LIST_CHANGED") {
         void cameraRuntime.discoverSources().then((found) => {
@@ -797,6 +799,7 @@ function SceneAppContent() {
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.page}>
         <View style={styles.header}>
+          {onBack ? <Pressable accessibilityRole="button" accessibilityLabel="Back to home" onPress={onBack} style={styles.backHomeButton}><Text style={styles.backHomeGlyph}>‹</Text></Pressable> : null}
           <View style={styles.brandLockup}>
             <View style={styles.brandMark}><View style={styles.brandEye}><View style={styles.brandDot} /></View></View>
             <View>
@@ -1454,6 +1457,8 @@ const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: spacing.md, paddingBottom: spacing.sm },
   trackerWebView: { position: "absolute", left: -2, bottom: -2, width: 1, height: 1, opacity: 0 },
   header: { height: 58, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  backHomeButton: { width: 38, height: 38, borderRadius: 12, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", marginRight: 10 },
+  backHomeGlyph: { color: colors.text, fontSize: 28, lineHeight: 30, marginTop: -2 },
   brandLockup: { flexDirection: "row", alignItems: "center", gap: 11 },
   brandMark: { width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
   brandEye: { width: 17, height: 12, borderWidth: 1.5, borderColor: colors.accentStrong, borderRadius: 8, alignItems: "center", justifyContent: "center" },

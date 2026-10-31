@@ -12,6 +12,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
 import android.view.Surface
 import com.mikimn.droiduvc.StreamFormat
 import com.mikimn.droiduvc.StreamMode
@@ -24,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.Executors
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 
 object CameraRuntimeRegistry {
   @Volatile var current: CameraRuntimeCoordinator? = null
@@ -56,9 +60,15 @@ class CameraRuntimeCoordinator(
   private val previews = java.util.concurrent.ConcurrentHashMap<String, CameraPreviewView>()
   private val activeFeeds = java.util.concurrent.ConcurrentHashMap<String, CameraFeed>()
   private val activeCamera2Feeds = java.util.concurrent.ConcurrentHashMap<String, Camera2Feed>()
+  @Volatile private var mjpegServer: MjpegServer? = null
+  private val uvcFrameExecutor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "GazeCoreUvcJpegFrames").apply { isDaemon = true }
+  }
+  private val uvcFramePending = AtomicBoolean(false)
   private val previewDimensions = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
   private val previewFrameRates = java.util.concurrent.ConcurrentHashMap<String, Int>()
   private val activeSourceIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+  private val mjpegSourceRoles = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
   private val liveRoles = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
   private val eyeFrameIds = AtomicLong(0)
   private val eyeFramePending = AtomicBoolean(false)
@@ -133,6 +143,78 @@ class CameraRuntimeCoordinator(
   }
 
   fun discoverSources(): List<Map<String, Any>> = catalog.discoverSources()
+
+  fun getCameraModes(sourceId: String): List<Map<String, Any>> {
+    val cameraId = catalog.cameraId(sourceId)
+    if (cameraId != null) return catalog.supportedMjpegModes(cameraId)
+
+    val deviceId = catalog.usbDeviceId(sourceId)
+      ?: throw IllegalArgumentException("Choose an available camera.")
+    val device = usbManager.deviceList.values.firstOrNull { it.deviceId == deviceId }
+      ?: throw IllegalStateException("The USB camera was disconnected.")
+    if (!usbManager.hasPermission(device)) {
+      throw IllegalStateException("Allow USB camera access before loading its modes.")
+    }
+    val connection = usbManager.openDevice(device)
+      ?: throw IllegalStateException("Android could not open the USB camera. Check the hub's power and connection.")
+    return try {
+      UvcCamera.open(connection.fileDescriptor).use { camera ->
+        camera.supportedModes().map { mode ->
+          mapOf(
+            "width" to mode.width,
+            "height" to mode.height,
+            "fps" to mode.fps,
+            "format" to mode.format.name.lowercase(Locale.ROOT),
+          )
+        }.distinctBy { listOf(it["width"], it["height"], it["fps"], it["format"]) }
+      }
+    } finally {
+      connection.close()
+    }
+  }
+
+  fun startMjpegServer(): Map<String, Any> {
+    if (!activeSourceIds.containsKey("scene")) {
+      throw IllegalStateException("Connect a camera before starting the stream.")
+    }
+    if (mjpegServer != null) throw IllegalStateException("The MJPEG stream is already running.")
+    val server = MjpegServer { count ->
+      sendEvent(mapOf("type" to "mjpeg-clients", "count" to count))
+    }
+    return try {
+      server.start().also { mjpegServer = server }
+    } catch (error: Exception) {
+      server.stop()
+      throw error
+    }
+  }
+
+  fun stopMjpegServer() {
+    mjpegServer?.stop()
+    mjpegServer = null
+  }
+
+  private fun publishUvcFrame(data: ByteArray, width: Int, height: Int, format: Int) {
+    val server = mjpegServer ?: return
+    if (format == 0) {
+      server.publishFrame(data)
+      return
+    }
+    if (format != 1 || width <= 0 || height <= 0 || !uvcFramePending.compareAndSet(false, true)) return
+    uvcFrameExecutor.execute {
+      try {
+        val output = ByteArrayOutputStream()
+        val image = YuvImage(data, ImageFormat.YUY2, width, height, null)
+        if (image.compressToJpeg(Rect(0, 0, width, height), 88, output)) {
+          server.publishFrame(output.toByteArray())
+        }
+      } catch (error: Exception) {
+        android.util.Log.w("GazeCoreMjpeg", "Could not encode a YUYV camera frame", error)
+      } finally {
+        uvcFramePending.set(false)
+      }
+    }
+  }
 
   fun captureSceneSnapshot(sessionId: String): String {
     val view = previews["scene"] ?: throw IllegalStateException("Keep the scene preview visible before capturing a heatmap background.")
@@ -249,6 +331,7 @@ class CameraRuntimeCoordinator(
 
     closeRole(role)
     closed = false
+    if (source["streaming"] == true) mjpegSourceRoles.add(role)
     activeSourceIds[role] = sourceId
     emitSourceState(role, sourceId, "connecting")
     Thread({
@@ -332,20 +415,29 @@ class CameraRuntimeCoordinator(
           ?: throw IllegalStateException("The selected $role camera is no longer available.")
         val texture = view.surfaceTexture()
           ?: throw IllegalStateException("The $role camera preview is not ready.")
+        val streaming = source["streaming"] == true
+        val selectedMode = source["selectedMode"] as? Map<String, Any?>
         val feed = Camera2Feed(
           context,
           cameraId,
           texture,
           { firstFrames.countDown() },
           { message -> failure[0] = message },
+          if (streaming) ({ jpeg -> mjpegServer?.publishFrame(jpeg) }) else null,
         )
         activeCamera2Feeds[role] = feed
-        val configuration = catalog.previewConfiguration(cameraId, role)
+        val configuration = catalog.previewConfiguration(cameraId, role, selectedMode, streaming)
         val size = configuration.size
         previewDimensions[role] = size.width to size.height
         previewFrameRates[role] = configuration.framesPerSecond
-        view.setBufferSize(size.width, size.height)
-        feed.start(size.width, size.height, configuration.frameRateRange)
+        view.setBufferSize(configuration.previewSize.width, configuration.previewSize.height)
+        feed.start(
+          size.width,
+          size.height,
+          configuration.frameRateRange,
+          configuration.previewSize.width,
+          configuration.previewSize.height,
+        )
         if (!feed.awaitOpened()) throw IllegalStateException("Android could not open the selected $role camera.")
       }
       "uvc" -> {
@@ -369,7 +461,18 @@ class CameraRuntimeCoordinator(
           val previewSurface = view.createSurface()
             ?: throw IllegalStateException("The $role camera preview is not ready.")
           surface = previewSurface
-          val candidates = if (role == "scene") {
+          val selectedMode = source["selectedMode"] as? Map<String, Any?>
+          val requestedWidth = (selectedMode?.get("width") as? Number)?.toInt()
+          val requestedHeight = (selectedMode?.get("height") as? Number)?.toInt()
+          val requestedFps = (selectedMode?.get("fps") as? Number)?.toInt()
+          val requestedFormat = (selectedMode?.get("format") as? String)?.uppercase(Locale.ROOT)
+          val requestedSelectedMode = supportedModes.firstOrNull { mode ->
+            requestedWidth == mode.width && requestedHeight == mode.height && requestedFps == mode.fps &&
+              (requestedFormat == null || requestedFormat == mode.format.name)
+          }
+          val candidates = if (requestedSelectedMode != null) {
+            listOf(requestedSelectedMode)
+          } else if (role == "scene") {
             supportedModes.sortedWith(
               compareByDescending<StreamMode> { it.fps }
                 .thenByDescending { it.width.toLong() * it.height }
@@ -386,7 +489,10 @@ class CameraRuntimeCoordinator(
           var lastError: Exception? = null
           for (mode in candidates) {
             try {
-              selected = openedCamera.start(previewSurface, mode)
+              val callback = if (source["streaming"] == true) {
+                com.mikimn.droiduvc.UvcFrameCallback(::publishUvcFrame)
+              } else null
+              selected = openedCamera.start(previewSurface, mode, callback)
               break
             } catch (error: Exception) {
               lastError = error
@@ -474,8 +580,10 @@ class CameraRuntimeCoordinator(
     uvcFirstFrameLatches.remove(role)?.countDown()
     if (liveRoles.add(role)) {
       val sourceId = activeSourceIds[role] ?: return
-      emitSourceState(role, sourceId, "live")
+      val (width, height) = previewDimensions[role] ?: (0 to 0)
+      emitSourceState(role, sourceId, "live", width, height, previewFrameRates[role])
     }
+    if (mjpegSourceRoles.contains(role)) return
     recordPreviewFrame(role, view)
     if (role == "eye") emitEyeFrame(view)
     if (role == "scene") emitSceneObservation(view)
@@ -666,6 +774,7 @@ class CameraRuntimeCoordinator(
   }
 
   fun close() {
+    stopMjpegServer()
     val sessionId = recordingSessionId
     val recordedVideos = stopRecording("camera-disconnected")
     if (recordedVideos.isNotEmpty()) {
@@ -680,6 +789,7 @@ class CameraRuntimeCoordinator(
     previewDimensions.clear()
     previewFrameRates.clear()
     activeSourceIds.clear()
+    mjpegSourceRoles.clear()
     liveRoles.clear()
     uvcFirstFrameLatches.clear()
     sources.forEach { (role, sourceId) -> emitSourceState(role, sourceId, "disconnected") }
@@ -696,6 +806,7 @@ class CameraRuntimeCoordinator(
     previewDimensions.remove(role)
     previewFrameRates.remove(role)
     val sourceId = activeSourceIds.remove(role)
+    mjpegSourceRoles.remove(role)
     liveRoles.remove(role)
     if (sourceId != null) emitSourceState(role, sourceId, "disconnected")
   }

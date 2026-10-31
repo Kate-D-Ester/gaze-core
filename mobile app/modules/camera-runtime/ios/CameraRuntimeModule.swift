@@ -1,5 +1,6 @@
 import AVFoundation
 import ExpoModulesCore
+import UIKit
 
 public final class CameraRuntimeModule: Module {
   private var cameraRuntime: AppleCameraRuntime?
@@ -16,6 +17,10 @@ public final class CameraRuntimeModule: Module {
 
     AsyncFunction("discoverSources") { () -> [[String: Any]] in
       self.cameraRuntime?.discoverSources() ?? []
+    }
+
+    AsyncFunction("getCameraModes") { (sourceId: String) throws -> [[String: Any]] in
+      try self.cameraRuntime?.getCameraModes(sourceId: sourceId) ?? []
     }
 
     AsyncFunction("requestPermission") { (sourceId: String, promise: Promise) in
@@ -51,6 +56,22 @@ public final class CameraRuntimeModule: Module {
 
     AsyncFunction("close") {
       self.cameraRuntime?.close()
+    }
+
+    AsyncFunction("startMjpegServer") { (promise: Promise) in
+      guard let runtime = self.cameraRuntime else {
+        promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready.")
+        return
+      }
+      runtime.startMjpegServer(promise: promise)
+    }
+
+    AsyncFunction("stopMjpegServer") {
+      self.cameraRuntime?.stopMjpegServer()
+    }
+
+    AsyncFunction("copyToClipboard") { (value: String) in
+      UIPasteboard.general.string = value
     }
 
     AsyncFunction("captureSceneSnapshot") { (sessionId: String) throws -> String in

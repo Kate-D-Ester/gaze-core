@@ -130,16 +130,17 @@ class UvcCamera internal constructor(private val native: UvcNative, private var 
         height: Int = 480,
         fps: Int = 30,
         preferredFormat: StreamFormat? = null,
+        frameCallback: UvcFrameCallback? = null,
     ): StreamMode {
         check(handle != 0L) { "Camera is closed" }
         require(preferredFormat?.isRenderable != false) { "$preferredFormat streams cannot be displayed" }
         Log.i(TAG, "start(valid=${surface.isValid}, ${width}x$height@$fps, $preferredFormat)")
-        return StreamMode.fromInts(native.start(handle, surface, width, height, fps, preferredFormat?.code ?: -1))
+        return StreamMode.fromInts(native.start(handle, surface, width, height, fps, preferredFormat?.code ?: -1, frameCallback))
     }
 
     /** Streams the given [mode] (see [supportedModes]); returns the mode actually negotiated. */
-    fun start(surface: Surface, mode: StreamMode): StreamMode =
-        start(surface, mode.width, mode.height, mode.fps, mode.format)
+    fun start(surface: Surface, mode: StreamMode, frameCallback: UvcFrameCallback? = null): StreamMode =
+        start(surface, mode.width, mode.height, mode.fps, mode.format, frameCallback)
 
     /** Stops streaming. Safe to call at any time, including before [start] or after [close]. */
     @Synchronized

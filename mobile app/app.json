@@ -3,15 +3,17 @@
     "name": "GazeCore Scene",
     "slug": "gazecore-scene-mobile",
     "scheme": "gazecore-scene",
-    "version": "1.0.0",
+    "version": "1.0.1",
+    "icon": "./assets/gazecore-app-icon.png",
     "orientation": "default",
     "userInterfaceStyle": "dark",
     "ios": {
       "bundleIdentifier": "com.gazecore.scenemobile",
+      "buildNumber": "2",
       "supportsTablet": true,
       "infoPlist": {
         "NSCameraUsageDescription": "GazeCore uses the eye and scene cameras to calibrate and record scene gaze.",
-        "NSLocalNetworkUsageDescription": "GazeCore connects directly to an MJPEG / video stream URL that you enter.",
+        "NSLocalNetworkUsageDescription": "GazeCore serves this camera as an MJPEG stream to devices on your Wi-Fi network and can connect to stream URLs you enter.",
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true,
           "NSAllowsLocalNetworking": true
@@ -20,6 +22,11 @@
     },
     "android": {
       "package": "com.gazecore.scenemobile",
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/gazecore-adaptive-icon.png",
+        "backgroundColor": "#0B1512"
+      },
       "permissions": [
         "CAMERA",
         "INTERNET",

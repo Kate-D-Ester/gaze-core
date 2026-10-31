@@ -11,6 +11,7 @@ final class AppleCameraRuntime: NSObject {
   private let frameQueue = DispatchQueue(label: "com.gazecore.scene-camera.frames", qos: .userInitiated)
   private let recordingLock = NSLock()
   private let snapshotLock = NSLock()
+  private let mjpegLock = NSLock()
   private let imageContext = CIContext(options: [.cacheIntermediates: false])
   private var devices: [String: AVCaptureDevice] = [:]
   private var previewViews: [String: CameraPreviewView] = [:]
@@ -36,6 +37,8 @@ final class AppleCameraRuntime: NSObject {
   private var recordingStartedAtNs: Int64 = 0
   private var recordingSessionId: String?
   private var latestScenePixelBuffer: CVPixelBuffer?
+  private var mjpegServer: MjpegServer?
+  private var mjpegCaptureEnabled = false
 
   init(emit: @escaping ([String: Any]) -> Void) {
     self.emit = emit
@@ -74,6 +77,75 @@ final class AppleCameraRuntime: NSObject {
         "facing": facing,
       ]
     }
+  }
+
+  func getCameraModes(sourceId: String) throws -> [[String: Any]] {
+    guard let device = device(for: sourceId) else {
+      throw CameraRuntimeError("The selected camera is no longer available.")
+    }
+    var modes: [[String: Any]] = []
+    for format in device.formats {
+      let size = dimensions(of: format)
+      for range in format.videoSupportedFrameRateRanges {
+        let fps = Int(range.maxFrameRate.rounded())
+        guard fps > 0 else { continue }
+        modes.append(["width": size.width, "height": size.height, "fps": fps, "format": "camera"])
+      }
+    }
+    return modes
+      .sorted { left, right in
+        let leftFps = left["fps"] as? Int ?? 0
+        let rightFps = right["fps"] as? Int ?? 0
+        if leftFps != rightFps { return leftFps > rightFps }
+        let leftArea = (left["width"] as? Int ?? 0) * (left["height"] as? Int ?? 0)
+        let rightArea = (right["width"] as? Int ?? 0) * (right["height"] as? Int ?? 0)
+        return leftArea > rightArea
+      }
+      .reduce(into: [[String: Any]]()) { result, mode in
+        let key = "\(mode["width"] ?? 0)x\(mode["height"] ?? 0)@\(mode["fps"] ?? 0)"
+        if !result.contains(where: { "\($0["width"] ?? 0)x\($0["height"] ?? 0)@\($0["fps"] ?? 0)" == key }) {
+          result.append(mode)
+        }
+      }
+  }
+
+  func startMjpegServer(promise: Promise) {
+    guard sourceIds["scene"] != nil else {
+      promise.reject("MJPEG_CAMERA_NOT_OPEN", "Connect a camera before starting the stream.")
+      return
+    }
+    mjpegLock.lock()
+    guard mjpegServer == nil else {
+      mjpegLock.unlock()
+      promise.reject("MJPEG_ALREADY_RUNNING", "The MJPEG stream is already running.")
+      return
+    }
+    let server = MjpegServer { [weak self] count in
+      self?.emit(["type": "mjpeg-clients", "count": count])
+    }
+    mjpegServer = server
+    mjpegLock.unlock()
+    server.start { [weak self] result in
+      switch result {
+      case .success(let info):
+        promise.resolve(info)
+      case .failure(let error):
+        if let self {
+          self.mjpegLock.lock()
+          if self.mjpegServer === server { self.mjpegServer = nil }
+          self.mjpegLock.unlock()
+        }
+        promise.reject("MJPEG_SERVER_START_FAILED", error.localizedDescription)
+      }
+    }
+  }
+
+  func stopMjpegServer() {
+    mjpegLock.lock()
+    let server = mjpegServer
+    mjpegServer = nil
+    mjpegLock.unlock()
+    server?.stop()
   }
 
   func captureSceneSnapshot(sessionId: String) throws -> String {
@@ -180,7 +252,12 @@ final class AppleCameraRuntime: NSObject {
           guard let device = self.device(for: sourceId) else {
             throw CameraRuntimeError("The selected camera is no longer attached.")
           }
-          try self.startSingleCamera(role: role, device: device)
+          try self.startSingleCamera(
+            role: role,
+            device: device,
+            selectedMode: source["selectedMode"] as? [String: Any],
+            streaming: source["streaming"] as? Bool == true
+          )
         }
         promise.resolve(nil)
       } catch {
@@ -264,6 +341,7 @@ final class AppleCameraRuntime: NSObject {
   }
 
   func close() {
+    stopMjpegServer()
     stopRecording(reason: "camera-disconnected") { [weak self] artifacts in
       guard let self, !artifacts.isEmpty else { return }
       self.emit(["type": "recording-stopped", "sessionId": self.recordingSessionId ?? "", "reason": "camera-disconnected", "videos": artifacts])
@@ -272,6 +350,9 @@ final class AppleCameraRuntime: NSObject {
       guard let self else { return }
       self.session?.stopRunning()
       self.session = nil
+      self.mjpegLock.lock()
+      self.mjpegCaptureEnabled = false
+      self.mjpegLock.unlock()
       self.outputs.removeAll()
       self.frameDelegates.removeAll()
       self.streamSessions.values.forEach { $0.invalidateAndCancel() }
@@ -358,13 +439,21 @@ final class AppleCameraRuntime: NSObject {
     nextSession.startRunning()
   }
 
-  private func startSingleCamera(role: String, device: AVCaptureDevice) throws {
+  private func startSingleCamera(
+    role: String,
+    device: AVCaptureDevice,
+    selectedMode: [String: Any]? = nil,
+    streaming: Bool = false
+  ) throws {
     closeSessionSynchronously()
+    mjpegLock.lock()
+    mjpegCaptureEnabled = streaming
+    mjpegLock.unlock()
     let nextSession = AVCaptureSession()
     nextSession.beginConfiguration()
     nextSession.sessionPreset = .inputPriority
-    let selectedFormat = try captureFormat(for: device, role: role, multiCam: false)
-    try setCaptureFormat(selectedFormat, on: device)
+    let selectedFormat = try captureFormat(for: device, role: role, multiCam: false, selectedMode: selectedMode)
+    try setCaptureFormat(selectedFormat, on: device, requestedFrameRate: selectedMode?["fps"] as? Int)
     let input = try AVCaptureDeviceInput(device: device)
     guard nextSession.canAddInput(input) else {
       throw CameraRuntimeError("The selected camera could not be added to the capture session.")
@@ -387,7 +476,7 @@ final class AppleCameraRuntime: NSObject {
     session = nextSession
     outputs = [role: output]
     frameDelegates = [role: frameDelegate]
-    setPlannedSourceDimensions(role, format: selectedFormat)
+    setPlannedSourceDimensions(role, format: selectedFormat, framesPerSecond: selectedMode?["fps"] as? Int)
     nextSession.startRunning()
   }
 
@@ -409,8 +498,25 @@ final class AppleCameraRuntime: NSObject {
     }
   }
 
-  private func captureFormat(for device: AVCaptureDevice, role: String, multiCam: Bool) throws -> AVCaptureDevice.Format {
+  private func captureFormat(
+    for device: AVCaptureDevice,
+    role: String,
+    multiCam: Bool,
+    selectedMode: [String: Any]? = nil
+  ) throws -> AVCaptureDevice.Format {
     let formats = try captureFormats(for: device, multiCam: multiCam)
+    if let selectedMode,
+      let width = selectedMode["width"] as? Int,
+      let height = selectedMode["height"] as? Int,
+      let fps = selectedMode["fps"] as? Int,
+      let match = formats.first(where: { format in
+        let size = dimensions(of: format)
+        return size.width == width && size.height == height && format.videoSupportedFrameRateRanges.contains {
+          Double(fps) >= $0.minFrameRate && Double(fps) <= $0.maxFrameRate
+        }
+      }) {
+      return match
+    }
     if role == "scene" { return formats[0] }
     return formats.min { left, right in
       let leftSize = dimensions(of: left)
@@ -422,12 +528,20 @@ final class AppleCameraRuntime: NSObject {
     } ?? formats[0]
   }
 
-  private func setCaptureFormat(_ format: AVCaptureDevice.Format, on device: AVCaptureDevice) throws {
+  private func setCaptureFormat(_ format: AVCaptureDevice.Format, on device: AVCaptureDevice, requestedFrameRate: Int? = nil) throws {
     try device.lockForConfiguration()
     defer { device.unlockForConfiguration() }
     device.activeFormat = format
-    let range = format.videoSupportedFrameRateRanges.max { $0.maxFrameRate < $1.maxFrameRate }
-    let frameRate = range?.maxFrameRate ?? 30
+    let ranges = format.videoSupportedFrameRateRanges
+    let requested = requestedFrameRate.map(Double.init)
+    let range = ranges.first { range in
+      guard let requested else { return false }
+      return requested >= range.minFrameRate && requested <= range.maxFrameRate
+    } ?? ranges.max { $0.maxFrameRate < $1.maxFrameRate }
+    let frameRate = requested.flatMap { rate in
+      guard let range, rate >= range.minFrameRate && rate <= range.maxFrameRate else { return nil }
+      return rate
+    } ?? range?.maxFrameRate ?? 30
     let duration = CMTimeMakeWithSeconds(1.0 / max(1, frameRate), preferredTimescale: 1_000_000)
     device.activeVideoMinFrameDuration = duration
     device.activeVideoMaxFrameDuration = duration
@@ -442,11 +556,11 @@ final class AppleCameraRuntime: NSObject {
     return (Int(dimensions.width), Int(dimensions.height))
   }
 
-  private func setPlannedSourceDimensions(_ role: String, format: AVCaptureDevice.Format) {
+  private func setPlannedSourceDimensions(_ role: String, format: AVCaptureDevice.Format, framesPerSecond: Int? = nil) {
     let size = dimensions(of: format)
     recordingLock.lock()
     sourceDimensions[role] = size
-    sourceFrameRates[role] = Int(maximumFrameRate(of: format).rounded())
+    sourceFrameRates[role] = framesPerSecond ?? Int(maximumFrameRate(of: format).rounded())
     recordingLock.unlock()
   }
 
@@ -586,6 +700,10 @@ final class AppleCameraRuntime: NSObject {
   }
 
   private func receive(_ pixelBuffer: CVPixelBuffer, role: String, timestampNs: Int64) {
+    mjpegLock.lock()
+    let streamingEnabled = mjpegCaptureEnabled
+    let server = mjpegServer
+    mjpegLock.unlock()
     recordingLock.lock()
     sourceDimensions[role] = (CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer))
     recordingLock.unlock()
@@ -593,16 +711,28 @@ final class AppleCameraRuntime: NSObject {
       snapshotLock.lock()
       latestScenePixelBuffer = pixelBuffer
       snapshotLock.unlock()
+      if let server,
+        let jpeg = try? imageContext.jpegRepresentation(
+          of: CIImage(cvPixelBuffer: pixelBuffer),
+          colorSpace: CGColorSpaceCreateDeviceRGB(),
+          options: [:]
+        ) {
+        server.publish(jpeg)
+      }
     }
     appendVideoFrame(pixelBuffer, role: role, timestampNs: timestampNs)
     if role == "eye" {
       emitEyeFrame(pixelBuffer, timestampNs: timestampNs)
-    } else {
+    } else if !streamingEnabled {
       emitSceneObservation(pixelBuffer, timestampNs: timestampNs)
     }
     guard !liveRoles.contains(role), let sourceId = sourceIds[role] else { return }
     liveRoles.insert(role)
-    emitState(role: role, sourceId: sourceId, status: "live")
+    recordingLock.lock()
+    let size = sourceDimensions[role] ?? (width: 0, height: 0)
+    let fps = sourceFrameRates[role] ?? 0
+    recordingLock.unlock()
+    emitState(role: role, sourceId: sourceId, status: "live", width: size.width, height: size.height, fps: fps)
   }
 
   private func emitEyeFrame(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64) {
@@ -759,6 +889,9 @@ final class AppleCameraRuntime: NSObject {
   private func closeSessionSynchronously() {
     session?.stopRunning()
     session = nil
+    mjpegLock.lock()
+    mjpegCaptureEnabled = false
+    mjpegLock.unlock()
     outputs.removeAll()
     frameDelegates.removeAll()
     recordingLock.lock()
@@ -773,13 +906,17 @@ final class AppleCameraRuntime: NSObject {
     return devices[uniqueId]
   }
 
-  private func emitState(role: String, sourceId: String, status: String) {
-    emit([
+  private func emitState(role: String, sourceId: String, status: String, width: Int? = nil, height: Int? = nil, fps: Int? = nil) {
+    var event: [String: Any] = [
       "type": "source-state",
       "role": role,
       "sourceId": sourceId,
       "status": status,
-    ])
+    ]
+    if let width { event["width"] = width }
+    if let height { event["height"] = height }
+    if let fps { event["fps"] = fps }
+    emit(event)
   }
 
   private func unsupported(_ reason: String) -> [String: Any] {

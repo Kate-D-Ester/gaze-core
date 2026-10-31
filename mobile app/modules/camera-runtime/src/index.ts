@@ -28,6 +28,7 @@ function getNativeModule(): NativeCameraRuntime {
 
 export const cameraRuntime: CameraRuntime = {
   discoverSources: () => getNativeModule().discoverSources(),
+  getCameraModes: (sourceId) => getNativeModule().getCameraModes(sourceId),
   async requestPermission(sourceId) {
     if (Platform.OS === "android" && !sourceId.startsWith("stream:")) {
       const permission = await PermissionsAndroid.request(
@@ -52,6 +53,9 @@ export const cameraRuntime: CameraRuntime = {
   },
   canOpenPair: (eye, scene) => getNativeModule().canOpenPair(eye, scene),
   openPair: (input) => getNativeModule().openPair(input),
+  startMjpegServer: () => getNativeModule().startMjpegServer(),
+  stopMjpegServer: () => getNativeModule().stopMjpegServer(),
+  copyToClipboard: (value) => getNativeModule().copyToClipboard(value),
   close: () => getNativeModule().close(),
   captureSceneSnapshot: (sessionId) => getNativeModule().captureSceneSnapshot(sessionId),
   startRecording: (sessionId) => getNativeModule().startRecording(sessionId),

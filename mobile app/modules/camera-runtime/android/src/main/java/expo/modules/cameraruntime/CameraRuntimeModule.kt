@@ -1,6 +1,8 @@
 package expo.modules.cameraruntime
 
 import android.hardware.usb.UsbManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -26,6 +28,10 @@ class CameraRuntimeModule : Module() {
       coordinator?.discoverSources() ?: emptyList<Map<String, Any>>()
     }
 
+    AsyncFunction("getCameraModes") { sourceId: String ->
+      coordinator?.getCameraModes(sourceId) ?: emptyList<Map<String, Any>>()
+    }
+
     AsyncFunction("requestPermission") { sourceId: String, promise: Promise ->
       coordinator?.requestPermission(sourceId, promise) ?: promise.resolve(false)
     }
@@ -47,6 +53,22 @@ class CameraRuntimeModule : Module() {
 
     AsyncFunction("close") {
       coordinator?.close()
+    }
+
+    AsyncFunction("startMjpegServer") {
+      coordinator?.startMjpegServer()
+        ?: throw IllegalStateException("Camera runtime is not ready.")
+    }
+
+    AsyncFunction("stopMjpegServer") {
+      coordinator?.stopMjpegServer()
+    }
+
+    AsyncFunction("copyToClipboard") { value: String ->
+      val context = appContext.reactContext?.applicationContext
+        ?: throw IllegalStateException("Android application context is unavailable.")
+      val clipboard = context.getSystemService(ClipboardManager::class.java)
+      clipboard.setPrimaryClip(ClipData.newPlainText("MJPEG stream URL", value))
     }
 
     AsyncFunction("captureSceneSnapshot") { sessionId: String ->
