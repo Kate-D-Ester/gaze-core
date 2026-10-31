@@ -124,12 +124,15 @@ export function SceneSourceControls({
       ) : (
         <label className={`eye-field ${EyeFieldStyles}`}>
           <input
-            aria-label="Scene stream URL"
+            aria-label="MJPEG / video stream URL"
             type="url"
-            placeholder="http://esp32cam.local:81/stream"
+            placeholder="http://camera.local:81/stream"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
           />
+          <small className={`eye-muted ${EyeMutedStyles}`}>
+            Paste an HTTP(S) MJPEG URL or a video stream URL this browser can play.
+          </small>
         </label>
       )}
       <div className={`eye-source-actions ${EyeSourceActionsStyles}`}>

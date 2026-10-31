@@ -198,7 +198,7 @@ export function SceneWorkspace({
       "Look at your physical fingertip and press Space once. A prior verified mapping is reused when available; otherwise camera alignment is estimated. Adjust X/Y gain and offset in live view. One point cannot measure full-view accuracy."
   }
   const description = [
-    "Choose USB or a network stream. Mount both cameras together and keep them fixed relative to your eye.",
+    "Choose USB or an MJPEG / video stream URL. Mount both cameras together and keep them fixed relative to your eye.",
     calibrationDescription,
     "Map gaze to camera-image coordinates and check its accuracy.",
   ][active]

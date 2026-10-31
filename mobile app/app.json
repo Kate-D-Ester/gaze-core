@@ -1,0 +1,38 @@
+{
+  "expo": {
+    "name": "GazeCore Scene",
+    "slug": "gazecore-scene-mobile",
+    "scheme": "gazecore-scene",
+    "version": "1.0.0",
+    "orientation": "default",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "ios": {
+      "bundleIdentifier": "com.gazecore.scenemobile",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "GazeCore uses the eye and scene cameras to calibrate and record scene gaze.",
+        "NSLocalNetworkUsageDescription": "GazeCore connects directly to an MJPEG / video stream URL that you enter.",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
+          "NSAllowsLocalNetworking": true
+        }
+      }
+    },
+    "android": {
+      "package": "com.gazecore.scenemobile",
+      "permissions": ["CAMERA", "INTERNET", "ACCESS_NETWORK_STATE"],
+      "usesCleartextTraffic": true
+    },
+    "plugins": [
+      "expo-dev-client",
+      "./plugins/with-camera-runtime"
+    ],
+    "autolinking": {
+      "nativeModulesDir": "modules"
+    },
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}

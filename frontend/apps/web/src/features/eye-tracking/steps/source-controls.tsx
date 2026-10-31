@@ -4,6 +4,7 @@ import {
   EyeActionIconStyles,
   EyeButtonStyles,
   EyeFieldStyles,
+  EyeMutedStyles,
   EyeSourceActionsStyles,
 } from "../../tracking-ui/control-styles"
 import { CameraSourceType } from "../components/camera-source-type"
@@ -88,12 +89,15 @@ export function SourceControls({
       ) : (
         <label className={`eye-field ${EyeFieldStyles}`}>
           <input
-            aria-label="Network stream URL"
+            aria-label="MJPEG / video stream URL"
             type="url"
             value={streamUrl}
             onChange={(event) => setStreamUrl(event.target.value)}
-            placeholder="http://esp32.local/stream"
+            placeholder="http://camera.local/stream"
           />
+          <small className={`eye-muted ${EyeMutedStyles}`}>
+            Paste an HTTP(S) MJPEG URL or a video stream URL this browser can play.
+          </small>
         </label>
       )}
 

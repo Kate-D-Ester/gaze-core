@@ -27,9 +27,9 @@ export function CameraSourceType({
       </button>
       <button
         className={`eye-button ${EyeButtonStyles} secondary`}
-        aria-label="Network stream"
-        title="Network / IP / mDNS stream"
-        data-tooltip="Network / IP / mDNS"
+        aria-label="MJPEG / video stream URL"
+        title="MJPEG / video stream URL"
+        data-tooltip="MJPEG / video URL"
         aria-pressed={value === "network"}
         onClick={() => onChange("network")}
       >

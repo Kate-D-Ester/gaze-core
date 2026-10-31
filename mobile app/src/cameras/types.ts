@@ -1,0 +1,116 @@
+export type CameraRole = "eye" | "scene"
+export type CameraSourceKind = "builtin" | "uvc" | "stream"
+export type CameraFacing = "front" | "back" | "external"
+
+export type CameraMode = {
+  width: number
+  height: number
+  fps: number
+}
+
+export type CameraSource = {
+  id: string
+  kind: CameraSourceKind
+  label: string
+  facing?: CameraFacing
+  url?: string
+  modes?: CameraMode[]
+}
+
+export type CameraSourceStatus =
+  | "available"
+  | "permission-required"
+  | "connecting"
+  | "live"
+  | "reconnecting"
+  | "stalled"
+  | "disconnected"
+  | "unsupported"
+
+export type EyeObservation = {
+  frameId: number
+  timestampNs: number
+  width: number
+  height: number
+  pupil: {
+    x: number
+    y: number
+    major: number
+    minor: number
+    angle: number
+    confidence: number
+  } | null
+  gazeFeature: { x: number; y: number } | null
+  status: "acquiring" | "tracking" | "lost"
+  lossReason?: string
+}
+
+export type SceneObservation = {
+  frameId: number
+  timestampNs: number
+  width: number
+  height: number
+  hands: {
+    handedness: string
+    landmarks: { x: number; y: number; z: number }[]
+    confidence: number
+  }[]
+  marker: {
+    center: { x: number; y: number }
+    corners: { x: number; y: number }[]
+    confidence: number
+  } | null
+}
+
+export type CameraRuntimeEvent =
+  | {
+      type: "source-state"
+      role: CameraRole
+      sourceId: string
+      status: CameraSourceStatus
+      message?: string
+      width?: number
+      height?: number
+      fps?: number
+    }
+  | { type: "eye-observation"; observation: EyeObservation }
+  | { type: "scene-observation"; observation: SceneObservation }
+  | {
+      type: "recording-stopped"
+      sessionId: string | null
+      reason: string
+      message?: string
+      videos: VideoArtifact[]
+    }
+  | {
+      type: "error"
+      role?: CameraRole
+      sourceId?: string
+      code: string
+      message: string
+      recoverable: boolean
+    }
+
+export type CameraRuntime = {
+  discoverSources(): Promise<CameraSource[]>
+  requestPermission(sourceId: string): Promise<boolean>
+  canOpenPair(
+    eye: CameraSource,
+    scene: CameraSource,
+  ): Promise<{ supported: boolean; reason?: string }>
+  openPair(input: { eye: CameraSource; scene: CameraSource }): Promise<void>
+  close(): Promise<void>
+  setEyeRegion(insetPercent: number): Promise<void>
+  captureSceneSnapshot(sessionId: string): Promise<string>
+  startRecording(sessionId: string): Promise<{ sessionId: string; mimeType: string; startedAtMs?: number; startedAtNs?: number }>
+  stopRecording(reason?: string): Promise<VideoArtifact[]>
+  subscribe(listener: (event: CameraRuntimeEvent) => void): () => void
+}
+
+export type VideoArtifact = {
+  role: CameraRole
+  uri: string
+  mimeType: string
+  sizeBytes: number
+  reason: string
+}

@@ -108,7 +108,7 @@ const STEPS: readonly SetupStepName[] = [
   "Live gaze",
 ]
 const STEP_HELP: readonly string[] = [
-  "Connect a USB camera or network stream. Processing stays in this browser.",
+  "Connect a USB camera or paste an MJPEG / video stream URL. Processing stays in this browser.",
   "Frame one eye. Keep the pupil’s full movement inside the box, with dark frame edges outside.",
   "Look left, right, up and down, then around the edges to build the eye model.",
   "Optional: connect a front camera. Calibration includes a short head-movement pass.",

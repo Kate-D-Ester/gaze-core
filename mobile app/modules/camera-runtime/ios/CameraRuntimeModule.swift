@@ -1,0 +1,94 @@
+import AVFoundation
+import ExpoModulesCore
+
+public final class CameraRuntimeModule: Module {
+  private var cameraRuntime: AppleCameraRuntime?
+
+  public func definition() -> ModuleDefinition {
+    Name("CameraRuntime")
+    Events("onRuntimeEvent")
+
+    OnCreate {
+      self.cameraRuntime = AppleCameraRuntime { [weak self] event in
+        self?.sendEvent("onRuntimeEvent", event)
+      }
+    }
+
+    AsyncFunction("discoverSources") { () -> [[String: Any]] in
+      self.cameraRuntime?.discoverSources() ?? []
+    }
+
+    AsyncFunction("requestPermission") { (sourceId: String, promise: Promise) in
+      guard !sourceId.hasPrefix("stream:") else {
+        promise.resolve(true)
+        return
+      }
+      AVCaptureDevice.requestAccess(for: .video) { granted in
+        promise.resolve(granted)
+      }
+    }
+
+    AsyncFunction("canOpenPair") { (eye: [String: Any], scene: [String: Any]) -> [String: Any] in
+      self.cameraRuntime?.canOpenPair(eye: eye, scene: scene)
+        ?? ["supported": false, "reason": "Camera runtime is not ready."]
+    }
+
+    AsyncFunction("openPair") { (input: [String: Any], promise: Promise) in
+      guard let runtime = self.cameraRuntime else {
+        promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready.")
+        return
+      }
+      runtime.openPair(input: input, promise: promise)
+    }
+
+    AsyncFunction("close") {
+      self.cameraRuntime?.close()
+    }
+
+    AsyncFunction("setEyeRegion") { (insetPercent: Double) in
+      self.cameraRuntime?.setEyeRegion(insetPercent: insetPercent)
+    }
+
+    AsyncFunction("captureSceneSnapshot") { (sessionId: String) throws -> String in
+      guard let runtime = self.cameraRuntime else {
+        throw CameraRuntimeError("Camera runtime is not ready.")
+      }
+      return try runtime.captureSceneSnapshot(sessionId: sessionId)
+    }
+
+    AsyncFunction("startRecording") { (sessionId: String) throws -> [String: Any] in
+      guard let runtime = self.cameraRuntime else {
+        throw CameraRuntimeError("Camera runtime is not ready.")
+      }
+      return try runtime.startRecording(sessionId: sessionId)
+    }
+
+    AsyncFunction("stopRecording") { (reason: String?, promise: Promise) in
+      guard let runtime = self.cameraRuntime else {
+        promise.resolve([])
+        return
+      }
+      runtime.stopRecording(reason: reason ?? "user") { artifacts in
+        promise.resolve(artifacts)
+      }
+    }
+
+    View(CameraPreviewView.self) {
+      Prop("role") { (view: CameraPreviewView, role: String?) in
+        view.setRole(role)
+      }
+      Prop("mirror") { (view: CameraPreviewView, mirror: Bool?) in
+        view.setMirrored(mirror == true)
+      }
+    }
+
+    OnAppEntersBackground {
+      self.cameraRuntime?.close()
+    }
+
+    OnDestroy {
+      self.cameraRuntime?.close()
+      self.cameraRuntime = nil
+    }
+  }
+}
