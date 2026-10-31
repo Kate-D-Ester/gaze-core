@@ -146,6 +146,57 @@ final class AppleCameraRuntime: NSObject {
       : unsupported("This device cannot open the selected camera pair at the same time.")
   }
 
+  func openSource(role: String, source: [String: Any], promise: Promise) {
+    guard ["eye", "scene"].contains(role) else {
+      promise.reject("CAMERA_ROLE_INVALID", "Choose the eye or scene camera role.")
+      return
+    }
+    guard let sourceId = source["id"] as? String, !sourceId.isEmpty else {
+      promise.reject("CAMERA_SOURCE_INVALID", "Choose an available camera source.")
+      return
+    }
+    let kind = source["kind"] as? String
+    guard ["builtin", "uvc", "stream"].contains(kind ?? "") else {
+      promise.reject("CAMERA_SOURCE_INVALID", "Choose an available camera source.")
+      return
+    }
+    guard previewViews[role] != nil else {
+      promise.reject("CAMERA_PREVIEW_NOT_READY", "Keep the camera preview visible, then connect again.")
+      return
+    }
+    if kind == "stream", validStreamURL(source["url"] as? String) == nil {
+      promise.reject("CAMERA_SOURCE_INVALID", "Enter a complete HTTP(S) MJPEG / video stream URL without embedded credentials.")
+      return
+    }
+
+    close()
+    sessionQueue.async { [weak self] in
+      guard let self else {
+        promise.reject("CAMERA_RUNTIME_CLOSED", "The camera runtime was closed.")
+        return
+      }
+      do {
+        self.sourceIds = [role: sourceId]
+        self.emitState(role: role, sourceId: sourceId, status: "connecting")
+        if kind == "stream" {
+          guard let url = self.validStreamURL(source["url"] as? String) else {
+            throw CameraRuntimeError("Enter a complete HTTP(S) MJPEG / video stream URL without embedded credentials.")
+          }
+          self.startStream(role: role, url: url)
+        } else {
+          guard let device = self.device(for: sourceId) else {
+            throw CameraRuntimeError("The selected camera is no longer attached.")
+          }
+          try self.startSingleCamera(role: role, device: device)
+        }
+        promise.resolve(nil)
+      } catch {
+        self.close()
+        promise.reject("CAMERA_SOURCE_OPEN_FAILED", error.localizedDescription)
+      }
+    }
+  }
+
   func openPair(input: [String: Any], promise: Promise) {
     guard
       let eye = input["eye"] as? [String: Any],

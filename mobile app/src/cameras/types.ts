@@ -94,6 +94,7 @@ export type CameraRuntimeEvent =
 export type CameraRuntime = {
   discoverSources(): Promise<CameraSource[]>
   requestPermission(sourceId: string): Promise<boolean>
+  openSource(role: CameraRole, source: CameraSource): Promise<void>
   canOpenPair(
     eye: CameraSource,
     scene: CameraSource,

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import {
   ActivityIndicator,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,6 +21,7 @@ import type {
   CameraRole,
   CameraRuntimeEvent,
   CameraSource,
+  CameraSourceKind,
   CameraSourceStatus,
   EyeObservation,
   SceneObservation,
@@ -47,12 +49,12 @@ import {
 import { colors, spacing } from "../theme/tokens"
 
 const stages = [
-  { title: "Eye camera", eyebrow: "01 / SOURCE", help: "Choose the eye and scene sources, then connect the pair." },
-  { title: "Eye region", eyebrow: "02 / FRAME", help: "Keep the pupil within the visible eye-camera region." },
-  { title: "Eye model", eyebrow: "03 / TRACK", help: "Capture fresh pupil samples while looking in different directions." },
-  { title: "Scene camera", eyebrow: "04 / SOURCE", help: "Confirm the outward view and camera orientation." },
-  { title: "Calibration", eyebrow: "05 / MAP", help: "Capture detected fingertip or marker positions alongside fresh eye measurements." },
-  { title: "Live scene gaze", eyebrow: "06 / USE", help: "Review live gaze, verify accuracy, and record local data." },
+  { title: "Eye camera", help: "Connect the inward-facing camera." },
+  { title: "Eye region", help: "Frame one eye." },
+  { title: "Eye model", help: "Look around the frame to build the eye model." },
+  { title: "Scene camera", help: "Connect and orient the outward camera." },
+  { title: "Calibration", help: "Choose a hand, marker, or one-point reference." },
+  { title: "Live scene gaze", help: "View, adjust, and record scene gaze." },
 ] as const
 
 const initialStatuses: Record<CameraRole, CameraSourceStatus> = {
@@ -123,9 +125,9 @@ function SceneAppContent() {
   const [sources, setSources] = useState<CameraSource[]>([])
   const [eyeSource, setEyeSource] = useState<CameraSource | null>(null)
   const [sceneSource, setSceneSource] = useState<CameraSource | null>(null)
-  const [activeRole, setActiveRole] = useState<CameraRole>("eye")
-  const [streamUrl, setStreamUrl] = useState("")
-  const [streamError, setStreamError] = useState("")
+  const [sourceKinds, setSourceKinds] = useState<Record<CameraRole, CameraSourceKind>>({ eye: "builtin", scene: "builtin" })
+  const [streamUrls, setStreamUrls] = useState<Record<CameraRole, string>>({ eye: "", scene: "" })
+  const [streamErrors, setStreamErrors] = useState<Record<CameraRole, string>>({ eye: "", scene: "" })
   const [statuses, setStatuses] = useState(initialStatuses)
   const [runtimeError, setRuntimeError] = useState("")
   const [isConnecting, setIsConnecting] = useState(false)
@@ -271,38 +273,99 @@ function SceneAppContent() {
     void cameraRuntime.close()
     setStatuses(initialStatuses)
     setRuntimeError("")
+    setStreamErrors((current) => ({ ...current, [role]: "" }))
+    setSourceKinds((current) => ({ ...current, [role]: source.kind }))
     if (role === "eye") setEyeSource(source)
     else setSceneSource(source)
   }
 
-  const assignStream = () => {
-    try {
-      const source = createStreamSource(streamUrl)
-      setSources((current) => current.some((item) => item.id === source.id) ? current : [...current, source])
-      selectSource(activeRole, source)
-      setStreamError("")
-      setNotice("Stream URL assigned to the " + activeRole + " camera.")
-    } catch (error) {
-      setStreamError(error instanceof Error ? error.message : "Enter a valid stream URL.")
-    }
+  const selectedSource = (role: CameraRole) => role === "eye" ? eyeSource : sceneSource
+
+  const setSelectedSource = (role: CameraRole, source: CameraSource | null) => {
+    if (role === "eye") setEyeSource(source)
+    else setSceneSource(source)
   }
 
-  const connectPair = async () => {
-    if (!eyeSource || !sceneSource) {
-      setRuntimeError("Choose one camera for each role before connecting.")
+  const changeSourceKind = (role: CameraRole, kind: CameraSourceKind) => {
+    void cameraRuntime.close()
+    setStatuses(initialStatuses)
+    setRuntimeError("")
+    setStreamErrors((current) => ({ ...current, [role]: "" }))
+    setSourceKinds((current) => ({ ...current, [role]: kind }))
+    const currentSource = selectedSource(role)
+    const nextSource = kind === "stream"
+      ? null
+      : currentSource?.kind === kind
+        ? currentSource
+        : sources.find((source) => source.kind === kind) ?? null
+    setSelectedSource(role, nextSource)
+  }
+
+  const setStreamUrl = (role: CameraRole, value: string) => {
+    setStreamUrls((current) => ({ ...current, [role]: value }))
+    setStreamErrors((current) => ({ ...current, [role]: "" }))
+  }
+
+  const resolveSource = (role: CameraRole): CameraSource => {
+    if (sourceKinds[role] === "stream") {
+      const source = createStreamSource(streamUrls[role])
+      setSources((current) => current.some((item) => item.id === source.id) ? current : [...current, source])
+      setSelectedSource(role, source)
+      return source
+    }
+    const source = selectedSource(role)
+    if (!source || source.kind !== sourceKinds[role]) {
+      throw new Error("Select a camera.")
+    }
+    return source
+  }
+
+  const connectEyeCamera = async () => {
+    let source: CameraSource
+    try {
+      source = resolveSource("eye")
+    } catch (error) {
+      setStreamErrors((current) => ({ ...current, eye: error instanceof Error ? error.message : "Enter a valid stream URL." }))
       return
     }
     setIsConnecting(true)
     setRuntimeError("")
     try {
-      const capability = await cameraRuntime.canOpenPair(eyeSource, sceneSource)
+      if (!(await cameraRuntime.requestPermission(source.id))) {
+        throw new Error("Camera access was not granted for " + source.label + ".")
+      }
+      await cameraRuntime.openSource("eye", source)
+      setNotice("")
+    } catch (error) {
+      setRuntimeError(error instanceof Error ? error.message : "Could not connect the eye camera.")
+    } finally {
+      setIsConnecting(false)
+    }
+  }
+
+  const connectPair = async () => {
+    if (!eyeSource) {
+      setRuntimeError("Connect the eye camera first.")
+      return
+    }
+    let scene: CameraSource
+    try {
+      scene = resolveSource("scene")
+    } catch (error) {
+      setStreamErrors((current) => ({ ...current, scene: error instanceof Error ? error.message : "Enter a valid stream URL." }))
+      return
+    }
+    setIsConnecting(true)
+    setRuntimeError("")
+    try {
+      const capability = await cameraRuntime.canOpenPair(eyeSource, scene)
       if (!capability.supported) throw new Error(capability.reason ?? "This camera pair is not supported.")
-      for (const source of [eyeSource, sceneSource]) {
+      for (const source of [eyeSource, scene]) {
         if (!(await cameraRuntime.requestPermission(source.id))) {
           throw new Error("Camera access was not granted for " + source.label + ".")
         }
       }
-      await cameraRuntime.openPair({ eye: eyeSource, scene: sceneSource })
+      await cameraRuntime.openPair({ eye: eyeSource, scene })
       setNotice("Waiting for fresh frames from both cameras.")
     } catch (error) {
       setRuntimeError(error instanceof Error ? error.message : "Could not connect both camera sources.")
@@ -524,15 +587,21 @@ function SceneAppContent() {
   }
 
   const canContinue = stageIndex === 0
-    ? statuses.eye === "live" && statuses.scene === "live"
+    ? statuses.eye === "live"
     : stageIndex === 2
       ? modelSamples.length >= 3 && modelLocked
       : stageIndex === 3
-        ? statuses.scene === "live"
+        ? statuses.eye === "live" && statuses.scene === "live"
         : stageIndex === 4
           ? !!calibration
           : true
   const stage = stages[stageIndex] ?? stages[0]
+  const sourceRole: CameraRole = stageIndex === 0 ? "eye" : "scene"
+  const sourceKind = sourceKinds[sourceRole]
+  const roleSource = selectedSource(sourceRole)
+  const sourceCanConnect = sourceKind === "stream"
+    ? streamUrls[sourceRole].trim().length > 0
+    : roleSource?.kind === sourceKind
   const previewRole: CameraRole = stageIndex <= 2 ? "eye" : "scene"
   const secondaryRole: CameraRole = previewRole === "eye" ? "scene" : "eye"
   const previewStatus = statuses[previewRole]
@@ -550,23 +619,30 @@ function SceneAppContent() {
               <Text style={styles.brandSub}>SCENE CAMERA</Text>
             </View>
           </View>
-          <View style={styles.stageCounter}>
-            <Text style={styles.stageCounterText}>{String(stageIndex + 1).padStart(2, "0")} <Text style={styles.counterMuted}>/ 06</Text></Text>
-          </View>
         </View>
 
-        <View style={styles.progressTrack}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.stageNavigation} contentContainerStyle={styles.stageNavigationContent}>
           {stages.map((item, index) => (
-            <View key={item.title} style={[styles.progressSegment, index <= stageIndex && styles.progressSegmentActive]} />
+            <Pressable
+              key={item.title}
+              accessibilityRole="button"
+              accessibilityState={{ selected: index === stageIndex, disabled: index > stageIndex }}
+              disabled={index > stageIndex}
+              onPress={() => setStageIndex(index)}
+              style={styles.stageNavigationItem}
+            >
+              <Text style={[styles.stageNavigationNumber, index === stageIndex && styles.stageNavigationActive]}>{String(index + 1).padStart(2, "0")}</Text>
+              <Text style={[styles.stageNavigationLabel, index === stageIndex && styles.stageNavigationActive, index > stageIndex && styles.stageNavigationDisabled]}>{item.title}</Text>
+              {index < stages.length - 1 ? <Text style={styles.stageNavigationDivider}>›</Text> : null}
+            </Pressable>
           ))}
-        </View>
+        </ScrollView>
 
         <View style={[styles.workspace, wide && styles.workspaceWide]}>
           <View style={[styles.previewColumn, wide && styles.previewColumnWide]}>
             <View style={styles.previewHeader}>
               <View style={[styles.liveDot, previewStatus === "live" && styles.liveDotOn]} />
               <Text style={styles.previewLabel}>{previewRole === "eye" ? "Eye camera" : "Scene camera"}</Text>
-              <Text style={styles.previewMeta}>{statusText(previewStatus)}</Text>
             </View>
             <View
               style={[styles.scenePreview, wide && styles.scenePreviewWide]}
@@ -607,14 +683,8 @@ function SceneAppContent() {
                 onPress={onScenePreviewPress}
                 style={StyleSheet.absoluteFill}
               />
-              <View pointerEvents="none" style={styles.previewFooter}>
-                <Text style={styles.previewFooterText}>{stageIndex === 4
-                  ? method === "one-point" ? "TAP THE REFERENCE POINT" : "TAP THE FINGERTIP OR MARKER"
-                  : stageIndex === 5 && validationMode ? "TAP FIVE FRESH REFERENCE POINTS" : previewStatus === "live" ? `LIVE ${previewRole.toUpperCase()} IMAGE` : "WAITING FOR SOURCE"}</Text>
-                {mappedGaze && stageIndex === 5 ? <Text style={styles.previewFooterText}>{mappedGaze[0] < 0 || mappedGaze[0] > 1 || mappedGaze[1] < 0 || mappedGaze[1] > 1 ? "OUTSIDE VIEW" : "GAZE"}</Text> : null}
-              </View>
             </View>
-            <View style={styles.eyeTile}>
+            {stageIndex >= 3 ? <View style={styles.eyeTile}>
               <View style={styles.eyePreview}><CameraPreview role={secondaryRole} mirror={secondaryRole === "eye"} style={StyleSheet.absoluteFill} /></View>
               <View style={styles.eyeTileCopy}>
                 <Text style={styles.eyeTileTitle}>{secondaryRole === "eye" ? "Eye camera" : "Scene camera"}</Text>
@@ -625,31 +695,34 @@ function SceneAppContent() {
               <View style={[styles.statusPill, secondaryStatus === "live" && styles.statusPillOn]}>
                 <Text style={[styles.statusPillText, secondaryStatus === "live" && styles.statusPillTextOn]}>{secondaryStatus === "live" ? "LIVE" : statusText(secondaryStatus).toUpperCase()}</Text>
               </View>
-            </View>
+            </View> : null}
           </View>
 
           <ScrollView style={styles.controlsColumn} contentContainerStyle={styles.controlsContent} keyboardShouldPersistTaps="handled">
-            <Text style={styles.stageEyebrow}>{stage.eyebrow}</Text>
             <Text style={styles.title}>{stage.title}</Text>
-            <Text style={styles.help}>{stage.help}</Text>
+            {stageIndex !== 0 && stageIndex !== 3 ? <Text style={styles.help}>{stage.help}</Text> : null}
 
             {stageIndex === 0 || stageIndex === 3 ? (
               <SourceControls
-                activeRole={stageIndex === 0 ? activeRole : "scene"}
-                eyeSource={eyeSource}
-                sceneSource={sceneSource}
+                role={sourceRole}
+                kind={sourceKind}
+                selectedSource={roleSource}
+                excludeSourceId={sourceRole === "scene" ? eyeSource?.id : undefined}
                 sources={sources}
-                streamUrl={streamUrl}
-                streamError={streamError}
-                statuses={statuses}
+                streamUrl={streamUrls[sourceRole]}
+                streamError={streamErrors[sourceRole]}
+                status={statuses[sourceRole]}
                 isConnecting={isConnecting}
-                onRoleChange={setActiveRole}
+                canConnect={!!sourceCanConnect}
+                onKindChange={(kind) => changeSourceKind(sourceRole, kind)}
                 onSourceSelect={selectSource}
-                onStreamUrlChange={setStreamUrl}
-                onAssignStream={assignStream}
-                onRefresh={() => void cameraRuntime.discoverSources().then(setSources).catch((error) => setRuntimeError(String(error)))}
-                onConnect={() => void connectPair()}
+                onStreamUrlChange={(value) => setStreamUrl(sourceRole, value)}
+                onRefresh={() => void cameraRuntime.discoverSources().then((found) => {
+                  setSources((current) => [...found, ...current.filter((item) => item.kind === "stream")])
+                }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not refresh cameras."))}
+                onConnect={() => void (sourceRole === "eye" ? connectEyeCamera() : connectPair())}
                 onDisconnect={() => { void cameraRuntime.close(); setStatuses(initialStatuses) }}
+                connectLabel={statuses[sourceRole] === "live" ? "Reconnect" : "Connect"}
               />
             ) : null}
 
@@ -741,10 +814,6 @@ function SceneAppContent() {
 
             {runtimeError ? <View style={styles.errorCard}><Text style={styles.errorText}>{runtimeError}</Text></View> : null}
             {notice && stageIndex !== 4 ? <Text style={styles.noticeText}>{notice}</Text> : null}
-            <View style={styles.deviceNote}>
-              <Text style={styles.deviceNoteIcon}>i</Text>
-              <Text style={styles.deviceNoteText}>Android UVC requires USB-host support and device permission. iPad UVC requires iPadOS 17+ and system camera support.</Text>
-            </View>
           </ScrollView>
         </View>
 
@@ -775,69 +844,132 @@ function SceneAppContent() {
 }
 
 type SourceControlsProps = {
-  activeRole: CameraRole
-  eyeSource: CameraSource | null
-  sceneSource: CameraSource | null
+  role: CameraRole
+  kind: CameraSourceKind
+  selectedSource: CameraSource | null
+  excludeSourceId?: string
   sources: CameraSource[]
   streamUrl: string
   streamError: string
-  statuses: Record<CameraRole, CameraSourceStatus>
+  status: CameraSourceStatus
   isConnecting: boolean
-  onRoleChange: (role: CameraRole) => void
+  canConnect: boolean
+  onKindChange: (kind: CameraSourceKind) => void
   onSourceSelect: (role: CameraRole, source: CameraSource) => void
   onStreamUrlChange: (value: string) => void
-  onAssignStream: () => void
   onRefresh: () => void
   onConnect: () => void
   onDisconnect: () => void
+  connectLabel: string
 }
 
 function SourceControls(props: SourceControlsProps) {
-  const selected = props.activeRole === "eye" ? props.eyeSource : props.sceneSource
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const availableSources = props.sources.filter((source) => source.kind === props.kind)
+  const kindOptions: { value: CameraSourceKind; label: string }[] = [
+    { value: "builtin", label: "Phone" },
+    { value: "uvc", label: "USB" },
+    { value: "stream", label: "MJPEG URL" },
+  ]
+
   return (
     <View style={styles.sourceCard}>
       <View style={styles.cardHeadingRow}>
-        <Text style={styles.sectionLabel}>{props.activeRole.toUpperCase()} CAMERA SOURCE</Text>
-        <Pressable accessibilityRole="button" onPress={props.onRefresh}><Text style={styles.linkText}>Refresh</Text></Pressable>
+        <Text style={styles.sectionLabel}>CAMERA SOURCE</Text>
+        {props.kind !== "stream" ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Refresh camera list" onPress={props.onRefresh} hitSlop={8}>
+            <Text style={styles.linkText}>Refresh</Text>
+          </Pressable>
+        ) : null}
       </View>
-      {props.activeRole === "eye" ? (
-        <View style={styles.chipRow}>
-          <MethodChip label="Eye source" selected onPress={() => props.onRoleChange("eye")} />
-          <MethodChip label="Scene source" selected={false} onPress={() => props.onRoleChange("scene")} />
-        </View>
-      ) : null}
-      <Text style={styles.bodyText}>Selected: {selected?.label ?? "Choose a source"} · {statusText(props.activeRole === "eye" ? props.statuses.eye : props.statuses.scene)}</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sourceList}>
-        {props.sources.map((source) => (
-          <MethodChip
-            key={source.id}
-            label={(source.kind === "uvc" ? "USB · " : source.kind === "stream" ? "URL · " : "PHONE · ") + source.label}
-            selected={selected?.id === source.id}
-            onPress={() => props.onSourceSelect(props.activeRole, source)}
-          />
+      <View style={styles.sourceTypeRow} accessibilityRole="radiogroup" accessibilityLabel="Camera source type">
+        {kindOptions.map((option) => (
+          <Pressable
+            key={option.value}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: props.kind === option.value }}
+            onPress={() => props.onKindChange(option.value)}
+            style={[styles.sourceTypeButton, props.kind === option.value && styles.sourceTypeButtonSelected]}
+          >
+            <Text style={[styles.sourceTypeText, props.kind === option.value && styles.sourceTypeTextSelected]}>{option.label}</Text>
+          </Pressable>
         ))}
-        {props.sources.length === 0 ? <Text style={styles.placeholderText}>No built-in or USB camera detected yet.</Text> : null}
-      </ScrollView>
-      <Text style={styles.sectionLabel}>MJPEG / VIDEO STREAM URL</Text>
-      <TextInput
-        value={props.streamUrl}
-        onChangeText={props.onStreamUrlChange}
-        placeholder="http://192.168.1.20:81/stream"
-        placeholderTextColor={colors.muted}
-        autoCapitalize="none"
-        autoCorrect={false}
-        keyboardType="url"
-        accessibilityLabel="MJPEG or video stream URL"
-        style={styles.input}
-      />
-      <Text style={styles.fieldHint}>Paste an HTTP(S) MJPEG URL or a video URL playable by this device. No RTSP or embedded login credentials.</Text>
-      {props.streamError ? <Text style={styles.errorText}>{props.streamError}</Text> : null}
-      <ActionButton label={"Use URL for " + props.activeRole} onPress={props.onAssignStream} />
-      <View style={styles.buttonRow}>
-        <ActionButton label={props.isConnecting ? "Connecting…" : "Connect both cameras"} disabled={props.isConnecting || !props.eyeSource || !props.sceneSource} onPress={props.onConnect} />
-        <ActionButton label="Disconnect" subtle onPress={props.onDisconnect} />
       </View>
-      {props.isConnecting ? <ActivityIndicator color={colors.accentStrong} /> : null}
+      {props.kind === "stream" ? (
+        <>
+          <TextInput
+            value={props.streamUrl}
+            onChangeText={props.onStreamUrlChange}
+            placeholder="http://192.168.1.20:81/stream"
+            placeholderTextColor={colors.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            accessibilityLabel="MJPEG stream URL"
+            style={styles.input}
+          />
+          {props.streamError ? <Text style={styles.errorText}>{props.streamError}</Text> : null}
+        </>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Select camera"
+          accessibilityHint="Opens the list of detected cameras"
+          onPress={() => setPickerOpen(true)}
+          style={styles.cameraDropdown}
+        >
+          <Text style={[styles.cameraDropdownText, !props.selectedSource && styles.cameraDropdownPlaceholder]} numberOfLines={1}>
+            {props.selectedSource?.kind === props.kind ? props.selectedSource.label : "Select camera"}
+          </Text>
+          <Text style={styles.cameraDropdownMeta}>{props.status === "live" ? "Connected" : "⌄"}</Text>
+        </Pressable>
+      )}
+      <View style={styles.sourceActions}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={props.isConnecting || !props.canConnect}
+          onPress={props.onConnect}
+          style={[styles.actionButton, styles.connectButton, (props.isConnecting || !props.canConnect) && styles.buttonDisabled]}
+        >
+          {props.isConnecting ? <ActivityIndicator color={colors.background} /> : <Text style={styles.actionText}>{props.connectLabel}</Text>}
+        </Pressable>
+        {["live", "connecting", "reconnecting", "stalled"].includes(props.status) ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Disconnect camera" onPress={props.onDisconnect} style={styles.disconnectButton}>
+            <Text style={styles.actionTextSubtle}>Disconnect</Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      <Modal visible={pickerOpen} transparent animationType="fade" onRequestClose={() => setPickerOpen(false)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setPickerOpen(false)}>
+          <Pressable style={styles.cameraPicker} onPress={(event) => event.stopPropagation()}>
+            <View style={styles.cardHeadingRow}>
+              <Text style={styles.pickerTitle}>{props.kind === "uvc" ? "USB cameras" : "Phone cameras"}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Close camera list" onPress={() => setPickerOpen(false)} hitSlop={8}>
+                <Text style={styles.linkText}>Close</Text>
+              </Pressable>
+            </View>
+            {availableSources.length ? availableSources.map((source) => {
+              const excluded = source.id === props.excludeSourceId
+              return (
+                <Pressable
+                  key={source.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: props.selectedSource?.id === source.id, disabled: excluded }}
+                  disabled={excluded}
+                  onPress={() => { props.onSourceSelect(props.role, source); setPickerOpen(false) }}
+                  style={[styles.cameraOption, excluded && styles.cameraOptionDisabled]}
+                >
+                  <Text style={styles.cameraOptionName}>{source.label}</Text>
+                  <Text style={styles.cameraOptionMeta}>{excluded ? "Eye camera" : props.selectedSource?.id === source.id ? "✓" : source.facing === "front" ? "Front" : source.facing === "back" ? "Back" : "Camera"}</Text>
+                </Pressable>
+              )
+            }) : (
+              <Text style={styles.placeholderText}>{props.kind === "uvc" ? "No USB cameras detected." : "No phone cameras detected."}</Text>
+            )}
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   )
 }
@@ -956,12 +1088,14 @@ const styles = StyleSheet.create({
   brandDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: colors.accentStrong },
   brand: { color: colors.text, fontSize: 18, fontWeight: "600", letterSpacing: -0.3 },
   brandSub: { marginTop: 2, color: colors.muted, fontSize: 9, fontWeight: "600", letterSpacing: 1.2 },
-  stageCounter: { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 99, paddingHorizontal: 12, paddingVertical: 7 },
-  stageCounterText: { color: colors.accent, fontSize: 12, fontWeight: "700", letterSpacing: 0.6 },
-  counterMuted: { color: colors.muted, fontWeight: "500" },
-  progressTrack: { flexDirection: "row", gap: 5, height: 3, marginBottom: 12 },
-  progressSegment: { flex: 1, borderRadius: 2, backgroundColor: colors.border },
-  progressSegmentActive: { backgroundColor: colors.accentStrong },
+  stageNavigation: { flexGrow: 0, height: 42, marginBottom: 5 },
+  stageNavigationContent: { alignItems: "center", gap: 8, paddingRight: 8 },
+  stageNavigationItem: { flexDirection: "row", alignItems: "center", gap: 5 },
+  stageNavigationNumber: { color: colors.muted, fontSize: 10, fontWeight: "700" },
+  stageNavigationActive: { color: colors.accentStrong },
+  stageNavigationLabel: { color: colors.text, fontSize: 11, fontWeight: "500" },
+  stageNavigationDisabled: { color: colors.muted, opacity: 0.55 },
+  stageNavigationDivider: { color: colors.border, fontSize: 16, marginLeft: 3 },
   workspace: { flex: 1, gap: spacing.sm },
   workspaceWide: { flexDirection: "row", gap: spacing.lg },
   previewColumn: { flex: 1, minHeight: 150 },
@@ -993,21 +1127,38 @@ const styles = StyleSheet.create({
   statusPillOn: { backgroundColor: "#17352C" },
   statusPillText: { color: colors.muted, fontSize: 9, fontWeight: "700", letterSpacing: 0.5 },
   statusPillTextOn: { color: colors.accentStrong },
-  controlsColumn: { flexGrow: 0, maxHeight: "54%" },
+  controlsColumn: { flexGrow: 0, maxHeight: "52%" },
   controlsContent: { paddingTop: 6, paddingBottom: spacing.md },
   stageEyebrow: { color: colors.accentStrong, fontSize: 11, fontWeight: "600", letterSpacing: 0.8 },
   title: { marginTop: 5, color: colors.text, fontSize: 18, fontWeight: "500", letterSpacing: -0.2 },
   help: { marginTop: 6, color: colors.muted, fontSize: 13, lineHeight: 19 },
   buildNotice: { flex: 1, justifyContent: "center", gap: 12, paddingBottom: 28 },
   inlineCode: { color: colors.text, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", fontSize: 12 },
-  sourceCard: { marginTop: 13, padding: 16, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 12 },
+  sourceCard: { marginTop: 10, padding: 13, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 10 },
   cardHeadingRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   sectionLabel: { color: colors.muted, fontSize: 11, fontWeight: "600", letterSpacing: 0.7 },
   bodyText: { color: "#DDD", fontSize: 13, lineHeight: 19 },
   placeholderText: { color: colors.muted, fontSize: 12 },
-  fieldHint: { color: colors.muted, fontSize: 12, lineHeight: 18 },
   input: { minHeight: 46, paddingHorizontal: 12, borderRadius: 6, borderColor: colors.border, borderWidth: 1, backgroundColor: colors.background, color: colors.text, fontSize: 14 },
-  sourceList: { gap: 7, paddingVertical: 2 },
+  sourceTypeRow: { flexDirection: "row", padding: 3, borderRadius: 8, backgroundColor: colors.background, gap: 3 },
+  sourceTypeButton: { flex: 1, minHeight: 37, alignItems: "center", justifyContent: "center", borderRadius: 6 },
+  sourceTypeButtonSelected: { backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border },
+  sourceTypeText: { color: colors.muted, fontSize: 12, fontWeight: "500" },
+  sourceTypeTextSelected: { color: colors.accentStrong },
+  cameraDropdown: { minHeight: 46, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, paddingHorizontal: 12, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background },
+  cameraDropdownText: { flex: 1, color: colors.text, fontSize: 13 },
+  cameraDropdownPlaceholder: { color: colors.muted },
+  cameraDropdownMeta: { color: colors.accentStrong, fontSize: 12, fontWeight: "500" },
+  sourceActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  connectButton: { flex: 1, marginTop: 0 },
+  disconnectButton: { minWidth: 88, minHeight: 44, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.border, borderRadius: 6, backgroundColor: colors.surfaceRaised },
+  modalBackdrop: { flex: 1, justifyContent: "center", alignItems: "center", padding: 20, backgroundColor: "rgba(0,0,0,0.62)" },
+  cameraPicker: { width: "100%", maxWidth: 440, gap: 10, padding: 16, borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.surface },
+  pickerTitle: { color: colors.text, fontSize: 16, fontWeight: "600" },
+  cameraOption: { minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, borderTopWidth: 1, borderTopColor: colors.border },
+  cameraOptionDisabled: { opacity: 0.4 },
+  cameraOptionName: { flex: 1, color: colors.text, fontSize: 14 },
+  cameraOptionMeta: { color: colors.accentStrong, fontSize: 12 },
   chipRow: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   chip: { minHeight: 38, paddingHorizontal: 12, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background, justifyContent: "center" },
   chipSelected: { borderColor: colors.accent, backgroundColor: "#a7d7c51a" },
@@ -1039,9 +1190,6 @@ const styles = StyleSheet.create({
   recordCard: { marginTop: 5, padding: 12, borderRadius: 6, backgroundColor: colors.background, gap: 8 },
   recordTitle: { color: colors.text, fontSize: 13, fontWeight: "600" },
   recordMeta: { color: colors.muted, fontSize: 11 },
-  deviceNote: { marginTop: 12, flexDirection: "row", gap: 8, paddingHorizontal: 2 },
-  deviceNoteIcon: { width: 18, height: 18, textAlign: "center", lineHeight: 18, borderRadius: 9, overflow: "hidden", color: colors.background, backgroundColor: colors.accent, fontSize: 11, fontWeight: "700" },
-  deviceNoteText: { flex: 1, color: colors.muted, fontSize: 11, lineHeight: 16 },
   footer: { minHeight: 62, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 8 },
   backButton: { minWidth: 85, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 6 },
   backText: { color: colors.muted, fontSize: 13, fontWeight: "500" },

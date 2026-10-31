@@ -39,6 +39,7 @@ export const cameraRuntime: CameraRuntime = {
     }
     return getNativeModule().requestPermission(sourceId)
   },
+  openSource: (role, source) => getNativeModule().openSource(role, source),
   canOpenPair: (eye, scene) => getNativeModule().canOpenPair(eye, scene),
   openPair: (input) => getNativeModule().openPair(input),
   close: () => getNativeModule().close(),

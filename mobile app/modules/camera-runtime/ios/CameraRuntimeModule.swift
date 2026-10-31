@@ -33,6 +33,14 @@ public final class CameraRuntimeModule: Module {
         ?? ["supported": false, "reason": "Camera runtime is not ready."]
     }
 
+    AsyncFunction("openSource") { (role: String, source: [String: Any], promise: Promise) in
+      guard let runtime = self.cameraRuntime else {
+        promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready.")
+        return
+      }
+      runtime.openSource(role: role, source: source, promise: promise)
+    }
+
     AsyncFunction("openPair") { (input: [String: Any], promise: Promise) in
       guard let runtime = self.cameraRuntime else {
         promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready.")

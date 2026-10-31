@@ -218,6 +218,54 @@ class CameraRuntimeCoordinator(
     url.protocol in setOf("http", "https") && url.host.isNotBlank() && url.userInfo == null
   }.getOrDefault(false)
 
+  fun openSource(role: String, source: Map<String, Any?>, promise: Promise) {
+    if (role !in setOf("eye", "scene")) {
+      promise.reject("CAMERA_ROLE_INVALID", "Choose the eye or scene camera role.", null)
+      return
+    }
+    val sourceId = source["id"] as? String
+    val kind = source["kind"] as? String
+    if (sourceId.isNullOrBlank() || kind !in setOf("builtin", "uvc", "stream")) {
+      promise.reject("CAMERA_SOURCE_INVALID", "Choose an available camera source.", null)
+      return
+    }
+    if (kind == "uvc" && !catalog.supportsUsbHost()) {
+      promise.reject("CAMERA_SOURCE_UNSUPPORTED", "This Android device does not report USB-host support.", null)
+      return
+    }
+    if (kind == "stream" && !validStreamUrl(source["url"] as? String)) {
+      promise.reject("CAMERA_SOURCE_INVALID", "Enter a complete HTTP(S) MJPEG / video stream URL without embedded credentials.", null)
+      return
+    }
+    val view = previews[role]
+    if (view?.surfaceTexture() == null) {
+      promise.reject("CAMERA_PREVIEW_NOT_READY", "Keep the camera preview visible, then connect again.", null)
+      return
+    }
+
+    closeRole(role)
+    closed = false
+    activeSourceIds[role] = sourceId
+    emitSourceState(role, sourceId, "connecting")
+    Thread({
+      val firstFrame = CountDownLatch(1)
+      val failure = arrayOfNulls<String>(1)
+      try {
+        openSource(role, source, view, firstFrame, failure)
+        failure[0]?.let { throw IllegalStateException(it) }
+        if (!firstFrame.await(15, TimeUnit.SECONDS)) {
+          throw IllegalStateException("The camera opened but fresh preview frames did not arrive.")
+        }
+        promise.resolve(null)
+      } catch (error: Exception) {
+        closeRole(role)
+        val message = error.message ?: "Could not start the camera source."
+        emitError(role, "CAMERA_SOURCE_OPEN_FAILED", message)
+        promise.reject("CAMERA_SOURCE_OPEN_FAILED", message, error)
+      }
+    }, "GazeCoreCameraOpen-$role").start()
+  }
+
   fun openPair(input: Map<String, Any?>, promise: Promise) {
     val eye = input["eye"] as? Map<String, Any?>
     val scene = input["scene"] as? Map<String, Any?>

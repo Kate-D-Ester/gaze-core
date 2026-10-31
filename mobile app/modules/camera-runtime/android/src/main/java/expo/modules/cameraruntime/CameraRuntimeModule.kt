@@ -35,6 +35,11 @@ class CameraRuntimeModule : Module() {
         ?: mapOf("supported" to false, "reason" to "Camera runtime is not ready.")
     }
 
+    AsyncFunction("openSource") { role: String, source: Map<String, Any?>, promise: Promise ->
+      coordinator?.openSource(role, source, promise)
+        ?: promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready.", null)
+    }
+
     AsyncFunction("openPair") { input: Map<String, Any?>, promise: Promise ->
       coordinator?.openPair(input, promise)
         ?: promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready.", null)
