@@ -30,6 +30,7 @@ export type CameraSourceStatus =
 export type EyeObservation = {
   frameId: number
   timestampNs: number
+  processingMs?: number
   width: number
   height: number
   pupil: {

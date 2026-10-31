@@ -17,6 +17,7 @@
     "modules/**/*.ts"
   ],
   "exclude": [
-    "src/vision/tracker-page.ts"
+    "src/vision/tracker-page.ts",
+    "src/vision/tracker-worker.ts"
   ]
 }

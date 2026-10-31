@@ -32,8 +32,10 @@ import type {
 } from "../cameras/types"
 import { createStreamSource } from "../cameras/network/stream-url"
 import { EyeRegionEditor } from "./EyeRegionEditor"
-import { EyeTrackingOverlay } from "./EyeTrackingOverlay"
-import type { CameraTransform } from "../../../frontend/apps/web/src/features/eye-tracking/camera-transform.types"
+import { LiveEyeTrackingOverlay } from "./EyeTrackingOverlay"
+import { EyeObservationStore } from "./eye-observation-store"
+import { transformCameraPoint } from "../vision/camera-transform"
+import type { CameraTransform } from "../vision/camera-transform"
 import {
   estimateOnePoint,
   fitCalibration,
@@ -71,6 +73,7 @@ const initialStatuses: Record<CameraRole, CameraSourceStatus> = {
 type ReceivedEye = { value: EyeObservation; receivedAt: number }
 type ReceivedScene = { value: SceneObservation; receivedAt: number }
 type CalibrationMethod = "fingertip" | "marker" | "one-point"
+const initialCameraTransform: CameraTransform = { rotation: 0, mirrorX: false, mirrorY: false }
 
 export function SceneApp() {
   if (!cameraRuntimeAvailable) {
@@ -128,6 +131,8 @@ function SceneAppContent() {
   const { width, height } = useWindowDimensions()
   const wide = width >= 760 || width > height
   const [stageIndex, setStageIndex] = useState(0)
+  const [previewRole, setPreviewRole] = useState<CameraRole>("eye")
+  const [cameraPickerRole, setCameraPickerRole] = useState<CameraRole | null>(null)
   const [sources, setSources] = useState<CameraSource[]>([])
   const [eyeSource, setEyeSource] = useState<CameraSource | null>(null)
   const [sceneSource, setSceneSource] = useState<CameraSource | null>(null)
@@ -139,9 +144,17 @@ function SceneAppContent() {
   const [isConnecting, setIsConnecting] = useState(false)
   const [eyeObservation, setEyeObservation] = useState<ReceivedEye | null>(null)
   const [sceneObservation, setSceneObservation] = useState<ReceivedScene | null>(null)
+  const [cameraDimensions, setCameraDimensions] = useState<Record<CameraRole, { width: number; height: number }>>({
+    eye: { width: 640, height: 480 },
+    scene: { width: 640, height: 480 },
+  })
+  const [eyeObservationStore] = useState(() => new EyeObservationStore())
+  const latestEyeObservationRef = useRef<ReceivedEye | null>(null)
+  const lastEyeUiUpdateAtRef = useRef(0)
   const [modelLocked, setModelLocked] = useState(false)
   const [eyeRegion, setEyeRegion] = useState({ x: 48, y: 36, width: 544, height: 408 })
   const [eyeTransform, setEyeTransform] = useState<CameraTransform>({ rotation: 0, mirrorX: false, mirrorY: false })
+  const [sceneTransform, setSceneTransform] = useState<CameraTransform>(initialCameraTransform)
   const [thresholdMode, setThresholdMode] = useState<"auto" | "manual">("auto")
   const [threshold, setThreshold] = useState(50)
   const [cameraFov, setCameraFov] = useState(45)
@@ -182,6 +195,7 @@ function SceneAppContent() {
   useEffect(() => { calibrationRef.current = calibration }, [calibration])
   useEffect(() => { offsetRef.current = offset }, [offset])
   useEffect(() => { cameraDelayRef.current = cameraDelayMs }, [cameraDelayMs])
+  useEffect(() => { setPreviewRole(stageIndex <= 2 ? "eye" : "scene") }, [stageIndex])
   eyeRegionRef.current = eyeRegion
   eyeTransformRef.current = eyeTransform
   trackingSettingsRef.current = { thresholdMode, threshold, cameraFov, eyeRadiusMm }
@@ -209,31 +223,46 @@ function SceneAppContent() {
     transform: eyeTransformRef.current,
   })
 
-  const rotateEyeCamera = (delta: -90 | 90) => {
-    const nextTransform = {
-      ...eyeTransform,
-      rotation: (eyeTransform.rotation + delta + 360) % 360,
-    }
-    setEyeRegion((current) => transformEyeRegion(current, eyeTransform, nextTransform))
-    setEyeTransform(nextTransform)
+  const updateSceneTransform = (nextTransform: CameraTransform) => {
+    setSceneTransform(nextTransform)
+    setCalibration(null)
+    setCalibrationSamples([])
+    setValidationSamples([])
+    setValidationMode(false)
+    setOffset([0, 0])
+    setValidationSummary("Camera orientation changed · calibrate again")
+    setNotice("Scene camera orientation changed. Capture calibration points again.")
   }
 
-  const toggleEyeMirror = (axis: "mirrorX" | "mirrorY") => {
-    const nextTransform = { ...eyeTransform, [axis]: !eyeTransform[axis] }
-    setEyeRegion((current) => transformEyeRegion(current, eyeTransform, nextTransform))
-    setEyeTransform(nextTransform)
+  const transformPreview = (change: (current: CameraTransform) => CameraTransform) => {
+    if (previewRole === "eye") {
+      const next = change(eyeTransform)
+      setEyeRegion((current) => transformEyeRegion(current, eyeTransform, next))
+      setEyeTransform(next)
+      return
+    }
+    updateSceneTransform(change(sceneTransform))
   }
+
+  const resetPreviewTransform = () => transformPreview(() => ({ ...initialCameraTransform }))
 
   const acceptEyeObservationRef = useRef<(observation: EyeObservation) => void>(() => undefined)
   acceptEyeObservationRef.current = (observation) => {
-    const received = { value: observation, receivedAt: Date.now() }
-    setEyeObservation(received)
+    const now = Date.now()
+    const received = { value: observation, receivedAt: now }
+    latestEyeObservationRef.current = received
+    eyeObservationStore.publish(observation)
+    const publishToWorkspace = now - lastEyeUiUpdateAtRef.current >= 120 || !eyeObservation
+    if (publishToWorkspace) {
+      lastEyeUiUpdateAtRef.current = now
+      setEyeObservation(received)
+    }
     const session = sessionRef.current
     if (!recordingRef.current || !session) return
-    const next = appendObservedFrame(session, received, sceneObservationRef.current, calibrationRef.current, offsetRef.current, cameraDelayRef.current)
+    const next = appendObservedFrame(session, received, sceneObservationRef.current, calibrationRef.current, offsetRef.current, cameraDelayRef.current, sceneTransform)
     if (next === session) return
     sessionRef.current = next
-    setActiveSession(next)
+    if (publishToWorkspace) setActiveSession(next)
     if (!next.stoppedAt || session.stoppedAt) return
     recordingRef.current = false
     setIsRecording(false)
@@ -297,6 +326,12 @@ function SceneAppContent() {
     const unsubscribe = cameraRuntime.subscribe((event: CameraRuntimeEvent) => {
       if (event.type === "source-state") {
         setStatuses((current) => ({ ...current, [event.role]: event.status }))
+        if (event.width && event.height) {
+          setCameraDimensions((current) => ({
+            ...current,
+            [event.role]: { width: event.width!, height: event.height! },
+          }))
+        }
         return
       }
       if (event.type === "eye-frame") {
@@ -384,6 +419,8 @@ function SceneAppContent() {
     if (!isRecording) return
     const timer = setInterval(() => {
       setSessionElapsedSeconds(Math.floor((Date.now() - (activeSession?.startedAt ?? Date.now())) / 1000))
+      const latestSession = sessionRef.current
+      if (latestSession) setActiveSession(latestSession)
     }, 1000)
     return () => clearInterval(timer)
   }, [activeSession?.startedAt, isRecording])
@@ -499,7 +536,7 @@ function SceneAppContent() {
     validation = false,
     referenceKind: CalibrationSample["referenceKind"] = "one-point",
   ) => {
-    const received = eyeObservation
+    const received = latestEyeObservationRef.current
     const eye = received?.value
     if (!eye || Date.now() - received.receivedAt > 250 || eye.status !== "tracking" || !eye.gazeFeature) {
       setNotice("Wait for a fresh, tracked pupil before saving this point.")
@@ -533,7 +570,7 @@ function SceneAppContent() {
       const next = [...validationSamples, sample]
       setValidationSamples(next)
       if (next.length >= 5 && calibration) {
-        const result = validateCalibration(calibration, next.slice(-5), previewSize.width, previewSize.height)
+        const result = validateCalibration(calibration, next.slice(-5), sceneOutputWidth, sceneOutputHeight)
         if (result) {
           setValidationSummary(result.passed
             ? "Accuracy checked · " + result.rmsPixels.toFixed(1) + " px RMS"
@@ -568,10 +605,11 @@ function SceneAppContent() {
   }
 
   const onScenePreviewPress = (event: { nativeEvent: { locationX: number; locationY: number } }) => {
-    const tapPoint: Point = [
+    const previewPoint: Point = [
       Math.max(0, Math.min(1, event.nativeEvent.locationX / previewSize.width)),
       Math.max(0, Math.min(1, event.nativeEvent.locationY / previewSize.height)),
     ]
+    const tapPoint = previewPointToCamera(previewPoint, orientedSceneWidth, orientedSceneHeight, previewSize.width, previewSize.height)
     const referenceFrame = sceneObservation && Date.now() - sceneObservation.receivedAt <= 250
       ? sceneObservation
       : null
@@ -584,14 +622,16 @@ function SceneAppContent() {
         setNotice("Keep one hand clearly in view, then capture when the index fingertip appears.")
         return
       }
-      point = cameraPointToPreview([fingertip.x, fingertip.y], reference.width, reference.height, previewSize.width, previewSize.height)
+      const transformed = transformCameraPoint([fingertip.x, fingertip.y], sceneTransform)
+      point = transformed
       referenceKind = "fingertip"
     } else if (method === "marker") {
       if (!reference?.marker) {
         setNotice("Keep one large printed calibration marker in view, then capture when its center is detected.")
         return
       }
-      point = cameraPointToPreview([reference.marker.center.x, reference.marker.center.y], reference.width, reference.height, previewSize.width, previewSize.height)
+      const transformed = transformCameraPoint([reference.marker.center.x, reference.marker.center.y], sceneTransform)
+      point = transformed
       referenceKind = "marker"
     }
     if (stageIndex === 4) captureCalibrationPoint(point, referenceFrame, false, referenceKind)
@@ -704,24 +744,34 @@ function SceneAppContent() {
           ? !!calibration
           : true
   const stage = stages[stageIndex] ?? stages[0]
-  const sourceRole: CameraRole = stageIndex === 0 ? "eye" : "scene"
-  const sourceKind = sourceKinds[sourceRole]
+  const sourceRole = previewRole
   const roleSource = selectedSource(sourceRole)
-  const sourceCanConnect = sourceKind === "stream"
-    ? streamUrls[sourceRole].trim().length > 0
-    : roleSource?.kind === sourceKind
-  const previewRole: CameraRole = stageIndex <= 2 ? "eye" : "scene"
   const secondaryRole: CameraRole = previewRole === "eye" ? "scene" : "eye"
   const previewStatus = statuses[previewRole]
   const secondaryStatus = statuses[secondaryRole]
   const secondaryObservation = secondaryRole === "eye" ? eyeObservation : null
-  const eyeFrameWidth = eyeObservation?.value.width ?? (eyeTransform.rotation % 180 === 0 ? 640 : 480)
-  const eyeFrameHeight = eyeObservation?.value.height ?? (eyeTransform.rotation % 180 === 0 ? 480 : 640)
+  const eyeSourceWidth = cameraDimensions.eye.width
+  const eyeSourceHeight = cameraDimensions.eye.height
+  const eyeFrameWidth = eyeObservation?.value.width ?? (eyeTransform.rotation % 180 === 0 ? eyeSourceWidth : eyeSourceHeight)
+  const eyeFrameHeight = eyeObservation?.value.height ?? (eyeTransform.rotation % 180 === 0 ? eyeSourceHeight : eyeSourceWidth)
   const eyeAspect = eyeFrameWidth / eyeFrameHeight
   const eyeOutputWidth = Math.max(1, Math.min(previewSize.width, previewSize.height * eyeAspect))
   const eyeOutputHeight = eyeOutputWidth / eyeAspect
   const eyeInputWidth = eyeTransform.rotation % 180 === 0 ? eyeOutputWidth : eyeOutputHeight
   const eyeInputHeight = eyeTransform.rotation % 180 === 0 ? eyeOutputHeight : eyeOutputWidth
+  const sceneSourceWidth = cameraDimensions.scene.width
+  const sceneSourceHeight = cameraDimensions.scene.height
+  const sceneOutputWidthInFrame = sceneTransform.rotation % 180 === 0 ? sceneSourceWidth : sceneSourceHeight
+  const sceneOutputHeightInFrame = sceneTransform.rotation % 180 === 0 ? sceneSourceHeight : sceneSourceWidth
+  const sceneAspect = sceneOutputWidthInFrame / sceneOutputHeightInFrame
+  const sceneOutputWidth = Math.max(1, previewSize.width, previewSize.height * sceneAspect)
+  const sceneOutputHeight = sceneOutputWidth / sceneAspect
+  const sceneInputWidth = sceneTransform.rotation % 180 === 0 ? sceneOutputWidth : sceneOutputHeight
+  const sceneInputHeight = sceneTransform.rotation % 180 === 0 ? sceneOutputHeight : sceneOutputWidth
+  const sceneInputLeft = (previewSize.width - sceneInputWidth) / 2
+  const sceneInputTop = (previewSize.height - sceneInputHeight) / 2
+  const orientedSceneWidth = sceneTransform.rotation % 180 === 0 ? sceneSourceWidth : sceneSourceHeight
+  const orientedSceneHeight = sceneTransform.rotation % 180 === 0 ? sceneSourceHeight : sceneSourceWidth
   const eyeOutputLeft = (previewSize.width - eyeOutputWidth) / 2
   const eyeOutputTop = (previewSize.height - eyeOutputHeight) / 2
   const eyeInputLeft = (previewSize.width - eyeInputWidth) / 2
@@ -733,7 +783,16 @@ function SceneAppContent() {
         { rotate: `${eyeTransform.rotation}deg` },
       ] }
     : undefined
-
+  const scenePreviewStyle = sceneTransform.rotation !== 0 || sceneTransform.mirrorX || sceneTransform.mirrorY
+    ? { transform: [
+        { scaleX: sceneTransform.mirrorX ? -1 : 1 },
+        { scaleY: sceneTransform.mirrorY ? -1 : 1 },
+        { rotate: `${sceneTransform.rotation}deg` },
+      ] }
+    : undefined
+  const mappedGazePreview = mappedGaze
+    ? cameraPointToPreview(mappedGaze, orientedSceneWidth, orientedSceneHeight, previewSize.width, previewSize.height)
+    : null
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.page}>
@@ -766,10 +825,6 @@ function SceneAppContent() {
 
         <View style={[styles.workspace, wide && styles.workspaceWide]}>
           <View style={[styles.previewColumn, wide && styles.previewColumnWide]}>
-            <View style={styles.previewHeader}>
-              <View style={[styles.liveDot, previewStatus === "live" && styles.liveDotOn]} />
-              <Text style={styles.previewLabel}>{previewRole === "eye" ? "Eye camera" : "Scene camera"}</Text>
-            </View>
             <View
               style={[styles.scenePreview, wide && styles.scenePreviewWide]}
               onLayout={(event) => setPreviewSize({
@@ -783,8 +838,8 @@ function SceneAppContent() {
                     <CameraPreview role="eye" mirror={false} style={[StyleSheet.absoluteFill, eyePreviewStyle]} />
                   </View>
                   <View style={{ position: "absolute", left: eyeOutputLeft, top: eyeOutputTop, width: eyeOutputWidth, height: eyeOutputHeight }}>
-                    {eyeObservation ? <EyeTrackingOverlay
-                      observation={eyeObservation.value}
+                    {eyeObservation ? <LiveEyeTrackingOverlay
+                      store={eyeObservationStore}
                       width={eyeFrameWidth}
                       height={eyeFrameHeight}
                       showRegion={stageIndex !== 1}
@@ -800,21 +855,27 @@ function SceneAppContent() {
                     /> : null}
                   </View>
                 </>
-              ) : <CameraPreview role="scene" mirror={false} style={StyleSheet.absoluteFill} />}
-              {mappedGaze && stageIndex === 5 ? (
+              ) : (
+                <View style={{ position: "absolute", left: sceneInputLeft, top: sceneInputTop, width: sceneInputWidth, height: sceneInputHeight }}>
+                  <CameraPreview role="scene" mirror={false} style={[StyleSheet.absoluteFill, scenePreviewStyle]} />
+                </View>
+              )}
+              {mappedGazePreview && previewRole === "scene" && stageIndex === 5 ? (
                 <View pointerEvents="none" style={[
                   styles.gazeDot,
-                  { left: `${mappedGaze[0] * 100}%`, top: `${mappedGaze[1] * 100}%` },
+                  { left: `${mappedGazePreview[0] * 100}%`, top: `${mappedGazePreview[1] * 100}%` },
                 ]} />
               ) : null}
-              {stageIndex === 4 && method === "fingertip" && sceneObservation?.value.hands[0]?.landmarks[8] ? (() => {
+              {previewRole === "scene" && stageIndex === 4 && method === "fingertip" && sceneObservation?.value.hands[0]?.landmarks[8] ? (() => {
                 const fingertip = sceneObservation.value.hands[0].landmarks[8]
-                const point = cameraPointToPreview([fingertip.x, fingertip.y], sceneObservation.value.width, sceneObservation.value.height, previewSize.width, previewSize.height)
+                const transformed = transformCameraPoint([fingertip.x, fingertip.y], sceneTransform)
+                const point = cameraPointToPreview(transformed, orientedSceneWidth, orientedSceneHeight, previewSize.width, previewSize.height)
                 return <View pointerEvents="none" style={[styles.referenceDot, { left: `${point[0] * 100}%`, top: `${point[1] * 100}%` }]} />
               })() : null}
-              {stageIndex === 4 && method === "marker" && sceneObservation?.value.marker ? (() => {
+              {previewRole === "scene" && stageIndex === 4 && method === "marker" && sceneObservation?.value.marker ? (() => {
                 const marker = sceneObservation.value.marker.center
-                const point = cameraPointToPreview([marker.x, marker.y], sceneObservation.value.width, sceneObservation.value.height, previewSize.width, previewSize.height)
+                const transformed = transformCameraPoint([marker.x, marker.y], sceneTransform)
+                const point = cameraPointToPreview(transformed, orientedSceneWidth, orientedSceneHeight, previewSize.width, previewSize.height)
                 return <View pointerEvents="none" style={[styles.referenceDot, styles.markerDot, { left: `${point[0] * 100}%`, top: `${point[1] * 100}%` }]} />
               })() : null}
               {previewStatus !== "live" ? (
@@ -826,18 +887,44 @@ function SceneAppContent() {
                   <Text style={styles.emptyPreviewText}>No camera connected</Text>
                 </View>
               ) : null}
-              {stageIndex === 4 || stageIndex === 5 ? <Pressable
+              {previewRole === "scene" && (stageIndex === 4 || stageIndex === 5) ? <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={stageIndex === 4 ? "Capture gaze point at this scene location" : "Capture validation point at this scene location"}
                 onPress={onScenePreviewPress}
                 style={StyleSheet.absoluteFill}
               /> : null}
+              <View style={styles.previewToolbar} pointerEvents="box-none">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Change ${previewRole === "eye" ? "eye" : "scene"} camera source`}
+                  onPress={() => setCameraPickerRole(previewRole)}
+                  style={styles.previewSourceChip}
+                >
+                  <View style={[styles.liveDot, previewStatus === "live" && styles.liveDotOn]} />
+                  <View style={styles.previewSourceCopy}>
+                    <Text style={styles.previewSourceRole}>{previewRole === "eye" ? "Eye" : "Scene"}</Text>
+                    <Text style={styles.previewSourceName} numberOfLines={1}>{roleSource?.label ?? "Choose camera"}</Text>
+                  </View>
+                  <Text style={styles.previewSourceChevron}>⌄</Text>
+                </Pressable>
+                <IconButton glyph="⇄" label="Switch preview camera" onPress={() => setPreviewRole((current) => current === "eye" ? "scene" : "eye")} />
+                <IconButton glyph="⟳" label="Refresh camera list" onPress={() => void cameraRuntime.discoverSources().then((found) => {
+                  setSources((current) => [...found, ...current.filter((item) => item.kind === "stream")])
+                }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not refresh cameras."))} />
+              </View>
+              <View style={styles.previewTransformToolbar} pointerEvents="box-none">
+                <IconButton glyph="↺" label="Rotate camera counterclockwise 90 degrees" disabled={isRecording} onPress={() => transformPreview((current) => ({ ...current, rotation: (current.rotation + 270) % 360 }))} />
+                <IconButton glyph="↻" label="Rotate camera clockwise 90 degrees" disabled={isRecording} onPress={() => transformPreview((current) => ({ ...current, rotation: (current.rotation + 90) % 360 }))} />
+                <IconButton glyph="⇋" label="Mirror camera horizontally" disabled={isRecording} onPress={() => transformPreview((current) => ({ ...current, mirrorX: !current.mirrorX }))} />
+                <IconButton glyph="↕" label="Flip camera vertically" disabled={isRecording} onPress={() => transformPreview((current) => ({ ...current, mirrorY: !current.mirrorY }))} />
+                <IconButton glyph="⟲" label="Reset camera orientation" disabled={isRecording} onPress={resetPreviewTransform} />
+              </View>
             </View>
             {stageIndex >= 3 ? <View style={styles.eyeTile}>
               <View style={styles.eyePreview}>
                 <CameraPreview role={secondaryRole} mirror={false} style={[StyleSheet.absoluteFill, secondaryRole === "eye" ? eyePreviewStyle : undefined]} />
-                {secondaryRole === "eye" && secondaryObservation ? <EyeTrackingOverlay
-                  observation={secondaryObservation.value}
+                {secondaryRole === "eye" && secondaryObservation ? <LiveEyeTrackingOverlay
+                  store={eyeObservationStore}
                   width={secondaryObservation.value.width}
                   height={secondaryObservation.value.height}
                   showRegion={false}
@@ -861,30 +948,6 @@ function SceneAppContent() {
             <Text style={styles.title}>{stage.title}</Text>
             {stageIndex !== 0 && stageIndex !== 3 ? <Text style={styles.help}>{stage.help}</Text> : null}
 
-            {stageIndex === 0 || stageIndex === 3 ? (
-              <SourceControls
-                role={sourceRole}
-                kind={sourceKind}
-                selectedSource={roleSource}
-                excludeSourceId={sourceRole === "scene" ? eyeSource?.id : undefined}
-                sources={sources}
-                streamUrl={streamUrls[sourceRole]}
-                streamError={streamErrors[sourceRole]}
-                status={statuses[sourceRole]}
-                isConnecting={isConnecting}
-                canConnect={!!sourceCanConnect}
-                onKindChange={(kind) => changeSourceKind(sourceRole, kind)}
-                onSourceSelect={selectSource}
-                onStreamUrlChange={(value) => setStreamUrl(sourceRole, value)}
-                onRefresh={() => void cameraRuntime.discoverSources().then((found) => {
-                  setSources((current) => [...found, ...current.filter((item) => item.kind === "stream")])
-                }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not refresh cameras."))}
-                onConnect={() => void (sourceRole === "eye" ? connectEyeCamera() : connectPair())}
-                onDisconnect={() => { void cameraRuntime.close(); setStatuses(initialStatuses) }}
-                connectLabel={statuses[sourceRole] === "live" ? "Reconnect" : "Connect"}
-              />
-            ) : null}
-
             {stageIndex === 1 ? (
               <View style={styles.sourceCard}>
                 <Text style={styles.sectionLabel}>EYE REGION</Text>
@@ -897,16 +960,6 @@ function SceneAppContent() {
                     width: Math.round(eyeFrameWidth * 0.85),
                     height: Math.round(eyeFrameHeight * 0.85),
                   })} />
-                </View>
-                <Text style={styles.sectionLabel}>CAMERA ORIENTATION</Text>
-                <View style={styles.buttonRow}>
-                  <ActionButton label="↶ 90°" subtle onPress={() => rotateEyeCamera(-90)} />
-                  <ActionButton label="↷ 90°" subtle onPress={() => rotateEyeCamera(90)} />
-                  <ActionButton label="Reset" subtle onPress={() => setEyeTransform({ rotation: 0, mirrorX: false, mirrorY: false })} />
-                </View>
-                <View style={styles.buttonRow}>
-                  <ActionButton label={eyeTransform.mirrorX ? "Unmirror ↔" : "Mirror ↔"} subtle onPress={() => toggleEyeMirror("mirrorX")} />
-                  <ActionButton label={eyeTransform.mirrorY ? "Unflip ↕" : "Flip ↕"} subtle onPress={() => toggleEyeMirror("mirrorY")} />
                 </View>
                 <Text style={styles.sectionLabel}>PUPIL DETECTION</Text>
                 <View style={styles.chipRow}>
@@ -1035,6 +1088,45 @@ function SceneAppContent() {
           </ScrollView>
         </View>
 
+        <Modal
+          visible={cameraPickerRole !== null}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setCameraPickerRole(null)}
+        >
+          <Pressable style={styles.modalBackdrop} onPress={() => setCameraPickerRole(null)}>
+            <Pressable style={styles.sourceSheet} onPress={(event) => event.stopPropagation()}>
+              {cameraPickerRole ? <SourceControls
+                role={cameraPickerRole}
+                kind={sourceKinds[cameraPickerRole]}
+                selectedSource={selectedSource(cameraPickerRole)}
+                excludeSourceId={cameraPickerRole === "scene" ? eyeSource?.id : undefined}
+                sources={sources}
+                streamUrl={streamUrls[cameraPickerRole]}
+                streamError={streamErrors[cameraPickerRole]}
+                status={statuses[cameraPickerRole]}
+                isConnecting={isConnecting}
+                canConnect={sourceKinds[cameraPickerRole] === "stream"
+                  ? streamUrls[cameraPickerRole].trim().length > 0
+                  : selectedSource(cameraPickerRole)?.kind === sourceKinds[cameraPickerRole]}
+                onKindChange={(kind) => changeSourceKind(cameraPickerRole, kind)}
+                onSourceSelect={selectSource}
+                onStreamUrlChange={(value) => setStreamUrl(cameraPickerRole, value)}
+                onRefresh={() => void cameraRuntime.discoverSources().then((found) => {
+                  setSources((current) => [...found, ...current.filter((item) => item.kind === "stream")])
+                }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not refresh cameras."))}
+                onConnect={() => {
+                  setCameraPickerRole(null)
+                  void (cameraPickerRole === "eye" ? connectEyeCamera() : connectPair())
+                }}
+                onDisconnect={() => { setCameraPickerRole(null); void cameraRuntime.close(); setStatuses(initialStatuses) }}
+                onClose={() => setCameraPickerRole(null)}
+                connectLabel={statuses[cameraPickerRole] === "live" ? "Reconnect" : "Connect"}
+              /> : null}
+            </Pressable>
+          </Pressable>
+        </Modal>
+
         <View style={styles.footer}>
           <Pressable
             accessibilityRole="button"
@@ -1090,11 +1182,12 @@ type SourceControlsProps = {
   onRefresh: () => void
   onConnect: () => void
   onDisconnect: () => void
+  onClose: () => void
   connectLabel: string
 }
 
 function SourceControls(props: SourceControlsProps) {
-  const [pickerOpen, setPickerOpen] = useState(false)
+  const [cameraListOpen, setCameraListOpen] = useState(false)
   const availableSources = props.sources.filter((source) => source.kind === props.kind)
   const kindOptions: { value: CameraSourceKind; label: string }[] = [
     { value: "builtin", label: "Phone" },
@@ -1105,12 +1198,10 @@ function SourceControls(props: SourceControlsProps) {
   return (
     <View style={styles.sourceCard}>
       <View style={styles.cardHeadingRow}>
-        <Text style={styles.sectionLabel}>CAMERA SOURCE</Text>
-        {props.kind !== "stream" ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Refresh camera list" onPress={props.onRefresh} hitSlop={8}>
-            <Text style={styles.linkText}>Refresh</Text>
-          </Pressable>
-        ) : null}
+        <Text style={styles.pickerTitle}>{props.role === "eye" ? "Eye camera" : "Scene camera"}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close camera source selector" onPress={props.onClose} hitSlop={8}>
+          <Text style={styles.linkText}>Done</Text>
+        </Pressable>
       </View>
       <View style={styles.sourceTypeRow} accessibilityRole="radiogroup" accessibilityLabel="Camera source type">
         {kindOptions.map((option) => (
@@ -1141,19 +1232,44 @@ function SourceControls(props: SourceControlsProps) {
           {props.streamError ? <Text style={styles.errorText}>{props.streamError}</Text> : null}
         </>
       ) : (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Select camera"
-          accessibilityHint="Opens the list of detected cameras"
-          onPress={() => setPickerOpen(true)}
-          style={styles.cameraDropdown}
-        >
-          <Text style={[styles.cameraDropdownText, !props.selectedSource && styles.cameraDropdownPlaceholder]} numberOfLines={1}>
-            {props.selectedSource?.kind === props.kind ? props.selectedSource.label : "Select camera"}
-          </Text>
-          <Text style={styles.cameraDropdownMeta}>{props.status === "live" ? "Connected" : "⌄"}</Text>
-        </Pressable>
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Select camera"
+            accessibilityHint="Opens the list of detected cameras"
+            accessibilityState={{ expanded: cameraListOpen }}
+            onPress={() => setCameraListOpen((open) => !open)}
+            style={styles.cameraDropdown}
+          >
+            <Text style={[styles.cameraDropdownText, !props.selectedSource && styles.cameraDropdownPlaceholder]} numberOfLines={1}>
+              {props.selectedSource?.kind === props.kind ? props.selectedSource.label : "Select camera"}
+            </Text>
+            <Text style={styles.cameraDropdownMeta}>{props.status === "live" ? "Connected" : cameraListOpen ? "⌃" : "⌄"}</Text>
+          </Pressable>
+          {cameraListOpen ? <View style={styles.cameraPickerList}>
+            {availableSources.length ? availableSources.map((source) => {
+              const excluded = source.id === props.excludeSourceId
+              return (
+                <Pressable
+                  key={source.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: props.selectedSource?.id === source.id, disabled: excluded }}
+                  disabled={excluded}
+                  onPress={() => { props.onSourceSelect(props.role, source); setCameraListOpen(false) }}
+                  style={[styles.cameraOption, excluded && styles.cameraOptionDisabled]}
+                >
+                  <Text style={styles.cameraOptionName}>{source.label}</Text>
+                  <Text style={styles.cameraOptionMeta}>{excluded ? "Eye camera" : props.selectedSource?.id === source.id ? "✓" : source.facing === "front" ? "Front" : source.facing === "back" ? "Back" : "Camera"}</Text>
+                </Pressable>
+              )
+            }) : <Text style={styles.placeholderText}>{props.kind === "uvc" ? "No USB cameras detected." : "No phone cameras detected."}</Text>}
+          </View> : null}
+          <Pressable accessibilityRole="button" accessibilityLabel="Refresh camera list" onPress={props.onRefresh} style={styles.linkButton}>
+            <Text style={styles.linkText}>Refresh camera list</Text>
+          </Pressable>
+        </>
       )}
+      {props.kind === "stream" ? <Text style={styles.finePrint}>Paste an HTTP(S) MJPEG stream URL that your device can play.</Text> : null}
       <View style={styles.sourceActions}>
         <Pressable
           accessibilityRole="button"
@@ -1170,36 +1286,6 @@ function SourceControls(props: SourceControlsProps) {
         ) : null}
       </View>
 
-      <Modal visible={pickerOpen} transparent animationType="fade" onRequestClose={() => setPickerOpen(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setPickerOpen(false)}>
-          <Pressable style={styles.cameraPicker} onPress={(event) => event.stopPropagation()}>
-            <View style={styles.cardHeadingRow}>
-              <Text style={styles.pickerTitle}>{props.kind === "uvc" ? "USB cameras" : "Phone cameras"}</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="Close camera list" onPress={() => setPickerOpen(false)} hitSlop={8}>
-                <Text style={styles.linkText}>Close</Text>
-              </Pressable>
-            </View>
-            {availableSources.length ? availableSources.map((source) => {
-              const excluded = source.id === props.excludeSourceId
-              return (
-                <Pressable
-                  key={source.id}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: props.selectedSource?.id === source.id, disabled: excluded }}
-                  disabled={excluded}
-                  onPress={() => { props.onSourceSelect(props.role, source); setPickerOpen(false) }}
-                  style={[styles.cameraOption, excluded && styles.cameraOptionDisabled]}
-                >
-                  <Text style={styles.cameraOptionName}>{source.label}</Text>
-                  <Text style={styles.cameraOptionMeta}>{excluded ? "Eye camera" : props.selectedSource?.id === source.id ? "✓" : source.facing === "front" ? "Front" : source.facing === "back" ? "Back" : "Camera"}</Text>
-                </Pressable>
-              )
-            }) : (
-              <Text style={styles.placeholderText}>{props.kind === "uvc" ? "No USB cameras detected." : "No phone cameras detected."}</Text>
-            )}
-          </Pressable>
-        </Pressable>
-      </Modal>
     </View>
   )
 }
@@ -1208,6 +1294,22 @@ function MethodChip({ label, selected = false, onPress }: { label: string; selec
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={[styles.chip, selected && styles.chipSelected]}>
       <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{label}</Text>
+    </Pressable>
+  )
+}
+
+function IconButton({ glyph, label, onPress, disabled = false }: { glyph: string; label: string; onPress: () => void; disabled?: boolean }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      hitSlop={4}
+      onPress={onPress}
+      style={[styles.previewIconButton, disabled && styles.buttonDisabled]}
+    >
+      <Text style={styles.previewIconGlyph}>{glyph}</Text>
     </Pressable>
   )
 }
@@ -1245,6 +1347,20 @@ function cameraPointToPreview(point: Point, sourceWidth: number, sourceHeight: n
   return [point[0], (point[1] - (1 - visibleHeight) / 2) / visibleHeight]
 }
 
+function previewPointToCamera(point: Point, sourceWidth: number, sourceHeight: number, previewWidth: number, previewHeight: number): Point {
+  if (sourceWidth <= 0 || sourceHeight <= 0 || previewWidth <= 0 || previewHeight <= 0) return point
+  const sourceAspect = sourceWidth / sourceHeight
+  const previewAspect = previewWidth / previewHeight
+  if (sourceAspect > previewAspect) {
+    const visibleWidth = previewAspect / sourceAspect
+    const margin = (1 - visibleWidth) / 2
+    return [Math.max(0, Math.min(1, point[0] * visibleWidth + margin)), point[1]]
+  }
+  const visibleHeight = sourceAspect / previewAspect
+  const margin = (1 - visibleHeight) / 2
+  return [point[0], Math.max(0, Math.min(1, point[1] * visibleHeight + margin))]
+}
+
 function transformEyeRegion(
   region: { x: number; y: number; width: number; height: number },
   previous: CameraTransform,
@@ -1277,6 +1393,7 @@ function appendObservedFrame(
   calibration: CalibrationModel | null,
   offset: Point,
   cameraDelayMs: number,
+  sceneTransform: CameraTransform,
 ): LocalSession {
   const eye = receivedEye.value
   if (session.records.at(-1)?.eyeFrameId === eye.frameId) return session
@@ -1303,7 +1420,12 @@ function appendObservedFrame(
     } : null,
     feature,
     gaze,
-    scenePixels: gaze && scene ? [gaze[0] * scene.width, gaze[1] * scene.height] as Point : null,
+    scenePixels: gaze && scene
+      ? [
+          gaze[0] * (sceneTransform.rotation % 180 === 0 ? scene.width : scene.height),
+          gaze[1] * (sceneTransform.rotation % 180 === 0 ? scene.height : scene.width),
+        ] as Point
+      : null,
     cameraDelayMs,
     valid: eyeFresh && eye.status === "tracking" && inFrame && !!calibration?.verified && !!scene,
     reason: !eyeFresh ? "Pupil frame stale" : eye.status !== "tracking" ? eye.lossReason ?? "Pupil unavailable" : !scene ? "Scene frame stale" : !calibration ? "Calibration unavailable" : !calibration.verified ? "Accuracy check required" : !inFrame ? "Gaze outside scene view" : "",
@@ -1350,13 +1472,19 @@ const styles = StyleSheet.create({
   workspaceWide: { flexDirection: "row", gap: spacing.lg },
   previewColumn: { flex: 1, minHeight: 150 },
   previewColumnWide: { flex: 1.5 },
-  previewHeader: { height: 32, flexDirection: "row", alignItems: "center", gap: 8 },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.muted },
   liveDotOn: { backgroundColor: colors.accentStrong },
-  previewLabel: { color: colors.text, fontSize: 12, fontWeight: "500" },
-  previewMeta: { marginLeft: "auto", color: colors.muted, fontSize: 11 },
   scenePreview: { flex: 1, minHeight: 120, borderRadius: 11, borderColor: colors.border, borderWidth: 1, backgroundColor: colors.preview, alignItems: "center", justifyContent: "center", overflow: "hidden" },
   scenePreviewWide: { minHeight: 210 },
+  previewToolbar: { position: "absolute", top: 8, left: 8, right: 8, zIndex: 20, flexDirection: "row", alignItems: "center", gap: 5 },
+  previewTransformToolbar: { position: "absolute", left: 8, right: 8, bottom: 8, zIndex: 20, flexDirection: "row", justifyContent: "flex-end", gap: 5 },
+  previewSourceChip: { flex: 1, minWidth: 95, minHeight: 38, flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 9, borderWidth: 1, borderColor: "rgba(255,255,255,0.18)", borderRadius: 8, backgroundColor: "rgba(8,11,14,0.82)" },
+  previewSourceCopy: { flex: 1, minWidth: 0, gap: 1 },
+  previewSourceRole: { color: "#D7E2DE", fontSize: 9, fontWeight: "700", letterSpacing: 0.5, textTransform: "uppercase" },
+  previewSourceName: { color: "#FFF", fontSize: 11, fontWeight: "500" },
+  previewSourceChevron: { color: "#FFF", fontSize: 15, marginLeft: 1 },
+  previewIconButton: { width: 35, height: 38, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(255,255,255,0.18)", borderRadius: 8, backgroundColor: "rgba(8,11,14,0.82)" },
+  previewIconGlyph: { color: "#FFF", fontSize: 18, fontWeight: "500", lineHeight: 22 },
   emptyPreview: { position: "absolute", left: 16, right: 16, top: 0, bottom: 0, alignItems: "center", justifyContent: "center", gap: 14 },
   emptyCameraIcon: { width: 56, height: 56, borderRadius: 14, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
   cameraGlyphTop: { position: "absolute", top: 17, left: 17, width: 9, height: 5, borderTopWidth: 1.5, borderLeftWidth: 1.5, borderRightWidth: 1.5, borderColor: colors.muted, borderTopLeftRadius: 2, borderTopRightRadius: 2 },
@@ -1402,13 +1530,15 @@ const styles = StyleSheet.create({
   sourceActions: { flexDirection: "row", alignItems: "center", gap: 8 },
   connectButton: { flex: 1, marginTop: 0 },
   disconnectButton: { minWidth: 88, minHeight: 44, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.border, borderRadius: 6, backgroundColor: colors.surfaceRaised },
-  modalBackdrop: { flex: 1, justifyContent: "center", alignItems: "center", padding: 20, backgroundColor: "rgba(0,0,0,0.62)" },
-  cameraPicker: { width: "100%", maxWidth: 440, gap: 10, padding: 16, borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.surface },
+  modalBackdrop: { flex: 1, justifyContent: "flex-end", alignItems: "center", paddingHorizontal: 12, paddingBottom: 12, backgroundColor: "rgba(0,0,0,0.62)" },
+  sourceSheet: { width: "100%", maxWidth: 480, overflow: "hidden", borderRadius: 12 },
   pickerTitle: { color: colors.text, fontSize: 16, fontWeight: "600" },
+  cameraPickerList: { maxHeight: 210, paddingHorizontal: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 6, backgroundColor: colors.background },
   cameraOption: { minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, borderTopWidth: 1, borderTopColor: colors.border },
   cameraOptionDisabled: { opacity: 0.4 },
   cameraOptionName: { flex: 1, color: colors.text, fontSize: 14 },
   cameraOptionMeta: { color: colors.accentStrong, fontSize: 12 },
+  linkButton: { alignSelf: "flex-start", paddingVertical: 2 },
   chipRow: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   chip: { minHeight: 38, paddingHorizontal: 12, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background, justifyContent: "center" },
   chipSelected: { borderColor: colors.accent, backgroundColor: "#a7d7c51a" },

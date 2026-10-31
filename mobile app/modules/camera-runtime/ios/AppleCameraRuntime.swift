@@ -20,6 +20,7 @@ final class AppleCameraRuntime: NSObject {
   private var outputs: [String: AVCaptureVideoDataOutput] = [:]
   private var frameDelegates: [String: CameraFrameDelegate] = [:]
   private var nextEyeFrameId: Int64 = 0
+  private var lastEyeFrameAtNs: Int64 = 0
   private var lastSceneObservationAt: TimeInterval = 0
   private var streamSessions: [String: URLSession] = [:]
   private var streamDelegates: [String: MjpegStreamDelegate] = [:]
@@ -605,6 +606,8 @@ final class AppleCameraRuntime: NSObject {
   }
 
   private func emitEyeFrame(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64) {
+    guard timestampNs - lastEyeFrameAtNs >= 41_666_667 else { return }
+    lastEyeFrameAtNs = timestampNs
     let input = CIImage(cvPixelBuffer: pixelBuffer)
     let width = CVPixelBufferGetWidth(pixelBuffer)
     let height = CVPixelBufferGetHeight(pixelBuffer)

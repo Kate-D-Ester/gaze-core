@@ -1,5 +1,7 @@
+import { useSyncExternalStore } from "react"
 import { StyleSheet, Text, View } from "react-native"
 import type { EyeObservation } from "../cameras/types"
+import type { EyeObservationStore } from "./eye-observation-store"
 
 type Props = {
   observation: EyeObservation | null
@@ -8,6 +10,13 @@ type Props = {
   showRegion?: boolean
   showModel?: boolean
   showStatus?: boolean
+}
+
+type LiveProps = Omit<Props, "observation"> & { store: EyeObservationStore }
+
+export function LiveEyeTrackingOverlay({ store, ...props }: LiveProps) {
+  const observation = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  return <EyeTrackingOverlay observation={observation} {...props} />
 }
 
 export function EyeTrackingOverlay({

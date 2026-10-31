@@ -1,7 +1,3 @@
-import { TrackingEngine } from "../../../frontend/apps/web/src/features/eye-tracking/engine"
-import { loadOpenCv } from "../../../frontend/apps/web/src/features/eye-tracking/opencv"
-import { getTrackerModelLockStatus } from "../../../frontend/apps/web/src/features/eye-tracking/eye-model"
-import { gazeFeature } from "../../../frontend/apps/web/src/features/eye-tracking/calibration"
 import { cameraFrameGeometry } from "../../../frontend/apps/web/src/features/eye-tracking/camera-transform"
 import type { CameraTransform } from "../../../frontend/apps/web/src/features/eye-tracking/camera-transform.types"
 import type { FrameSettings } from "../../../frontend/apps/web/src/features/eye-tracking/eye-tracking.types"
@@ -9,20 +5,40 @@ import type { FrameSettings } from "../../../frontend/apps/web/src/features/eye-
 declare global {
   interface Window {
     ReactNativeWebView?: { postMessage(message: string): void }
+    gazeCoreWorkerSource?: string
     gazeCoreTracker?: { message(value: TrackerRequest): void }
   }
+}
+
+type FrameRequest = {
+  type: "frame"
+  jpegBase64: string
+  timestampNs: number
+  frameId: number
 }
 
 type TrackerRequest =
   | { type: "configure"; settings: FrameSettings; transform: CameraTransform }
   | { type: "reset" }
-  | {
-      type: "frame"
-      jpegBase64: string
-      timestampNs: number
-      frameId: number
-    }
+  | FrameRequest
 
+type WorkerRequest = {
+  type: "frame"
+  data: Uint8ClampedArray
+  width: number
+  height: number
+  settings: FrameSettings
+  frameId: number
+  timestampNs: number
+}
+
+type WorkerMessage =
+  | { type: "ready" }
+  | { type: "error"; message: string }
+  | (Record<string, unknown> & { type: "frame"; frameId: number })
+
+const MAX_TRACKING_FPS = 24
+const FRAME_INTERVAL_MS = 1000 / MAX_TRACKING_FPS
 const settings: FrameSettings = {
   format: "spatial",
   roi: { x: 48, y: 36, width: 544, height: 408 },
@@ -34,120 +50,142 @@ const settings: FrameSettings = {
   locked: false,
 }
 let transform: CameraTransform = { rotation: 0, mirrorX: false, mirrorY: false }
-let engine: TrackingEngine | null = null
-let framePending = false
-let previousFrameId = 0
+let worker: Worker | null = null
+let workerReady = false
+let workerBusy = false
+let latestFrame: FrameRequest | null = null
+let lastSubmittedAt = -Infinity
+let pendingTimer: number | null = null
+let workerSourceUrl: string | null = null
 let engineConfiguration = ""
+let previousFrameId = 0
+let processedFrameId = 0
+const canvas = document.createElement("canvas")
 
 function post(value: Record<string, unknown>) {
   window.ReactNativeWebView?.postMessage(JSON.stringify(value))
 }
 
-function processFrame(request: Extract<TrackerRequest, { type: "frame" }>) {
-  const activeEngine = engine
-  if (!activeEngine || framePending || request.frameId <= previousFrameId) return
-  framePending = true
-  previousFrameId = request.frameId
+function startWorker() {
+  if (worker) return worker
+  const source = window.gazeCoreWorkerSource
+  if (!source) throw new Error("The bundled eye-tracking worker is missing.")
+
+  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }))
+  workerSourceUrl = url
+  const instance = new Worker(url)
+  instance.onmessage = (event: MessageEvent<WorkerMessage>) => {
+    const message = event.data
+    if (message.type === "ready") {
+      workerReady = true
+      if (workerSourceUrl) {
+        URL.revokeObjectURL(workerSourceUrl)
+        workerSourceUrl = null
+      }
+      post({ type: "ready" })
+      scheduleLatestFrame()
+      return
+    }
+    if (message.type === "error") {
+      workerBusy = false
+      post({ type: "error", message: message.message })
+      scheduleLatestFrame()
+      return
+    }
+    workerBusy = false
+    processedFrameId = message.frameId
+    post(message)
+    scheduleLatestFrame()
+  }
+  instance.onerror = (event) => {
+    workerBusy = false
+    workerReady = false
+    post({ type: "error", message: event.message || "The eye-tracking worker stopped unexpectedly." })
+  }
+  worker = instance
+  return instance
+}
+
+function scheduleLatestFrame() {
+  if (!workerReady || workerBusy || !latestFrame || pendingTimer !== null) return
+  const waitMs = Math.max(0, FRAME_INTERVAL_MS - (performance.now() - lastSubmittedAt))
+  pendingTimer = window.setTimeout(() => {
+    pendingTimer = null
+    void processLatestFrame()
+  }, waitMs)
+}
+
+function processLatestFrame() {
+  const activeWorker = worker
+  const request = latestFrame
+  if (!activeWorker || !workerReady || workerBusy || !request) return
+  latestFrame = null
+  if (request.frameId <= processedFrameId) {
+    scheduleLatestFrame()
+    return
+  }
+
+  const activeSettings = {
+    ...settings,
+    roi: { ...settings.roi },
+  }
+  const activeTransform = { ...transform }
+  workerBusy = true
+  lastSubmittedAt = performance.now()
+
   const image = new Image()
   image.onload = () => {
     try {
       const width = image.naturalWidth
       const height = image.naturalHeight
-      const outputWidth = transform.rotation % 180 === 0 ? width : height
-      const outputHeight = transform.rotation % 180 === 0 ? height : width
-      const canvas = document.createElement("canvas")
-      canvas.width = outputWidth
-      canvas.height = outputHeight
+      const outputWidth = activeTransform.rotation % 180 === 0 ? width : height
+      const outputHeight = activeTransform.rotation % 180 === 0 ? height : width
+      if (canvas.width !== outputWidth || canvas.height !== outputHeight) {
+        canvas.width = outputWidth
+        canvas.height = outputHeight
+      }
       const context = canvas.getContext("2d", { willReadFrequently: true })
       if (!context) throw new Error("Could not initialize the eye tracker image buffer.")
-      const geometry = cameraFrameGeometry(width, height, transform, {
+      const geometry = cameraFrameGeometry(width, height, activeTransform, {
         width: outputWidth,
         height: outputHeight,
       })
       context.setTransform(...geometry.matrix)
       context.drawImage(image, 0, 0, width, height)
-      const rgba = context.getImageData(0, 0, outputWidth, outputHeight).data
+
       const roi = {
-        x: Math.max(0, Math.min(outputWidth - 24, Math.round(settings.roi.x))),
-        y: Math.max(0, Math.min(outputHeight - 24, Math.round(settings.roi.y))),
+        x: Math.max(0, Math.min(outputWidth - 24, Math.round(activeSettings.roi.x))),
+        y: Math.max(0, Math.min(outputHeight - 24, Math.round(activeSettings.roi.y))),
         width: 0,
         height: 0,
       }
-      roi.width = Math.max(24, Math.min(outputWidth - roi.x, Math.round(settings.roi.width)))
-      roi.height = Math.max(24, Math.min(outputHeight - roi.y, Math.round(settings.roi.height)))
-      const frameSettings = { ...settings, roi }
-      const frame = activeEngine.process(
-        rgba,
-        outputWidth,
-        outputHeight,
-        frameSettings,
-        request.frameId,
-        request.timestampNs / 1_000_000,
-        false
-      )
-      const lockStatus = getTrackerModelLockStatus(
-        frameSettings,
-        { width: outputWidth, height: outputHeight },
-        frame.model
-      )
-      const ellipse = frame.detection.ellipse
-      const candidate = frame.detection.candidate
-      const feature = frame.gaze ? gazeFeature(frame.gaze.direction) : null
-      post({
+      roi.width = Math.max(24, Math.min(outputWidth - roi.x, Math.round(activeSettings.roi.width)))
+      roi.height = Math.max(24, Math.min(outputHeight - roi.y, Math.round(activeSettings.roi.height)))
+      const frameSettings = { ...activeSettings, roi }
+      const pixels = context.getImageData(0, 0, outputWidth, outputHeight).data
+      const workerRequest: WorkerRequest = {
         type: "frame",
-        frameId: request.frameId,
-        timestampNs: request.timestampNs,
+        data: pixels,
         width: outputWidth,
         height: outputHeight,
-        status: frame.detection.tracking ?? "lost",
-        lossReason: frame.detection.reason,
-        confidence: ellipse?.confidence ?? candidate?.confidence ?? 0,
-        pupil: ellipse
-          ? {
-              x: ellipse.center[0] + roi.x,
-              y: ellipse.center[1] + roi.y,
-              major: ellipse.major,
-              minor: ellipse.minor,
-              angle: ellipse.angle,
-              confidence: ellipse.confidence,
-            }
-          : null,
-        candidate: candidate
-          ? {
-              x: candidate.center[0] + roi.x,
-              y: candidate.center[1] + roi.y,
-              major: candidate.major,
-              minor: candidate.minor,
-              angle: candidate.angle,
-              confidence: candidate.confidence,
-            }
-          : null,
-        gazeFeature: feature ? { x: feature[0], y: feature[1] } : null,
-        roi,
-        model: frame.model
-          ? {
-              x: frame.model.center[0],
-              y: frame.model.center[1],
-              radius: frame.model.radius,
-              samples: frame.model.samples,
-              coverage: frame.model.coverage,
-              ready: lockStatus.ready,
-              progress: lockStatus.progress,
-            }
-          : null,
-      })
+        settings: frameSettings,
+        frameId: request.frameId,
+        timestampNs: request.timestampNs,
+      }
+      activeWorker.postMessage(workerRequest, [pixels.buffer])
     } catch (error) {
+      workerBusy = false
       post({
         type: "error",
         message: error instanceof Error ? error.message : "Eye tracking failed.",
       })
-    } finally {
-      framePending = false
+      scheduleLatestFrame()
     }
   }
   image.onerror = () => {
-    framePending = false
+    workerBusy = false
     post({ type: "error", message: "Could not decode an eye camera frame." })
+    scheduleLatestFrame()
   }
   image.src = `data:image/jpeg;base64,${request.jpegBase64}`
 }
@@ -155,7 +193,8 @@ function processFrame(request: Extract<TrackerRequest, { type: "frame" }>) {
 window.gazeCoreTracker = {
   message(request) {
     if (request.type === "reset") {
-      engine?.reset()
+      latestFrame = null
+      worker?.postMessage({ type: "reset" })
     } else if (request.type === "configure") {
       const nextConfiguration = JSON.stringify([
         request.settings.format,
@@ -167,25 +206,27 @@ window.gazeCoreTracker = {
         request.settings.corners,
         request.transform,
       ])
-      const changed = engineConfiguration !== "" && engineConfiguration !== nextConfiguration
+      if (engineConfiguration && engineConfiguration !== nextConfiguration) {
+        latestFrame = null
+        worker?.postMessage({ type: "reset" })
+      }
+      engineConfiguration = nextConfiguration
       Object.assign(settings, request.settings)
       transform = request.transform
-      engineConfiguration = nextConfiguration
-      if (changed && engine) engine.reset()
     } else {
-      processFrame(request)
+      if (request.frameId <= previousFrameId) return
+      previousFrameId = request.frameId
+      latestFrame = request
+      scheduleLatestFrame()
     }
   },
 }
 
-void loadOpenCv()
-  .then(({ cv }) => {
-    engine = new TrackingEngine(cv)
-    post({ type: "ready" })
+try {
+  startWorker()
+} catch (error) {
+  post({
+    type: "error",
+    message: error instanceof Error ? error.message : "Could not start the eye-tracking worker.",
   })
-  .catch((error) => {
-    post({
-      type: "error",
-      message: error instanceof Error ? error.message : "Could not load the web eye tracker.",
-    })
-  })
+}

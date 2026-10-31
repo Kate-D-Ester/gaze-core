@@ -80,6 +80,7 @@ class CameraRuntimeCoordinator(
   @Volatile private var recordingSessionId: String? = null
   private var handLandmarker: HandLandmarkerAdapter? = null
   private var lastHandTimestampMs = 0L
+  private var lastEyeFrameAtNs = 0L
   private var lastSceneObservationAtNs = 0L
   private val permissionPromises = java.util.concurrent.ConcurrentHashMap<Int, Promise>()
   private val permissionAction = "${context.packageName}.CAMERA_RUNTIME_USB_PERMISSION"
@@ -578,6 +579,8 @@ class CameraRuntimeCoordinator(
 
   private fun emitEyeFrame(view: CameraPreviewView) {
     val timestampNs = SystemClock.elapsedRealtimeNanos()
+    if (timestampNs - lastEyeFrameAtNs < 41_666_667L) return
+    lastEyeFrameAtNs = timestampNs
     if (!eyeFramePending.compareAndSet(false, true)) return
     val bitmap = snapshotOnMainThread(view, 640, 480)
     if (bitmap == null) {
