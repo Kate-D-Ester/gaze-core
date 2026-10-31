@@ -12,14 +12,23 @@ the app includes native camera, USB UVC, vision, and video-encoding modules.
 ```sh
 bun install
 bun run prebuild
-bun run android
-# On a Mac with full Xcode installed:
-bun run ios
+bun run dev
 ```
 
 The local camera module is under `modules/camera-runtime/`. Re-run prebuild after
-changing native module configuration. `bun run start` starts the Expo development
-client server. `bun run typecheck` and `bun run lint` check the React Native app.
+changing native module configuration. `bun run dev` and `bun run start` start the
+Expo development client server. `bun run typecheck` and `bun run lint` check the
+React Native app.
+
+On macOS, if Expo cannot find `simctl` because `xcode-select` points to Command
+Line Tools, pass the full Xcode directory when starting Expo or building iOS:
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bun run dev
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bun run ios
+```
+
+Build the native apps with `bun run android` or `bun run ios`.
 
 ## Camera sources
 
