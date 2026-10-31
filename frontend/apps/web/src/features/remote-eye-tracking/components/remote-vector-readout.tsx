@@ -14,6 +14,7 @@ export function RemoteVectorReadout({
   afterHeadCorrection,
   headCorrectionActive,
   jointMotion = false,
+  rigidSpheres = false,
 }: RemoteVectorReadoutProps) {
   let correctionLabel = "Learned head correction off"
   if (headCorrectionActive) {
@@ -24,19 +25,28 @@ export function RemoteVectorReadout({
     correctionHint =
       "Eye and head features fitted together using the motion hold. Normalized screen X, Y; manual offsets and return alignment are not included. This is not an independent accuracy measurement."
   }
+  if (rigidSpheres) {
+    correctionLabel = "Head-anchored eye spheres on"
+    correctionHint =
+      "Both eye spheres have fixed head-local centers and radii. One head transform moves them together; fresh measured pupils fit a common screen fixation. Screen X, Y below excludes manual offsets and return alignment."
+  }
   return (
     <div
       className="relative border-t border-[var(--line)] px-3.5 py-3 text-[11px] text-[var(--dim)] [&_.remote-hint]:static [&_.remote-tooltip]:right-3.5 [&_.remote-tooltip]:left-3.5 [&_.remote-tooltip]:w-auto [&_.remote-tooltip]:max-w-none [&_.remote-tooltip]:[transform:none]"
       aria-label="Tracking vectors"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <span>Face 3D · eyes 2D (×4)</span>
+        <span>Face direction · pupil offsets (2D ×4)</span>
         <Hint label="Eye arrows show measured iris or pupil movement, enlarged four times. They are not calibrated 3D gaze rays. Image axes: X right, Y down; face Z toward the camera. Preview mirroring affects display only.">
           <span className="underline decoration-dotted underline-offset-4">
             Camera axes
           </span>
         </Hint>
       </div>
+      <p className="mb-2 leading-relaxed">
+        Eye arrows start at each eye’s corner midpoint. Binocular gaze
+        convergence requires calibrated 3D visual rays.
+      </p>
       <div className="grid grid-cols-1 gap-2 min-[480px]:grid-cols-3">
         <Hint label="Face unit direction: X, Y, Z in camera axes. A straight-facing head points toward the camera.">
           <span className="text-[#8bd3ed]">Face</span>

@@ -4,6 +4,7 @@ import {
   buildIrFaceFeatures,
   irEyeRegions,
   irEyeSearchBounds,
+  irFaceTrackingScale,
 } from "../../apps/web/src/features/remote-eye-tracking/ir-face-features"
 import { face } from "./face-fixture"
 function geometry(result = face(), width = 640, height = 480) {
@@ -17,6 +18,47 @@ function pupils(dx = 0, dy = 0) {
     [390.4 + dx, 201.6 + dy],
   ] as [number, number][]
 }
+
+test("IR history scale follows camera distance without treating yaw foreshortening as pupil shrinkage", () => {
+  for (const yaw of [-0.7, 0, 0.7]) {
+    for (const roll of [-0.3, 0.3]) {
+      for (const zoom of [0.8, 1.2]) {
+        const result = face(yaw)
+        const cy = Math.cos(yaw),
+          sy = Math.sin(yaw)
+        const cr = Math.cos(roll),
+          sr = Math.sin(roll)
+        result.facialTransformationMatrixes[0]!.data = [
+          cr * cy,
+          sr * cy,
+          -sy,
+          0,
+          -sr,
+          cr,
+          0,
+          0,
+          cr * sy,
+          sr * sy,
+          cy,
+          0,
+          0,
+          0,
+          0,
+          1,
+        ]
+        for (const point of result.faceLandmarks[0]!) {
+          const x = (point.x - 0.5) * 640,
+            y = (point.y - 0.5) * 480
+          point.x = 0.5 + (zoom * (cr * cy * x + sr * y) + 12) / 640
+          point.y = 0.5 + (zoom * (-sr * cy * x + cr * y) - 8) / 480
+        }
+        const g = geometry(result)
+        expect(irFaceTrackingScale(g, 640)).toBeCloseTo(140.8 * zoom, 6)
+      }
+    }
+  }
+  expect(irFaceTrackingScale(geometry(), NaN)).toBeNull()
+})
 test("IR pupil motion produces gaze inputs without depending on inferred iris centers", () => {
   const g = geometry(),
     a = buildIrFaceFeatures(g, pupils())!,

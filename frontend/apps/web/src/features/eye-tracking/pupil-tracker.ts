@@ -25,6 +25,17 @@ export class PupilTracker {
   get intensity(): number | undefined {
     return this.pupilIntensity
   }
+  /** A search hint only; callers must still measure the current pupil pixels. */
+  recentCenter(timestamp: number, maximumAgeMs: number): Point | null {
+    const age = timestamp - this.seenAt
+    return this.previous &&
+      Number.isFinite(age) &&
+      Number.isFinite(maximumAgeMs) &&
+      age >= 0 &&
+      age <= Math.min(pupilMemoryMs, maximumAgeMs)
+      ? [...this.previous.center]
+      : null
+  }
   reset() {
     this.previousSelected = undefined
     this.previous = null

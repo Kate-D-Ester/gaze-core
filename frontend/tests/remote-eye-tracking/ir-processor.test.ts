@@ -131,7 +131,11 @@ test("invalid ROI and disposed processors return no feature", async () => {
   expect((await processor.process(bitmap(), 140, settings)).feature).toBeNull()
 })
 
-function fullFaceFrame(pupils = true, bright = false): ImageBitmap {
+function fullFaceFrame(
+  pupils = true,
+  bright = false,
+  reflection = false
+): ImageBitmap {
   const width = 1920,
     height = 1440,
     pixels = new Uint8ClampedArray(width * height * 4)
@@ -141,6 +145,8 @@ function fullFaceFrame(pupils = true, bright = false): ImageBitmap {
       for (const cx of [749, 1171]) {
         if (pupils && (x - cx) ** 2 / 11 ** 2 + (y - 605) ** 2 / 9 ** 2 <= 1)
           value = bright ? 235 : 25
+        if (pupils && reflection && (x - cx + 3) ** 2 + (y - 602) ** 2 <= 4)
+          value = 252
       }
       const index = (y * width + x) * 4
       pixels[index] = pixels[index + 1] = pixels[index + 2] = value
@@ -179,6 +185,43 @@ test("automatic full-face IR finds real small pupils without glints at source re
     expect(result.vectors?.rightEye?.center[0]).toBeCloseTo(749, 0)
     expect(result.vectors?.leftEye?.center[0]).toBeCloseTo(1171, 0)
     expect(result.vectors?.face?.direction[2]).toBeCloseTo(1, 5)
+  } finally {
+    processor.dispose()
+  }
+})
+
+test("spherical calibration receives named fresh pupils and a native rigid head frame", async () => {
+  const detectedFace = face()
+  detectedFace.facialTransformationMatrixes[0]!.data[14] = -45
+  const processor = await createIrProcessor({
+    faceLocator: locator(detectedFace),
+  })
+  try {
+    const first = await processor.process(
+      fullFaceFrame(),
+      100,
+      automaticSettings
+    )
+    expect(first.binocularGeometry?.version).toBe("ir-rigid-head-v2")
+    expect(first.binocularGeometry?.pupils[0]?.center[0]).toBeCloseTo(749, 0)
+    expect(first.binocularGeometry?.pupils[1]?.center[0]).toBeCloseTo(1171, 0)
+    const missing = fullFaceFrame()
+    const pixels = (missing as Pixels).pixels
+    for (let y = 570; y < 640; y++)
+      for (let x = 1135; x < 1205; x++) {
+        const i = (y * missing.width + x) * 4
+        pixels[i] = pixels[i + 1] = pixels[i + 2] = 175
+      }
+    const partial = await processor.process(missing, 200, automaticSettings)
+    expect(partial.binocularGeometry?.pupils[0]).not.toBeNull()
+    expect(partial.binocularGeometry?.pupils[1]).toBeNull()
+    expect(partial.eyes).toHaveLength(1)
+    const blank = await processor.process(
+      fullFaceFrame(false),
+      300,
+      automaticSettings
+    )
+    expect(blank.binocularGeometry?.pupils).toEqual([null, null])
   } finally {
     processor.dispose()
   }
@@ -247,6 +290,152 @@ test("IR face localization does not require the RGB model's iris estimate", asyn
     processor.dispose()
   }
 })
+
+test.each(["position", "radius"] as const)(
+  "full-face acquisition recovers from a biased RGB iris %s without inventing pupil coordinates",
+  async (bias) => {
+    const landmarks = face()
+    for (const iris of [468, 473]) {
+      const center = landmarks.faceLandmarks[0][iris]
+      if (bias === "position") {
+        for (let index = iris; index < iris + 5; index++) {
+          landmarks.faceLandmarks[0][index].x -= 0.018
+        }
+      } else {
+        for (let index = iris + 1; index < iris + 5; index++) {
+          const point = landmarks.faceLandmarks[0][index]
+          point.x = center.x + (point.x - center.x) * 0.5
+          point.y = center.y + (point.y - center.y) * 0.5
+        }
+      }
+    }
+    const processor = await createIrProcessor({
+      faceLocator: locator(landmarks),
+    })
+    try {
+      expect(
+        (
+          await processor.process(
+            fullFaceFrame(true, false, true),
+            100,
+            automaticSettings
+          )
+        ).feature
+      ).toBeNull()
+      const measured = await processor.process(
+        fullFaceFrame(true, false, true),
+        200,
+        automaticSettings
+      )
+      expect(measured.feature).not.toBeNull()
+      expect(measured.eyes).toHaveLength(2)
+      expect(measured.eyes[0].center[0]).toBeCloseTo(749, 0)
+      expect(measured.eyes[1].center[0]).toBeCloseTo(1171, 0)
+      const lost = await processor.process(
+        fullFaceFrame(false),
+        300,
+        automaticSettings
+      )
+      expect(lost.feature).toBeNull()
+      expect(lost.eyes).toHaveLength(0)
+    } finally {
+      processor.dispose()
+    }
+  }
+)
+
+test("lost face frames break recovery confirmation without erasing the calibration workflow", async () => {
+  const landmarks = face()
+  for (const iris of [468, 473]) {
+    for (let index = iris; index < iris + 5; index++) {
+      landmarks.faceLandmarks[0][index].x -= 0.018
+    }
+  }
+  let visible = true
+  const processor = await createIrProcessor({
+    faceLocator: {
+      detect: () => (visible ? landmarks : { ...landmarks, faceLandmarks: [] }),
+      dispose: () => {},
+    },
+  })
+  try {
+    expect(
+      (
+        await processor.process(
+          fullFaceFrame(true, false, true),
+          100,
+          automaticSettings
+        )
+      ).feature
+    ).toBeNull()
+    visible = false
+    expect(
+      (
+        await processor.process(
+          fullFaceFrame(true, false, true),
+          200,
+          automaticSettings
+        )
+      ).feature
+    ).toBeNull()
+    visible = true
+    expect(
+      (
+        await processor.process(
+          fullFaceFrame(true, false, true),
+          300,
+          automaticSettings
+        )
+      ).feature
+    ).toBeNull()
+    expect(
+      (
+        await processor.process(
+          fullFaceFrame(true, false, true),
+          400,
+          automaticSettings
+        )
+      ).feature
+    ).not.toBeNull()
+  } finally {
+    processor.dispose()
+  }
+})
+
+test.each([1122, 1171])(
+  "persistent corner texture cannot become binocular calibration input (other center=%s)",
+  async (otherCenter) => {
+    const frame = fullFaceFrame(false) as Pixels
+    for (let y = 590; y < 620; y++) {
+      for (let x = 680; x < 1250; x++) {
+        for (const cx of [700, otherCenter]) {
+          if (((x - cx) / 9) ** 2 + ((y - 605) / 7) ** 2 <= 1) {
+            const offset = (y * frame.width + x) * 4
+            frame.pixels[offset] =
+              frame.pixels[offset + 1] =
+              frame.pixels[offset + 2] =
+                25
+          }
+        }
+      }
+    }
+    const processor = await createIrProcessor({ faceLocator: locator() })
+    try {
+      for (const timestamp of [100, 200, 300, 400]) {
+        const result = await processor.process(
+          frame,
+          timestamp,
+          automaticSettings
+        )
+        expect(result.feature).toBeNull()
+        expect(result.basePoint).toBeNull()
+        expect(result.quality).toBe(0)
+      }
+    } finally {
+      processor.dispose()
+    }
+  }
+)
 
 function movingEye(
   cx: number,

@@ -68,6 +68,7 @@ export class ScreenCalibrationGuide {
   private readonly anchors: ScreenCalibrationAnchor[] = []
   private center: Point | null = null
   private noise: Point = [0, 0]
+  private centerSampleCount = 1
   constructor(
     private readonly orientation: Point,
     private readonly minimumMovement = 0.006
@@ -91,6 +92,7 @@ export class ScreenCalibrationGuide {
     this.anchors.push({ target: [...target], feature })
     if (target.every((value) => value === 0.5)) {
       this.center = feature
+      this.centerSampleCount = valid.length
       this.noise = [0, 1].map(
         (axis) =>
           1.4826 *
@@ -126,7 +128,33 @@ export class ScreenCalibrationGuide {
     return opposite
   }
 
-  matches(feature: Point, target: Point): boolean {
+  /** Reject a contradictory frame without treating it as a full fixation estimate. */
+  contradicts(feature: Point, target: Point): boolean {
+    if (!feature.every(Number.isFinite) || !target.every(Number.isFinite)) {
+      return true
+    }
+    if (!this.center || target.every((value) => value === 0.5)) {
+      return false
+    }
+    return feature.some((value, axis) => {
+      const movement = (value - this.center![axis]) * this.orientation[axis]
+      const expected = Math.sign(target[axis] - 0.5)
+      const span = this.span(axis, expected || Math.sign(movement), true)
+      const uncertainty = Math.max(this.minimumMovement, this.noise[axis] * 2.5)
+      if (expected) {
+        return (
+          movement * expected <
+          -Math.max(uncertainty, span * MINIMUM_EDGE_FRACTION)
+        )
+      }
+      if (span > 0) {
+        return Math.abs(movement) > span * MIDDLE_AXIS_TOLERANCE + uncertainty
+      }
+      return Math.abs(movement) > uncertainty * 2
+    })
+  }
+
+  matches(feature: Point, target: Point, observationCount?: number): boolean {
     if (![...feature, ...target].every(Number.isFinite)) {
       return false
     }
@@ -142,7 +170,18 @@ export class ScreenCalibrationGuide {
         expected || Math.sign(movement),
         expected === 0
       )
-      const minimum = Math.max(this.minimumMovement, this.noise[axis] * 2.5)
+      let uncertainty = this.noise[axis]
+      if (observationCount !== undefined) {
+        if (!Number.isFinite(observationCount) || observationCount < 1) {
+          return false
+        }
+        // Compare two location estimates, not a steady hold against the noise
+        // of one center frame. Existing single-frame guides retain their rule.
+        uncertainty *= Math.sqrt(
+          1 / this.centerSampleCount + 1 / Math.min(observationCount, 32)
+        )
+      }
+      const minimum = Math.max(this.minimumMovement, uncertainty * 2.5)
       if (expected) {
         if (
           movement * expected <

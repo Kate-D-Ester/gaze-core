@@ -194,6 +194,15 @@ export function inspectRgbFace(
       scale,
     },
     rotation,
+    // Native geometry is sR+t. Normalize translation by the same uniform scale
+    // as rotation, so rigid models use a consistent canonical-face unit gauge.
+    translation: matrix.data
+      .slice(12, 15)
+      .map((value) => value / (scales.reduce((sum, s) => sum + s, 0) / 3)) as [
+      number,
+      number,
+      number,
+    ],
     // BlazeGaze was trained with the upstream WebEyeTrack row-major interpretation.
     // Preserve that legacy input independently; never report it as native head pose.
     legacyModelRotation: [0, 1, 2].map((r) =>

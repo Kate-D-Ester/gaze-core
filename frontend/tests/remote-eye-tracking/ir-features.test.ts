@@ -101,6 +101,14 @@ test("a current glint is required even after a successful prior frame", () => {
   expect(lost.quality).toBe(0)
 })
 
+test("raw rim validation distinguishes a bright iris exterior from specular glare", () => {
+  const result = measure(eye(), 100, null, 0, { requireRawRim: true })
+  expect(result.pupil).not.toBeNull()
+  expect(result.pupil!.center[0]).toBeCloseTo(160, 0)
+  expect(result.pupil!.center[1]).toBeCloseTo(120, 0)
+  expect(result.glint).not.toBeNull()
+})
+
 test("broad reflections are rejected rather than labeled corneal glints", () => {
   const result = measure(eye([160, 120], [152, 114], 1, 11))
   expect(result.glint).toBeNull()

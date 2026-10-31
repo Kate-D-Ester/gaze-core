@@ -3,6 +3,10 @@ import type { ValidationTargetMetrics } from "../tracking-calibration/validation
 import type { RemoteTrackingVectors } from "./tracking-vectors.types"
 import type { RgbIrisRefinement } from "./rgb-iris-refinement.types"
 import type { RemoteMotionFit } from "./joint-motion-calibration.types"
+import type {
+  IrSphereModel,
+  IrSphereObservation,
+} from "./ir-face-features.types"
 
 export type RemoteMode = "mobile" | "webcam" | "ir"
 export type Point = [number, number]
@@ -52,6 +56,7 @@ export type RemoteObservation = {
   irisRefinement?: RgbIrisRefinement
   /** Measured pupil/canthus displacement in image axes, normalized by eye width. */
   cameraOcularOffsets?: number[]
+  binocularGeometry?: IrSphereObservation
   method: string
   processingMs: number
   timing?: RemoteProcessingTiming
@@ -90,8 +95,13 @@ export type CalibrationSample = {
   targetId: number
 }
 export type PersonalizedInputKind =
-  "appearance" | "appearance-refined" | "binocular" | "binocular-camera"
+  | "appearance"
+  | "appearance-refined"
+  | "binocular"
+  | "binocular-camera"
+  | "binocular-perspective"
 export type RemoteCalibration = {
+  sphereModel?: IrSphereModel
   inputKind?: "base-point" | PersonalizedInputKind
   representationVersion?: string
   spatialBasis?: "affine" | "quadratic"

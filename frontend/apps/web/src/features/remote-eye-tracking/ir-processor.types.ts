@@ -14,6 +14,7 @@ export type IrProcessorOptions = { faceLocator?: IrFaceLocator | null }
 export type IrEyeFrame = {
   center: Point
   span: number
+  trackingScale: number
   angle: number
   aperture: Point[]
   search: ReturnType<typeof irEyeSearchBounds>

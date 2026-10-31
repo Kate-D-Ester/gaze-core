@@ -184,14 +184,19 @@ function compactGlints(
 function associateGlint(
   candidates: Glint[],
   pupil: Ellipse,
-  previous: IrReference | null
+  previous: IrReference | null,
+  referenceMotionCompensated: boolean
 ): Glint | null {
-  const predicted: Point = previous
-    ? [
+  let predicted = pupil.center
+  if (previous) {
+    predicted = previous.glint
+    if (!referenceMotionCompensated) {
+      predicted = [
         previous.glint[0] + pupil.center[0] - previous.pupil.center[0],
         previous.glint[1] + pupil.center[1] - previous.pupil.center[1],
       ]
-    : pupil.center
+    }
+  }
   const radius = Math.sqrt(pupil.major * pupil.minor)
   const ranked = candidates
     .map((candidate) => ({
@@ -290,7 +295,33 @@ function rawRimSupported(
   minimumContrast = 3,
   partial = false
 ): boolean {
-  const reflectionCutoff = interiorIntensity(gray, width, height, iris) + 35
+  const interior = interiorIntensity(gray, width, height, iris)
+  const exterior: number[] = []
+  const cosine = Math.cos(iris.angle)
+  const sine = Math.sin(iris.angle)
+  for (let ray = 0; ray < 48; ray++) {
+    const angle = (ray * Math.PI) / 24
+    const x = Math.round(
+      iris.center[0] +
+        1.6 *
+          (cosine * iris.major * Math.cos(angle) -
+            sine * iris.minor * Math.sin(angle))
+    )
+    const y = Math.round(
+      iris.center[1] +
+        1.6 *
+          (sine * iris.major * Math.cos(angle) +
+            cosine * iris.minor * Math.sin(angle))
+    )
+    if (x >= 0 && y >= 0 && x < width && y < height) {
+      exterior.push(gray[y * width + x])
+    }
+  }
+  exterior.sort((a, b) => a - b)
+  // Normal iris/sclera can be much brighter than a dark IR pupil. Specular
+  // rejection must use that local background, not reject the pupil's own rim.
+  const background = exterior[Math.floor(exterior.length / 2)] ?? interior
+  const reflectionCutoff = Math.min(254, Math.max(interior, background) + 35)
   const sample = (x: number, y: number): number | null => {
     const px = Math.floor(x)
     const py = Math.floor(y)
@@ -515,11 +546,16 @@ export function detectIrEye(
   const cutoff = Number.isFinite(threshold)
     ? Math.max(0, Math.min(255, Math.round(threshold)))
     : 0
-  const maxRadius = options.maxRadius ?? Infinity
+  const anatomicalMaxRadius = options.maxRadius ?? Infinity
+  const temporalMaxRadius = options.temporalMaxRadius ?? Infinity
+  const maxRadius = Math.min(anatomicalMaxRadius, temporalMaxRadius)
   const expectedCenter = options.expectedCenter
   if (
     maxRadius <= 0 ||
-    (options.maxRadius !== undefined && !Number.isFinite(maxRadius)) ||
+    (options.maxRadius !== undefined &&
+      !Number.isFinite(anatomicalMaxRadius)) ||
+    (options.temporalMaxRadius !== undefined &&
+      !Number.isFinite(temporalMaxRadius)) ||
     (expectedCenter &&
       (!expectedCenter.every(Number.isFinite) ||
         expectedCenter[0] < 0 ||
@@ -531,7 +567,9 @@ export function detectIrEye(
   }
   const centerRadius =
     options.centerRadius ??
-    (Number.isFinite(maxRadius) ? maxRadius : Math.hypot(width, height) * 0.25)
+    (Number.isFinite(anatomicalMaxRadius)
+      ? anatomicalMaxRadius
+      : Math.hypot(width, height) * 0.25)
   if (!(centerRadius > 0) || !Number.isFinite(centerRadius)) {
     return reject("Invalid pupil bounds")
   }
@@ -544,7 +582,10 @@ export function detectIrEye(
       ? [options.polarity]
       : preferredPolarities
   const candidates: IrPupilCandidate[] = []
-  for (const polarity of polarities) {
+  const measurePupil = (
+    polarity: "dark" | "bright",
+    searchCenter: Point | undefined
+  ): IrPupilCandidate | null => {
     const bright = polarity === "bright"
     // Inversion reverses pupil rim contrast while retaining the shared detector's
     // ellipse, interior, and fresh-shape validation (PuRe section 3.4).
@@ -553,8 +594,8 @@ export function detectIrEye(
     const samePolarity = tracking && tracking.polarity === polarity
     const detectionOptions = {
       thresholdMode: cutoff === 0 ? ("auto" as const) : ("manual" as const),
-      expectedCenter,
-      maxRadius: options.maxRadius,
+      expectedCenter: searchCenter,
+      maxRadius: Number.isFinite(maxRadius) ? maxRadius : undefined,
       centerRadius,
       centerRegion: options.centerRegion,
       includePreviewMasks: false,
@@ -585,13 +626,13 @@ export function detectIrEye(
       pupil.minor / pupil.major < 0.35 ||
       pupil.major > maxRadius ||
       (!samePolarity && detection.shapeObserved === false) ||
-      (expectedCenter &&
+      (searchCenter &&
         Math.hypot(
-          pupil.center[0] - expectedCenter[0],
-          pupil.center[1] - expectedCenter[1]
+          pupil.center[0] - searchCenter[0],
+          pupil.center[1] - searchCenter[1]
         ) > centerRadius)
     ) {
-      continue
+      return null
     }
     const centerIndex =
       Math.round(pupil.center[1]) * width + Math.round(pupil.center[0])
@@ -609,7 +650,7 @@ export function detectIrEye(
     // A near-saturated interior can be a specular highlight with an elliptical
     // outline. It cannot independently establish a reliable bright pupil.
     if (bright && originalIntensity >= 245) {
-      continue
+      return null
     }
     if (
       options.requireRawRim &&
@@ -623,9 +664,15 @@ export function detectIrEye(
         detection.shapeObserved === false
       )
     ) {
-      continue
+      return null
     }
-    candidates.push({ pupil, intensity: originalIntensity, bright, detection })
+    return { pupil, intensity: originalIntensity, bright, detection }
+  }
+  for (const polarity of polarities) {
+    const candidate = measurePupil(polarity, expectedCenter)
+    if (candidate) {
+      candidates.push(candidate)
+    }
   }
   if (options.centerRegion && (options.polarity ?? "auto") === "auto") {
     removeUnsupportedBrightPupils(
@@ -637,6 +684,39 @@ export function detectIrEye(
       height,
       { ...options, centerRadius }
     )
+  }
+  if (
+    candidates.length === 0 &&
+    cutoff === 0 &&
+    (options.polarity ?? "auto") === "auto" &&
+    options.referenceMotionCompensated &&
+    expectedCenter &&
+    tracking?.polarity
+  ) {
+    // An RGB-trained iris proposal can drift onto a reflection in NIR. Keep a
+    // successful current measurement first; otherwise search once around the
+    // recent pixel pupil already remapped by this frame's independent canthi.
+    const center = tracking.pupils.recentCenter(timestamp, referenceLifetimeMs)
+    if (
+      center &&
+      (center[0] !== expectedCenter[0] || center[1] !== expectedCenter[1])
+    ) {
+      const candidate = measurePupil(tracking.polarity, center)
+      if (candidate?.detection.strongEvidence === true) {
+        candidates.push(candidate)
+        if (options.centerRegion && candidate.bright) {
+          removeUnsupportedBrightPupils(
+            cv,
+            candidates,
+            gray,
+            originalGray,
+            width,
+            height,
+            { ...options, expectedCenter: center, centerRadius }
+          )
+        }
+      }
+    }
   }
   // A strong iris rim can outrank a smaller bright pupil in the dark branch.
   // Resolve nested opposite-polarity evidence before temporal preference.
@@ -694,13 +774,18 @@ export function detectIrEye(
       bright ? 35 : 60
     ),
     pupil,
-    recent
+    recent,
+    options.referenceMotionCompensated === true
   )
   if (!glint) {
-    return reject("Corneal reflection missing or ambiguous", pupil)
+    return {
+      ...reject("Corneal reflection missing or ambiguous", pupil),
+      strongEvidence: observed.detection.strongEvidence === true,
+    }
   }
   return {
     pupil,
+    strongEvidence: observed.detection.strongEvidence === true,
     glint: glint.center,
     quality: Math.min(pupil.confidence, glint.quality),
     reason: null,

@@ -8,6 +8,7 @@ import {
 import type { RemoteCalibration } from "./remote-eye-tracking.types"
 import { RGB_BASE_MODEL_VERSION } from "./rgb-model-version"
 import { RGB_FEATURE_COUNT } from "./rgb-features"
+import { isIrSphereModel } from "./ir-perspective"
 import {
   personalizedFeatureCount,
   personalizedFeatureVersion,
@@ -159,6 +160,7 @@ export function isRemoteCalibration(
       "spatialBasis",
       "headCorrection",
       "motionFit",
+      "sphereModel",
       "baseModelVersion",
       "featureVersion",
       "featureMean",
@@ -188,7 +190,8 @@ export function isRemoteCalibration(
     value.inputKind === "appearance" ||
     value.inputKind === "appearance-refined" ||
     value.inputKind === "binocular" ||
-    value.inputKind === "binocular-camera"
+    value.inputKind === "binocular-camera" ||
+    value.inputKind === "binocular-perspective"
   ) {
     if (
       value.poseKind !== "face" ||
@@ -242,11 +245,20 @@ export function isRemoteCalibration(
     value.inputKind !== "appearance-refined" &&
     value.inputKind !== "binocular" &&
     value.inputKind !== "binocular-camera" &&
+    value.inputKind !== "binocular-perspective" &&
     value.representationVersion !== undefined
   ) {
     return false
   }
   if (
+    (value.sphereModel !== undefined &&
+      (!isIrSphereModel(value.sphereModel) ||
+        value.mode !== "ir" ||
+        value.poseKind !== "face" ||
+        value.inputKind !== "binocular-perspective" ||
+        value.motionFit === undefined ||
+        value.headCorrection !== undefined ||
+        value.baseModelVersion !== undefined)) ||
     !isVector(value.featureMean, dimension) ||
     !isVector(value.featureScale, dimension) ||
     !value.featureScale.every((scale) => scale > 0) ||

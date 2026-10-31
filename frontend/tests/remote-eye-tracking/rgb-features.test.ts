@@ -16,6 +16,24 @@ function validGeometry(result = face(), width = 640, height = 480) {
 }
 
 describe("RGB observations", () => {
+  test("native similarity scale normalizes both head rotation and translation", () => {
+    const result = face(0.2)
+    const data = result.facialTransformationMatrixes[0].data
+    data[12] = 2
+    data[13] = -3
+    data[14] = -45
+    const first = validGeometry(result)
+    for (let column = 0; column < 4; column++)
+      for (let row = 0; row < 3; row++) data[column * 4 + row]! *= 1.4
+    const changed = validGeometry(result)
+    changed.translation!.forEach((v, i) =>
+      expect(v).toBeCloseTo(first.translation![i]!, 10)
+    )
+    changed.rotation.forEach((row, i) =>
+      row.forEach((v, j) => expect(v).toBeCloseTo(first.rotation[i]![j]!, 10))
+    )
+  })
+
   test("reports pixel geometry and normalized positive pose scale", () => {
     const geometry = validGeometry()
     expect(geometry.eyes[0].center[0]).toBeCloseTo(249.6)

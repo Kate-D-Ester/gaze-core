@@ -1,4 +1,5 @@
 import { fitScreenCoordinates } from "../eye-tracking/calibration-least-squares"
+import { identifiableHeadMotionBasis } from "./head-motion-basis"
 import {
   poseVector,
   predictRemoteGazeWithoutHeadCorrection,
@@ -17,6 +18,9 @@ import type {
 } from "./remote-eye-tracking.types"
 
 export const MIN_HEAD_CORRECTION_SAMPLES = 48
+// Motion observations are independent labels at the same visible center target,
+// not an uninterrupted fixation. A longer outage still starts a new hold.
+export const IR_HEAD_FRAME_MAX_GAP_MS = 2000
 const MIN_DURATION_MS = 2000
 // An axis must move enough to identify its slope. Other axes can remain still.
 const MIN_POSE_SPANS = [0.03, 0.03, 0.03, 0.01, 0.01, 0.03]
@@ -41,18 +45,27 @@ function bounds(poses: number[][]): RemoteHeadCorrection["poseBounds"] {
   }
 }
 
-/** Saturate outside measured motion, preserving a continuous finite gaze output. */
+/** Bound extrapolation without changing the direction of coupled head motion. */
 function correctionAtPose(model: RemoteHeadCorrection, pose: number[]): Point {
-  const normalized = pose.map((value, axis) => {
+  const delta = pose.map((value, axis) => value - model.reference[axis]!)
+  let supportScale = 1
+  for (const axis of model.observedAxes) {
     const margin =
       0.15 * (model.poseBounds.max[axis]! - model.poseBounds.min[axis]!)
     const low =
       Math.min(0, model.poseBounds.min[axis]! - model.reference[axis]!) - margin
     const high =
       Math.max(0, model.poseBounds.max[axis]! - model.reference[axis]!) + margin
-    const delta = Math.min(high, Math.max(low, value - model.reference[axis]!))
-    return delta / model.scale[axis]!
-  })
+    const value = delta[axis]!
+    if (value < low) {
+      supportScale = Math.min(supportScale, low / value)
+    } else if (value > high) {
+      supportScale = Math.min(supportScale, high / value)
+    }
+  }
+  const normalized = delta.map(
+    (value, axis) => (supportScale * value) / model.scale[axis]!
+  )
   const correction = model.coefficients.map((row) =>
     row.reduce((sum, value, axis) => sum + value * normalized[axis]!, 0)
   ) as Point
@@ -109,9 +122,18 @@ function train(
   ) as Point
   // Center both variables to fit a nuisance intercept. Only the slopes are applied,
   // anchored at the frozen spatial pose, so this hold cannot shift the whole eye grid.
-  const rows = samples.map((sample) =>
+  const standardized = samples.map((sample) =>
     observedAxes.map(
       (axis) => (sample.pose[axis]! - mean[axis]!) / scale[axis]!
+    )
+  )
+  const basis = identifiableHeadMotionBasis(standardized)
+  if (!basis.length) {
+    return null
+  }
+  const rows = standardized.map((row) =>
+    basis.map((direction) =>
+      direction.reduce((sum, value, column) => sum + value * row[column]!, 0)
     )
   )
   const targets: Point[] = samples.map((sample) => [
@@ -119,8 +141,8 @@ function train(
     sample.residual[1] - residualMean[1],
   ])
   const penalty = Math.sqrt(regularization * samples.length)
-  for (let column = 0; column < observedAxes.length; column++) {
-    rows.push(observedAxes.map((_, index) => (index === column ? penalty : 0)))
+  for (let column = 0; column < basis.length; column++) {
+    rows.push(basis.map((_, index) => (index === column ? penalty : 0)))
     targets.push([0, 0])
   }
   const fitted = fitScreenCoordinates(rows, targets)
@@ -130,7 +152,14 @@ function train(
   const coefficients = fitted.map((row) =>
     MIN_POSE_SPANS.map((_, axis) => {
       const column = observedAxes.indexOf(axis)
-      return column < 0 ? 0 : row[column]!
+      if (column < 0) {
+        return 0
+      }
+      return basis.reduce(
+        (sum, direction, component) =>
+          sum + row[component]! * direction[column]!,
+        0
+      )
     })
   ) as [number[], number[]]
   const model: RemoteHeadCorrection = {
@@ -175,6 +204,8 @@ export function collectRemoteHeadHold(
   calibration: RemoteCalibration,
   input: CalibrationSample[]
 ): RemoteMotionHold | null {
+  const maximumGapMs =
+    calibration.mode === "ir" ? IR_HEAD_FRAME_MAX_GAP_MS : 500
   if (
     input.length < MIN_HEAD_CORRECTION_SAMPLES ||
     input.length > 4096 ||
@@ -204,7 +235,9 @@ export function collectRemoteHeadHold(
   }
   if (
     samples.length < MIN_HEAD_CORRECTION_SAMPLES ||
-    samples.length / input.length < 0.8 ||
+    // IR pupil loss is intermittent even with a visible face. Count and time
+    // continuity below qualify the usable hold; invalid frames never train it.
+    (calibration.mode !== "ir" && samples.length / input.length < 0.8) ||
     samples.at(-1)!.observation.timestamp - samples[0]!.observation.timestamp <
       MIN_DURATION_MS ||
     samples.some(
@@ -214,7 +247,7 @@ export function collectRemoteHeadHold(
           samples[index - 1]!.observation.timestamp ||
           sample.observation.timestamp -
             samples[index - 1]!.observation.timestamp >
-            500)
+            maximumGapMs)
     )
   ) {
     return null

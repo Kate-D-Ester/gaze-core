@@ -5,7 +5,10 @@ import {
   predictRemoteGazeWithoutHeadCorrection,
 } from "../../apps/web/src/features/remote-eye-tracking/calibration"
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
-import { fitRemoteHeadCorrection } from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
+import {
+  applyRemoteHeadCorrection,
+  fitRemoteHeadCorrection,
+} from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
 import { RGB_BASE_MODEL_VERSION } from "../../apps/web/src/features/remote-eye-tracking/rgb-model-version"
 import type {
   CalibrationSample,
@@ -188,6 +191,34 @@ test("regularization handles noisy correlated head axes on held-out motion", () 
   expect(
     Math.hypot(predicted[0] - target[0], predicted[1] - target[1])
   ).toBeLessThan(0.005)
+})
+
+test("nearly collinear head motion does not learn independent slopes from tracking noise", () => {
+  const input = samples((index) => {
+    const yaw = 0.18 * Math.sin((index * Math.PI) / 15)
+    return [yaw, 0, 0, 0.4 * yaw + 0.001 * Math.cos(index * 2.4), 0, 0]
+  }, true)
+  const fitted = fitRemoteHeadCorrection(calibration(), input)!
+  expect(fitted).not.toBeNull()
+  const head = fitted.headCorrection!
+  // Standardized yaw and image-X have equal variance and almost the same
+  // motion trajectory. Their difference contains detector noise, not a second
+  // independently observed head movement.
+  for (const row of head.coefficients) {
+    expect(row[0]).toBeCloseTo(row[3]!, 8)
+  }
+  const unsupported: HeadPose = {
+    kind: "face",
+    yaw: reference[0]! + 0.5 * head.scale[0]!,
+    pitch: reference[1]!,
+    roll: reference[2]!,
+    x: reference[3]! - 0.5 * head.scale[3]!,
+    y: reference[4]!,
+    scale: Math.exp(reference[5]!),
+  }
+  const point = applyRemoteHeadCorrection(head, unsupported, [0.24, 0.76])!
+  expect(point[0]).toBeCloseTo(0.24, 8)
+  expect(point[1]).toBeCloseTo(0.76, 8)
 })
 
 test("nuisance center offset cannot shift the neutral spatial mapping", () => {
@@ -401,6 +432,36 @@ test("live output retains real observation/model guards after removing pose cove
 test("an identical head hold cannot replace an effective correction or invalidate its accuracy check", () => {
   const fitted = fitRemoteHeadCorrection(calibration(), samples())!
   expect(fitRemoteHeadCorrection(fitted, samples())).toBeNull()
+})
+
+test("bounding coupled head motion preserves cancellation instead of inventing drift", () => {
+  const fitted = fitRemoteHeadCorrection(calibration(), samples())!
+  const correction = {
+    ...fitted.headCorrection!,
+    reference: [0, 0, 0, 0.5, 0.5, Math.log(0.2)],
+    scale: [1, 1, 1, 1, 1, 1],
+    observedAxes: [0, 3],
+    poseBounds: {
+      min: [-0.1, 0, 0, 0.3, 0.5, Math.log(0.2)],
+      max: [0.1, 0, 0, 0.7, 0.5, Math.log(0.2)],
+    },
+    coefficients: [
+      [0.5, 0, 0, -0.5, 0, 0],
+      [0, 0, 0, 0, 0, 0],
+    ] as [number[], number[]],
+  }
+  const currentPose: HeadPose = {
+    kind: "face",
+    yaw: 0.3,
+    pitch: 0,
+    roll: 0,
+    x: 0.8,
+    y: 0.5,
+    scale: 0.2,
+  }
+  const point = applyRemoteHeadCorrection(correction, currentPose, [0.2, 0.8])!
+  expect(point[0]).toBeCloseTo(0.2, 9)
+  expect(point[1]).toBeCloseTo(0.8, 9)
 })
 
 test("a partial-axis retry cannot discard a working six-axis correction", () => {

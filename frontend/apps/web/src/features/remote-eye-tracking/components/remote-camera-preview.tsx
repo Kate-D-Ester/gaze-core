@@ -6,9 +6,34 @@ import {
   RemoteSpinStyles,
 } from "@/features/tracking-ui/remote-styles"
 import type { RemoteCameraPreviewProps } from "./remote-camera-preview.types"
-import { RemoteVectorOverlay } from "./remote-vector-overlay"
+import {
+  RemoteSphereOverlay,
+  RemoteVectorOverlay,
+} from "./remote-vector-overlay"
+import { projectIrEyeSpheres } from "../ir-perspective"
+import type { IrSphereCalibrationDiagnostic } from "../ir-face-features.types"
+
+const SPHERE_FAILURE_LABELS: Record<
+  Exclude<IrSphereCalibrationDiagnostic["status"], "accepted">,
+  string
+> = {
+  "invalid-input": "invalid calibration samples",
+  "insufficient-motion": "more head turning and nodding needed",
+  "insufficient-targets": "not enough calibration targets",
+  "unobservable-geometry": "eye geometry could not be determined",
+  "parameter-limit": "geometry reached a fit limit",
+  "pupil-mismatch": "pupil/head mismatch",
+  "spatial-validation": "gaze targets did not validate",
+  "motion-validation": "head movement did not validate",
+  "no-motion-improvement": "head compensation did not improve gaze",
+  "capture-unusable": "head capture was incomplete",
+  "head-reference-unavailable": "fresh head/pupil samples needed; recalibrate",
+}
+
 export function RemoteCameraPreview({
   observation,
+  calibration = null,
+  sphereDiagnostic = null,
   showVectors = false,
   mode,
   roi,
@@ -19,6 +44,36 @@ export function RemoteCameraPreview({
   onPointerDown,
   onPointerUp,
 }: RemoteCameraPreviewProps) {
+  const geometry = observation?.binocularGeometry
+  const model =
+    mode === "ir" && calibration?.mode === "ir"
+      ? calibration.sphereModel
+      : undefined
+  const headAvailable =
+    geometry?.version === "ir-rigid-head-v2" &&
+    Number.isFinite(geometry.headConfidence) &&
+    geometry.headConfidence >= 0.45 &&
+    geometry.headConfidence <= 1
+  const spheres =
+    model && headAvailable && !replaying && observation?.source !== "video"
+      ? projectIrEyeSpheres(model, geometry.frame)
+      : null
+  let modelStatus = "3D model pending · calibrate with head movement"
+  if (calibration) {
+    modelStatus = "2D calibration active · 3D model pending"
+  }
+  if (sphereDiagnostic && sphereDiagnostic.status !== "accepted") {
+    modelStatus = `3D fit rejected · ${SPHERE_FAILURE_LABELS[sphereDiagnostic.status]}`
+  }
+  if (!headAvailable) {
+    modelStatus = "3D head reference unavailable"
+  }
+  if (spheres) {
+    modelStatus = "3D spheres active"
+  }
+  if (replaying) {
+    modelStatus = "Video inspection · 3D calibration inactive"
+  }
   return (
     <div
       className={`remote-preview ${RemotePreviewStyles} ${mode === "ir" || replaying ? "" : "mirrored"} ${selecting ? "selecting" : ""}`}
@@ -62,6 +117,7 @@ export function RemoteCameraPreview({
               strokeWidth="3"
             />
           ))}
+          {showVectors && spheres && <RemoteSphereOverlay spheres={spheres} />}
           {showVectors && observation.vectors && (
             <RemoteVectorOverlay
               vectors={observation.vectors}
@@ -80,6 +136,14 @@ export function RemoteCameraPreview({
             />
           )}
         </svg>
+      )}
+      {mode === "ir" && (
+        <output
+          aria-label="IR gaze model status"
+          className="pointer-events-none absolute top-3 left-3 rounded bg-black/70 px-2 py-1 text-[11px] text-[var(--dim)]"
+        >
+          {modelStatus}
+        </output>
       )}
       {mode === "ir" && observation?.eyeRegions && (
         <svg

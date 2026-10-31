@@ -4,6 +4,12 @@ import { applyGazeOffset } from "../eye-tracking/gaze-offset"
 import { evaluateValidation } from "../tracking-calibration/validation-metrics"
 import { hasRgbBasePoint, predictBasePointCandidate } from "./base-point-input"
 import { RGB_FEATURE_COUNT } from "./rgb-features"
+import { fitRemoteFeatures } from "./feature-regression"
+import {
+  IR_PERSPECTIVE_VERSION,
+  IR_PERSPECTIVE_MIN_SCALES,
+  inferIrSphereObservation,
+} from "./ir-perspective"
 import { applyRemoteHeadCorrection } from "./head-motion-calibration"
 import {
   personalizedFeatures,
@@ -161,103 +167,25 @@ function hasBinocularOcularCoverage(
     (varianceProduct - covariance * covariance) / varianceProduct
   return Number.isFinite(normalizedDeterminant) && normalizedDeterminant > 0.01
 }
-/** Pivoted elimination on a small, regularized system. No inverse is formed. */
-function solve(matrix: number[][], rhs: number[]): number[] | null {
-  const a = matrix.map((row, i) => [...row, rhs[i]!])
-  for (let col = 0; col < rhs.length; col++) {
-    let pivot = col
-    for (let row = col + 1; row < a.length; row++) {
-      if (Math.abs(a[row]![col]!) > Math.abs(a[pivot]![col]!)) {
-        pivot = row
-      }
-    }
-    if (Math.abs(a[pivot]![col]!) < 1e-12) {
-      return null
-    }
-    ;[a[col], a[pivot]] = [a[pivot]!, a[col]!]
-    const divisor = a[col]![col]!
-    for (let j = col; j <= rhs.length; j++) {
-      a[col]![j] = a[col]![j]! / divisor
-    }
-    for (let row = 0; row < a.length; row++) {
-      if (row === col) {
-        continue
-      }
-      const factor = a[row]![col]!
-      for (let j = col; j <= rhs.length; j++) {
-        a[row]![j] = a[row]![j]! - factor * a[col]![j]!
-      }
-    }
-  }
-  const result = a.map((row) => row[rhs.length]!)
-  return result.every(Number.isFinite) ? result : null
-}
 export function trainRemoteMapping(
   samples: CalibrationSample[],
   regularization: number
 ) {
-  const groups = groupSamples(samples)
-  const dimension = samples[0]!.observation.feature!.length
-  const weights = samples.map(
-    (sample) => 1 / groups.get(targetKey(sample.target))!.length
-  )
-  const total = groups.size
-  const mean = Array.from(
-    { length: dimension },
-    (_, j) =>
-      samples.reduce(
-        (sum, s, i) => sum + weights[i]! * s.observation.feature![j]!,
-        0
-      ) / total
-  )
-  const scale = mean.map((m, j) =>
-    Math.sqrt(
-      samples.reduce(
-        (sum, s, i) =>
-          sum + weights[i]! * (s.observation.feature![j]! - m) ** 2,
-        0
-      ) / total
-    )
-  )
-  if (scale.every((s) => s < 1e-6)) {
-    return null
-  }
-  const normalizedScale = scale.map((s) => Math.max(s, 0.001))
-  const matrix = Array.from({ length: dimension + 1 }, () =>
-    Array<number>(dimension + 1).fill(0)
-  )
-  const rhs = [
-    Array<number>(dimension + 1).fill(0),
-    Array<number>(dimension + 1).fill(0),
-  ]
-  for (const [i, sample] of samples.entries()) {
-    const row = [
-      1,
-      ...sample.observation.feature!.map(
-        (f, j) => (f - mean[j]!) / normalizedScale[j]!
-      ),
-    ]
-    for (let a = 0; a < row.length; a++) {
-      for (let b = 0; b < row.length; b++) {
-        matrix[a]![b] += weights[i]! * row[a]! * row[b]!
-      }
-      for (let axis = 0; axis < 2; axis++) {
-        rhs[axis]![a] += weights[i]! * row[a]! * sample.target[axis]!
-      }
+  return fitRemoteFeatures(
+    samples.map((sample) => ({
+      feature: sample.observation.feature ?? [],
+      target: sample.target,
+      group: targetKey(sample.target),
+      quality: sample.observation.quality,
+    })),
+    regularization,
+    {
+      minimumFeatureScale:
+        samples[0]?.observation.featureVersion === IR_PERSPECTIVE_VERSION
+          ? IR_PERSPECTIVE_MIN_SCALES
+          : undefined,
     }
-  }
-  for (let j = 1; j <= dimension; j++) {
-    matrix[j]![j] += regularization
-  }
-  const x = solve(matrix, rhs[0]!)
-  const y = solve(matrix, rhs[1]!)
-  return x && y
-    ? {
-        featureMean: mean,
-        featureScale: normalizedScale,
-        coefficients: [x, y] as [number[], number[]],
-      }
-    : null
+  )
 }
 export function projectRemoteMapping(
   model: Pick<
@@ -520,6 +448,21 @@ export function predictRemoteGazeWithoutHeadCorrection(
   calibration: RemoteCalibration,
   observation: RemoteObservation
 ): Point | null {
+  if (calibration.sphereModel) {
+    if (
+      calibration.mode !== "ir" ||
+      calibration.poseKind !== "face" ||
+      calibration.headCorrection ||
+      calibration.inputKind !== "binocular-perspective" ||
+      calibration.representationVersion !== IR_PERSPECTIVE_VERSION
+    ) {
+      return null
+    }
+    return (
+      inferIrSphereObservation(calibration.sphereModel, observation)?.point ??
+      null
+    )
+  }
   if (
     (calibration.baseModelVersion !== undefined &&
       observation.baseModelVersion !== calibration.baseModelVersion) ||

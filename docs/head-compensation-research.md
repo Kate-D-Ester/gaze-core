@@ -918,3 +918,677 @@ The obsolete doubled remote calibration pass and unused overlay options/type exp
 These are packaging and integration repairs. They do not establish physical head-motion accuracy or resolve the reported live range without a corresponding device capture.
 
 The dependency audit found source-map-js indexed-offset denial of service ([GHSA-68fv-2mgg-jv7q](https://github.com/advisories/GHSA-68fv-2mgg-jv7q)) and sprintf-js unbounded-format precision ([GHSA-hp3w-g68c-fv3c](https://github.com/advisories/GHSA-hp3w-g68c-fv3c)). The shared override pins source-map-js to patched 1.2.2. TensorFlow's unused CLI parser chain now resolves argparse 2.0.1, which removes sprintf-js instead of retaining an unpatched formatter. The TensorFlow CLI help still runs, and the final Bun dependency audit reports no advisories. No estimator weights or inference versions changed.
+
+## Remote estimation reliability — 12 October 2026
+
+The requested checkpoint is commit `9c8323b` on `v3`. The estimation changes below
+remain uncommitted. The calibration sequence, bubble interface, pretrained crop
+and model conventions, scene calibration, and near-eye pupil detector are unchanged.
+
+### Primary sources and applicability
+
+| Source reviewed | Applicable finding | Decision for this hardware |
+| --- | --- | --- |
+| [EyeMU, ICMI 2021](https://chrisharrison.net/projects/eyemu/EyeMU.pdf) and [Valliappan et al., 2020](https://www.nature.com/articles/s41467-020-18360-5) | RGB eye appearance, face geometry, and personalized regression are used together. | Retain the existing binocular appearance embedding and measured iris features; do not treat an RGB iris displacement as a measured IR pupil ray. |
+| [EyeTrax source](https://github.com/ck-zhang/EyeTrax/blob/master/src/eyetrax/gaze.py) | Head-relative landmark features, regression, and temporal filtering provide a practical RGB baseline. | Keep head and ocular evidence separate and improve their fitted relationship. Its coordinate normalization does not itself establish physical screen geometry. |
+| [Świrski et al., 2012](https://www.cl.cam.ac.uk/research/rainbow/projects/pupiltracking/files/Swirski%2C%20Bulling%2C%20Dodgson%20-%202012%20-%20Robust%20real-time%20pupil%20tracking%20in%20highly%20off-axis%20images.pdf) | Robust local pupil localization and ellipse support address off-axis and occluded IR images. | Preserve the existing actual IR pupil detector and anatomy constraints, rather than replacing pupils with RGB network outputs. |
+| [Pupil Labs pye3d](https://docs.pupil-labs.com/core/developer/pye3d/) | Pupil evidence and an eye model support a different 3D measurement pipeline. | A head-mounted eye model is not a drop-in remote face/head estimator; retain the separation between these setups. |
+| [Tobii EP3557377B1 disclosure](https://patents.google.com/patent/EP3557377B1/en) | The described learned pipeline predicts gaze origins/directions and distance correction, with camera back-projection and user calibration. | Existing 2D appearance weights cannot be relabeled as this 3D estimator. No patented network implementation was ported. |
+| [HiFiGaze](https://arxiv.org/html/2603.19588v1) | Uses resolvable screen reflections and learned appearance to improve gaze estimation. | Its high-resolution reflection input and trained pipeline are not available in our ordinary webcam frames; a brightest-pixel heuristic would not reproduce it. |
+| [RGBDGaze](https://www.figlab.com/research/2022/rgbdgaze) | Combines RGB with measured depth. | An ordinary RGB or IR stream supplies no equivalent depth measurement. Apparent face size remains a relative feature. |
+| [One Euro author documentation](https://gery.casiez.net/1euro/) and [Feit et al., 2017](https://www.microsoft.com/en-us/research/publication/toward-everyday-gaze-input-accuracy-precision-eye-tracking-implications-design/) | Filtering affects precision and latency; accuracy varies with user and setup. | Preserve the current bubble/filter behavior. Display smoothing is not a substitute for correcting calibration math. |
+
+These sources support the pipeline distinction and hardware constraints. The Huber
+and principal-component changes below are numerical engineering decisions, not
+claims that these papers or commercial products use our exact implementation.
+
+### Implemented corrections
+
+Remote feature calibration now uses detector-quality weights within each target,
+while every target retains equal total weight. A bounded Huber reweighting pass
+reduces isolated corrupted frames' influence without deleting their observations,
+labels, or edge targets. Feature normalization remains fixed during refitting so
+the ridge penalty keeps the same units. Clear residual distributions take the
+direct fit; within-target median absolute deviations detect substantial outliers,
+including contamination that a biased initial model could hide in the global
+residual median. Refitting stops on converged weights or the iteration bound.
+Original raw held-out frames still determine diagnostic error. Base-point
+calibration retains its existing robust fixation-center implementation.
+
+The optional center head hold now fits its residual in identifiable principal
+motion directions. Nearly collinear yaw and translation identify a coupled
+movement, not separate independent slopes from detector noise. Coefficients are
+expanded back into the same six-axis profile representation; unsupported
+directions receive no invented residual slope. Independent six-axis motion remains
+learnable, and temporal hold-outs still reject ineffective or harmful corrections.
+
+Head extrapolation now scales the observed delta by one common bound instead of
+clipping each axis independently. Independent clipping could destroy cancellation
+between two coupled axes and introduce drift. The magnitude bound, neutral
+anchoring, finite live output, and source/model validity checks remain active.
+
+Existing profile files remain compatible. New robust fitting and principal-motion
+coefficients apply when a model is fitted; direction-preserving bounds also apply
+to existing head corrections. No forced new calibration or additional user step
+was introduced. The changes add no model inference or runtime dependency.
+
+### Numerical evidence and limits
+
+Failing regressions reproduced rejected fits from 2 contaminated readings in each
+18-frame target hold and an invented 0.065 horizontal offset from coupled-axis
+clipping. The corrected versions pass, as do equal-quality contamination,
+unequal-duration target balance, paired head/ocular response, near-collinear motion,
+six independent head axes, and full perimeter response.
+
+A deterministic two-feature fixture with a known linear mapping gives clean-target
+RMS 0.29168 for the checkpoint ridge and 0.00069 for the revised fit, in normalized
+screen coordinates. This demonstrates resistance to that fixture's corruption;
+it is not a wearer accuracy measurement. Gross corrupted frames remain in raw
+cross-validation error. A reviewed RGB joint-motion fixture exposed several seconds
+of unnecessary repeated fitting; the conditional/convergent implementation removes
+that overhead while retaining the contamination regression.
+
+No fresh device recording or phone benchmark was available. These changes do not
+establish unrestricted head-motion accuracy, measured depth, Tobii-level performance,
+or perpetual profile reuse after hardware/lighting changes. Those require a qualified
+gaze model, camera-to-screen registration where appropriate, and independent wearer
+measurements. The existing RGB pretrained geometry conventions were preserved rather
+than changing their input distribution without model validation.
+
+Final verification: 1,110 tests passed across 117 files, zero failures; type checking,
+lint, production build, diff checks, and secret scans passed. Independent review
+passed 45 focused tests and found no remaining material defect. The optional RGB
+joint-fit fixture took about 0.5 seconds on the reviewer's desktop after optimization;
+this is calibration math timing, not a device FPS measurement. No new commit, push,
+branch, or worktree was created after the checkpoint.
+
+## Remote IR recording investigation — 19 October 2026
+
+The supplied 59.9-second recording was processed locally with the production face
+landmarker and OpenCV IR processor. OBS identifies the connected source as
+**Integrated Webcam**, with **Use Preset: High** and buffering disabled. The
+recording is 1280 × 720 with a narrower camera image inside it; this does not establish
+the camera's native capture resolution. No camera settings were changed. Recording
+frames, eye crops, and replay observations remain outside the repository.
+
+### Findings and corrections
+
+The native pupil detector returned before updating the enhanced-intensity recovery
+tracker. Recovery consequently lacked recent pupil history when illumination or
+partial eyelid coverage changed. Automatic remote IR processing now advances that
+history on native successes too, while still preferring the native measurement.
+Manual thresholding and the separate near-eye pupil tracker are unchanged. Recovery
+continues to require current-frame pupil evidence; it does not reuse a stale center
+as a new reading.
+
+The raw-image rim check also classified ordinary iris/sclera brightness as glare
+because its rejection threshold was relative only to the dark pupil interior.
+It now uses the median of an exterior ellipse-aligned ring as the local background.
+The original raw gradient, contrast, anatomical, polarity, quadrant, closed-eye,
+and highlight safeguards remain in place.
+
+IR setup capture can now pause for at most 250 ms when exactly one measured pupil
+briefly disappears, the face and both anatomical eye regions remain visible, and
+current IR vector evidence is available. Such frames neither enter calibration
+samples nor advance collection progress. Blink, missing-face, stale/future frame,
+recorded-video, changed-resolution, and longer-outage resets remain active. The
+next accepted binocular frame must still satisfy fixation and head-stability checks.
+RGB/mobile collection, head-hold collection, target order, dot animation, required
+sample count, validation, bubbles, and stored profile schemas are unchanged.
+
+### Evidence and limits
+
+A repeatable 10 Hz replay of the same recording produced these results:
+
+| Measurement | Before these IR fixes | After these IR fixes |
+| --- | ---: | ---: |
+| Processed frames | 589 | 589 |
+| Frames with a valid face | 577 | 577 |
+| Usable binocular observations | 367 | 411 |
+| Observations rejected for pupil loss | 210 | 166 |
+| Blink / extreme-pose rejections | 7 / 5 | 7 / 5 |
+
+The increase includes 48 newly usable observations and four previously usable
+observations that became invalid. It is a net availability improvement, not a
+uniform improvement or a gaze-accuracy result. Neither detector version increased
+the longest uninterrupted valid run in this replay. The bounded capture pause
+addresses short interruptions separately; regression tests exercise the complete
+IR setup with a missing pupil every fifth frame while retaining only fresh valid
+binocular samples. Independent review found no remaining actionable defect.
+
+Synthetic regressions first failed on the previous implementation for the
+contrast-transition recovery and bright-exterior rim cases. They pass with these
+changes, including moving pupil centers and subsequent blank-frame rejection.
+Additional tests cover bounded pauses, blink/face/geometry/freshness guards, and
+resumed wrong-direction rejection. Desktop browser replay processing medians were
+88.5 ms before and 87.5 ms after; these are noisy replay timings, not mobile FPS or
+camera capture-rate measurements.
+
+[PuRe](https://arxiv.org/abs/1712.08900) and
+[ElSe](https://arxiv.org/abs/1511.06575) support evaluating pupil edge evidence and
+confidence under difficult imagery. No external detector implementation was copied.
+[Tobii's PCCR overview](https://www.tobii.com/resource-center/learn-articles/how-do-eye-trackers-work)
+describes using pupil and corneal reflection measurements; simply making a pupil
+visible does not reproduce a calibrated commercial gaze-measurement system. The
+recording contains glasses reflections and no synchronized known screen targets,
+so it cannot establish screen error, yaw/pitch/roll compensation accuracy, or
+Tobii Eye Tracker 5 equivalence. Existing head-compensation math is retained; no
+new metric camera-to-screen geometry or 3D gaze estimator is claimed here.
+
+Final verification: 1,116 tests passed across 117 files with zero failures.
+Type checking, lint, the production build, changed-file formatting, and diff checks
+passed. Secret scans of tracked changes and untracked source/documentation found
+no leaks. The temporary replay server was stopped, camera configuration was left
+unchanged, and all source changes remain uncommitted on the existing `v3` branch.
+
+### Geometric simulation follow-up — 19 October 2026
+
+The requested accuracy simulation is saved separately at
+`/Users/kate/Desktop/Codex-projects/gazecore-ir-simulation-2026-10-19/report.html`,
+alongside its TypeScript probe, explicit types and five seed result files. It uses
+declared pinhole geometry to project two synthetic eye centers, pupil points and
+canthi into camera pixels, then runs the actual face-geometry interpretation, IR
+features, adaptive calibration, optional center motion fit and live prediction.
+Both the default legacy feature bank and optional camera-axes-v2 are evaluated.
+Pixel detection and face inference are supplied ideal/noisy measurements, not
+measured by this probe. The body/eye dimensions and camera/display intrinsics are
+simulation assumptions, not measurements of the connected camera or wearer.
+
+Each seed runs 18,944 held-out predictions across feature strategy, noise and motion
+hold variants. Five training seeds (42–46) complete with finite output. Evaluation
+uses a separate 64-target grid and a fixed, separate noise seed. All original
+sample-error metrics remain unclamped. Pose support counts are recorded explicitly
+because the larger stress rows include extrapolation outside learned coverage.
+
+For the default IR strategy with the center motion hold, the ideal-input RMS
+screen-point errors on the declared 1920 × 1080 display are:
+
+| Held-out condition | RMS pixels | Screen-point angular RMS |
+| --- | ---: | ---: |
+| Neutral head | 21.88 | 0.495° |
+| Yaw ±5° | 27.87 | 0.646° |
+| Pitch ±5° | 25.41 | 0.583° |
+| Roll ±5° | 67.13 | 1.576° |
+| Distance 55 and 65 cm, calibrated at 60 cm | 34.95 | 0.815° |
+
+Every observation in these five rows is within the model's stored pose support.
+The broad roll and distance stress rows have RMS errors of 301.83 and 91.24 pixels
+respectively; those rows also include unsupported poses, so they are not scores
+within learned coverage. Assumed Gaussian measurement noise worsens the supported
+five-row results. Noisy spatial calibration without a motion hold can learn
+extremely large translation gains and send predictions thousands of pixels away.
+Independent review reproduced this across five training seeds with zero test-time
+noise at a translated center fixation. The specific mechanism is shared canthus
+measurement noise affecting both ocular offsets and inferred head position: the
+fit can use head-position terms to cancel that noise, then apply those gains
+incorrectly to real head translation. A spatial target holdout does not detect
+this causal ambiguity at a single physical head position.
+
+Known supplied head rotations give consistent face directions, and the two eye
+vectors preserve their defined 2D pupil/canthus displacement. These are not
+reconstructed production 3D ocular rays. A separate exact-ray control exercises
+the research rigid-transform/screen-projection functions with known eye origins
+and directions and gives a maximum roundtrip error below 8 × 10^-13 pixels. That
+is a coordinate consistency check, not gaze-estimator accuracy. The angular errors
+above describe screen predictions from a known synthetic eye midpoint.
+
+Independent review found no transform, rotation-order, anatomical-side or target
+leakage issue that explains the mapping failures. A minor lid-pair fixture issue
+was corrected before all final runs. The simulation demonstrates a remaining
+mapping/head-compensation problem even with optimistic measurement inputs; it
+does not establish camera-specific error or commercial performance. Corneal optics,
+visual-axis offsets, glasses, inference, detection, occlusion, FPS, bubbles and
+display filtering remain outside this diagnostic. No production algorithm or UI
+was changed during this follow-up. Fresh focused verification: 31 tests passed
+across four files, zero failures. No commit, push, branch or worktree was created.
+
+### IR capture and estimator repairs after the simulation — 19 October 2026
+
+The diagnostic above exposed failures in software as well as physical limits. The
+current patch repairs these without changing the nine-dot order, pill size and
+animation, validation transition, bubble, camera configuration or saved profiles.
+Webcam/mobile fitting paths retain their existing capture availability rules.
+
+Capture fixes:
+
+- IR direction guidance uses up to five current pupil/canthus readings and scales
+  the center-noise tolerance for the number of observations. Single-frame center
+  noise previously imposed an unreachable minimum movement on some real corners.
+  This is coarse guidance, not a confidence interval or proof of precise fixation.
+- A contradictory current reading still resets the hold immediately. Neither a
+  return to the previous point nor head movement alone can bypass direction checks.
+  When direction contradicts a changed center head pose, the message asks the user
+  to return to the center-dot head position instead of incorrectly claiming that
+  their gaze is necessarily wrong. Large pose changes during initial acquisition
+  remain ambiguous without another labeled reference or physical eye geometry.
+- The existing IR-only 250 ms single-pupil pause never records missing gaze. Blink,
+  stale frame, lost face, source, geometry and longer outage guards remain active.
+- IR center-motion holds retain fresh independent readings over gaps up to 2 s;
+  spatial fixation timing and other tracker modes remain unchanged. Longer gaps
+  restart the collector. Motion fitting uses the retained segment, including its
+  invalid attempts, while exports retain the entire attempt history. The IR fitter
+  no longer discards an otherwise qualified hold solely for less than 80% detector
+  availability. Minimum valid count, duration, continuity, observable motion,
+  independent temporal scoring and spatial-response checks still apply.
+
+New full-face IR fits use `binocular-perspective-v1`, a compact ten-feature
+camera-plane approximation. Binocular pupil displacement stays in image axes;
+head roll cannot rotate the fitted screen grid. Apparent distance is adjusted by
+horizontal foreshortening. The readout contains scaled eye offsets, projected head
+forward components, head image position, relative distance and ocular quadratic
+terms. It is explicitly **not** a metric eye/cornea reconstruction. Feature-scale
+floors apply during spatial fitting and every joint motion fold/refit so nearly
+stationary head-position noise cannot receive arbitrarily small normalization
+units. These floors are conservative regularization priors, not measured anatomy.
+Old saved representations still run their original math; they are not silently
+converted. A new calibration is needed to obtain the new readout.
+
+The matched estimator comparison holds synthetic geometry, nine labeled locations,
+18 samples per location and the 240-frame motion hold constant. These controls
+bypass capture gates to isolate the changed estimator. Five training seeds are
+repeated, with separate evaluation noise. Results below are mean RMS pixels on the
+assumed 1920 × 1080 screen; outputs are not clamped:
+
+| Condition | Before, ideal | After, ideal | Before, assumed noise | After, assumed noise |
+| --- | ---: | ---: | ---: | ---: |
+| Neutral held-out targets | 21.9 | 23.8 | 72.4 | 73.1 |
+| Yaw ±5° | 27.9 | 27.2 | 76.4 | 67.1 |
+| Pitch ±5° | 25.4 | 28.8 | 70.1 | 71.4 |
+| Roll ±15° and ±30° | 301.8 | 23.9 | 307.9 | 70.9 |
+| Distance 45–90 cm | 91.2 | 38.4 | 125.6 | 98.5 |
+| Combined held-out motion | 156.9 | 49.0 | 185.3 | 85.9 |
+
+This improves substantial failure cases, not every measurement: neutral and small
+pitch ideal error increase slightly. Wide stress cases include extrapolation;
+individual pose-support counts remain in the result files. Assumed Gaussian noise
+is pupil σ = 0.25 px, landmark σ = 0.5 px and orientation σ = 0.5°. These are not
+measurements of the connected camera.
+
+The separate full-process simulation now exercises production direction guidance,
+`TargetCollector`, nine-dot spatial fitting, the optional center motion hold,
+five independent validation points, and dense replay. Across seeds 42–46, both
+noise conditions and both availability conditions, all 20 runs complete nine
+holds and accept a motion fit. There are 94,720 dense predictions over 64 held-out
+screen positions and twelve pose/distance conditions, counting spatial-only and
+motion-fitted outputs. The recording contributes only an anonymous sequence of
+valid/invalid detections; synthetic eye coordinates remain independently labeled.
+A separate −20° starting-pitch run also completes its four conditions.
+
+At 10 Hz, the unmasked motion hold completes in 6.7 s with 61 valid readings. With
+the recording mask, seed42 completes in 9.6 s with 48 valid readings; the former
+500 ms continuity rule could not finish that hold. With assumed noise and the mask,
+mean held-out RMS across seeds is 70.9 px at neutral, 69.1 px for broad roll,
+109.0 px over 45–90 cm and 92.7 px for combined motion. Without a learned motion
+hold, yaw/pitch/translation can still be poor; a spatial-only fit is not evidence
+of free-head accuracy. These values exclude bubble size and display filtering.
+
+The report and reproducible sources share one geometry generator and are saved at
+`/Users/kate/Desktop/Codex-projects/gazecore-ir-simulation-2026-10-19/report.html`.
+The earlier diagnostic is retained as `pre-fix-report.html`. The supplied true 3D
+ray control checks coordinate projection only. Production face vectors are 3D
+orientation; production eye vectors remain measured 2D displacement. Pixel pupil
+detection and face inference are not evaluated by the geometric simulator.
+
+[Guestrin and Eizenman (IEEE TBME, 2006)](https://vemlab.github.io/127.0.0.1/static/attachment/36.pdf)
+models pupil/corneal reflections, calibrated cameras/illuminators and personal eye
+parameters, including configurations that support head movement. [Tobii's public
+calibration explanation](https://help.tobii.com/hc/en-us/articles/360023794433-How-does-the-calibration-work)
+and [camera/illuminator patent](https://patents.google.com/patent/US8944600B2/en)
+describe relevant reflection and hardware geometry. They do not disclose the full
+Eye Tracker 5 implementation. The present repair does not implement that full
+PCCR model or establish hardware-equivalent accuracy. Camera/light calibration,
+reliable identified glints, ocular optics and independent wearer ground truth
+remain required for such a claim.
+
+The isolated browser now has camera permission, but it currently lists FaceTime
+HD, OBS Virtual Camera and Camo, not the Integrated Webcam in the IR recording.
+Live accuracy on that IR camera remains unverified. The user’s camera settings
+were not changed. Further native Chrome inspection was blocked by automatic
+approval review because its accessibility tree could include unrelated private tabs;
+only the isolated tab and local processing were used afterward.
+
+Fresh verification: 1,128 tests across 118 files passed, with zero failures. Lint,
+type checking and the production build passed. Changed source formatting and diff
+checks passed; a redacted secret scan found no leaks. Regression tests were seen
+failing before their corresponding capture, feature and motion-recovery fixes.
+No commit, push, new branch or worktree was created.
+
+### IR corner-capture direction gate follow-up, October 19
+
+The reported center-success/corner-stall message identifies the coarse direction
+gate, not necessarily a lost pupil or an unstable head. It previously assumed
+raw camera signs and an absolute minimum on both axes before learning the camera
+response. Mirrored images, cross-axis response and a weak vertical displacement
+could therefore reject a steady first corner indefinitely.
+
+Full-face binocular IR guidance now uses the existing center and first two corner
+holds to attempt a coarse affine direction map. It only uses that map within the
+measured target range and when it recognizes the reference holds at their measured
+uncertainty. Otherwise it requires a distinct stable fixation and a comparable
+head pose; it cannot establish the exact quadrant from the center alone. Supported
+holds use the shared screen-direction guide in learned coordinates. This temporary
+map only aids capture and never replaces or constrains the fitted live gaze model.
+
+The direction decision uses the short-window estimate. Individual readings reject
+clear contradictory movement or a return to a known other anchor, rather than
+having to pass the estimate's full confidence threshold independently. Otherwise,
+ordinary detector noise could reset every other frame despite a stable mean.
+Once the targets bracket the center on both axes, recorded-hold medians must span
+two measured axes; asymmetric subpixel noise cannot certify that geometry.
+Blink, missing-eye, jitter and within-hold head-motion checks remain in place.
+Webcam/mobile guidance and the IR eye-reference path retain their existing logic.
+
+Regression cases include mirrored/inverted/rotated camera response, weak vertical
+response, noisy corners, return to center, head-only movement and rank-degenerate
+measurements. These reproduce capture failures and exercise the production guide
+and collector; they are not measurements of the wearer's physical gaze accuracy.
+
+Follow-up verification: 1,136 tests across 118 files passed, along with lint,
+type checking, production build, formatting and diff checks. Eight fresh full-flow
+simulation conditions (neutral/tilted start, ideal/noisy measurements, with/without
+recorded detection gaps) completed all nine calibration holds, the motion hold and
+five validation locations. A redacted secret scan found no leaks in the diff or
+remote-tracking source. All changes remain uncommitted.
+
+### Live fourth-dot capture diagnosis, October 19
+
+With permission granted to the isolated localhost browser, Integrated Webcam
+(0408:20f5) ran at 1600 × 1080 and approximately 7–8 FPS. The user's live attempt
+reached bottom-middle (4/9), where every captured diagnostic decision rejected
+the direction. Its center hold had repeatedly reset on individual pupil-fit
+jumps before selecting a different cluster. The first upper holds then offered
+vertical separation close to detector noise, making extrapolated guidance for
+the first lower target unreliable despite a nearly unchanged head pose.
+
+Isolated IR fit jumps now pause collection without recording the outlier or
+counting paused time toward fixation duration. A bounded median/MAD check keeps
+an unstable startup from becoming an unlimited noise allowance. Sustained coherent
+changes reset the incomplete hold using elapsed time, including at higher FPS.
+Unsupported target directions retain the center-pose safeguard. Blinks, lost
+readings and stale frames still reset the hold under the existing collector rules.
+
+Regression tests reproduce the observed capture pattern, timing at 3–60 FPS,
+unstable startup, and head-only false evidence. Temporary biometric console logs
+were removed. The camera disappeared from the refreshed list before the final
+live retry; the user requested video-only checking instead.
+
+Replaying the recording's existing detector outputs produced 411 binocular
+vectors across 589 frames. Recomputing each vector from its pupil, canthus origin
+and eye width gave zero numerical disagreement. That checks coordinate bookkeeping,
+not optical gaze direction. First-hold replay never retained all 18 samples: its
+longest retained segment reached 14 before a head-pose rejection. Other resets
+included pupil loss and sustained measured eye movement. These unlabeled frames
+cannot establish which intervals should be accepted as target fixations; the
+capture thresholds were not relaxed to force this recording to pass. Physical
+calibration accuracy remains unmeasured. The geometric replay cannot measure it.
+
+Current software verification: 1,147 tests across 118 files passed; lint and type
+checking passed. The eight isolated UI flow scenarios also passed. All changes
+remain uncommitted.
+
+### Publication and optical-measurement audit, October 20
+
+#### What Walter Piechulla actually documents
+
+The [publication list](http://walterpiechulla.de/publikationen.html) primarily
+contains driving, workload and human-factors studies. The relevant accessible
+texts were read rather than treating the demonstration as a disclosed algorithm:
+
+- [2005 Mannheim presentation](http://walterpiechulla.de/mannheim2005/piechulla_2005_mannheim.pdf),
+  slides 9–17: Smart Eye 3.0, four 60 Hz cameras, active illumination, a personal
+  head profile taking approximately 20 minutes to create, and a registered world
+  model. These are the simulator installation's requirements, not our proposed
+  consumer onboarding. Its bibliography concerns gaze measures and driving
+  research; it does not specify a replacement pupil detector or calibration fit.
+- [2004 extended abstract](http://walterpiechulla.de/onlinePapers/dgps2004_Piechulla.pdf),
+  pages 6–10: integration of Smart Eye measurements into a simulator, synchronized
+  logging and visual verification. It also describes headset displacement and
+  constant-offset correction as distinct from tracking the eyes themselves.
+- The linked 2006 chapter returned HTTP 401. It was not read or accessed through
+  credentials, and no method is attributed to that unavailable text.
+
+The more directly useful source is his separate
+[FTR_BY_WLP manual](http://walterpiechulla.de/ftr_by_wlp_08/doc/). Its details change
+the interpretation of the ordinary-camera demonstration:
+
+- [Optical features](http://walterpiechulla.de/ftr_by_wlp_08/doc/infrared.html):
+  version 0.8 dates to December 2007, uses the visible spectrum, estimates the
+  pupil center from the limbus and tracks an illuminated corneal reflection.
+  It is not evidence that an arbitrary unlit RGB webcam directly resolves a pupil.
+- [Hardware](http://walterpiechulla.de/ftr_by_wlp_08/doc/systemrequirements.html)
+  and [image setup](http://walterpiechulla.de/ftr_by_wlp_08/doc/Overview.html):
+  put the camera below the screen to expose the iris boundary; obtain a sharp,
+  unsaturated image and a compact reflection. These acquisition conditions matter
+  independently of downstream smoothing.
+- [Calibration](http://walterpiechulla.de/ftr_by_wlp_08/doc/calibrate.html): nine
+  target windows, roughly 5–10 seconds of collection per target, then separate
+  randomly positioned test windows and a calibration protocol file. This does
+  not disclose the fit, acceptance criteria or a fast returning-user procedure.
+- [Algorithm disclosure](http://walterpiechulla.de/ftr_by_wlp_08/doc/couldyouexposethealgorithmsandmethods.html):
+  he explicitly withholds the full method. No reproducible numerical accuracy
+  benchmark or free-head operating envelope was found in the inspected manual.
+  The [experience page](http://walterpiechulla.de/erfahrung.html#lowcosteyetracking)
+  also contains a separate multi-camera simulator example; its accuracy statements
+  cannot be assigned to the USB-camera demo.
+
+The binary/manual's [license](http://walterpiechulla.de/ftr_by_wlp_08/doc/license.html)
+is noncommercial. No binary or implementation was incorporated. The engineering
+lessons here are independently implemented measurement separation, image quality,
+personal calibration and independent testing, not a claim to have reproduced his
+undisclosed software.
+
+#### Four requirements for our tracker
+
+1. **Head compensation is a per-frame estimation problem.** Eye rotation must be
+   measured relative to an independently observed head/eye frame. A reflection
+   reference already transformed with the canthi must not additionally follow
+   pupil rotation. For metric gaze, recover the moving eye origin and visual-axis
+   direction in the camera frame, transform them into the screen frame and
+   intersect the ray with the screen plane. Head direction alone is not eye gaze.
+   [Guestrin and Eizenman, 2006](https://pubmed.ncbi.nlm.nih.gov/16761839/) distinguish
+   configurations that support free head motion from underconstrained ones. Their
+   geometric method needs calibrated imaging/lighting and personal ocular
+   parameters. Our normalized face scale is not a measured distance in millimeters.
+
+2. **Personal calibration is not camera calibration.** The former learns an
+   individual's eye-to-target relationship or visual-axis offset; the latter
+   determines optics and camera/screen registration. The existing nine targets,
+   pill and uncertainty bubble can remain while the measurement algorithm changes.
+   Validation targets must remain independent of the fitting data. A stable hold
+   establishes fixation, not proof that an uncalibrated person looks at the target.
+   Do not reject a genuine IR pupil merely because an RGB-trained iris estimate
+   disagrees with its location or size. Piechulla's manual supports separating
+   acquisition quality, calibration and testing; it does not supply a new gaze fit.
+
+3. **Recalibration must have a known reference.** A click or explicit target can
+   label a drift observation; a tracker's own prediction cannot label itself.
+   A consistent translation may be corrected with a bounded X/Y alignment.
+   Position-dependent residuals indicate scale, rotation or model error and cannot
+   safely be repaired with a single offset. Near-eye slippage changes the
+   camera-to-eye relation: [Pupil Labs' pye3d documentation](https://docs.pupil-labs.com/core/developer/pye3d/)
+   describes independent short/long-term 3D eye models and refraction correction.
+   Its near-eye observations do not establish equivalent observability from a
+   distant full-face camera. [Pupil's best practices](https://docs.pupil-labs.com/core/best-practices/)
+   still call for validation and recalibration when needed.
+
+4. **Returning users reuse compatible parameters, not a guaranteed gaze label.**
+   Keep the saved personal fit and hardware/orientation context. Reacquire current
+   eyes and head geometry rather than restoring an old head position. Preserve
+   direct profile loading without compulsory validation. An optional brief check
+   can confirm reuse; apply a translation only if independent targets support it.
+   Changed camera position or screen geometry needs registration/appropriate
+   recalibration even if the camera's name is unchanged. Tobii itself documents
+   [display setup, personal calibration and recalibration](https://help.tobii.com/hc/en-us/articles/360003078874-Calibration-and-Recalibration-for-Eye-Tracker-5?mobile_site=false),
+   including lighting changes and separate glasses/contact-lens profiles. No
+   inspected source supports a universal “save once, accurate forever” guarantee.
+
+Our existing context checks and three-target session alignment already separate
+profile compatibility from a bounded translation check. They do not identify a
+physically moved camera, reconstruct metric eye depth or turn static nine-point
+data into observations of every possible head rotation. Those remain distinct
+capabilities, not reasons to add repeated full calibration loops.
+
+#### Why the supplied patent pipeline is not an Eye Tracker 5 specification
+
+[Official specifications](https://help.tobii.com/hc/en-us/articles/360012483818-Specifications-for-Eye-Tracker-5)
+support IS5, 850 nm illumination, the published sampling rates and host CPU/CNN
+head tracking. They do not establish the proposed exact LED sub-frame schedule,
+280 × 280 host image, optical equations or fallback routing. Product specifications
+and individual patents cannot establish which firmware routines shipped together.
+
+| Disclosure | Verified provenance and implication |
+| --- | --- |
+| [US7572008B2](https://patents.google.com/patent/US7572008B2/en) | Tobii; acquisition/windowing and calibrated geometric relationships. It does not justify inventing emitter positions or depth from our image scale. |
+| [US10878237B2](https://patents.google.com/patent/US10878237B2/en) | Seeing Machines, not Tobii; hybrid glint/head-model estimation. Its optional thresholds are not universal ET5 constants. |
+| [US9311527B1](https://patents.google.com/patent/US9311527B1/en) | SUNY, not Tobii; includes iris-boundary processing. The supplied radial procedure is not verified ET5 pupil code. |
+| [US10955915B2](https://patents.google.com/patent/US10955915B2/en), [US10867252B2](https://patents.google.com/patent/US10867252B2/en) | Tobii; optical light-path modeling and pupil-characteristic compensation require actual measured inputs. |
+| [US12487667B2](https://patents.google.com/patent/US12487667B2/en) | Apple, not Tobii. |
+| [US8185845B2](https://patents.google.com/patent/US8185845B2/en), [US9996159B2](https://patents.google.com/patent/US9996159B2/en) | Tobii interaction/event disclosures; these do not substantiate the proposed exact ET5 weighted filter. |
+
+A physical PCCR implementation remains gated on camera intrinsics/distortion,
+camera-to-screen registration, identifiable illuminator geometry and sufficient
+fresh pupil/glint observations plus personal eye parameters. Unidentified spectacle
+highlights cannot be treated as known emitters. Our full-face IR path currently
+uses binocular pixel pupils, canthi and an empirical head-conditioned mapping;
+reflection feedback does not make it a metric PCCR solver.
+
+#### Implemented correction and rejected experiment
+
+The IR tracker already remaps stored pupil/reflection coordinates with current
+canthus translation, scale and roll. Reflection association then added residual
+pupil displacement again. For full-face measurements that displacement includes
+eye rotation, so it could move the predicted reflection away from a real current
+glint. Association now uses the independently remapped reference directly when
+that eye frame is available. Close-up tracking without that independent frame
+keeps its existing translation rule. Fresh raw reflection candidates, ambiguity
+rejection and 250 ms reference expiry remain required. Two regression cases
+reproduced lost reflections during pupil rotation, with and without simultaneous
+head translation, before the correction and passed afterward. This repairs
+reflection association; it does not replace the full-face empirical gaze mapping
+with metric head compensation.
+
+Biased RGB iris priors can also exclude an actual IR pupil. An aperture-wide
+search experiment fixed synthetic examples of this, but was rejected after
+recording inspection. In a paired replay of 589 original frames using saved face
+proposals, the final search-only comparison produced 420 versus 429 binocular
+detections. Several changed fits persisted on competing canthus/lid-side patches.
+Increased availability therefore did not establish better pupil identity. The
+broader bounds and their implementation-specific tests were removed; they are
+not part of the application changes. Existing detector/capture improvements were
+preserved.
+
+A future recovery experiment should retain a currently supported pupil, broaden
+acquisition only when it fails, and abstain when competing structures remain
+indistinguishable. It needs replay tests against independently annotated pupil
+centers, including spectacle glare, off-axis eyes and lids. The recording has no
+synchronized target or measured head/eye ground truth: neither gaze error in
+degrees nor physical head-compensation accuracy can be inferred from it.
+
+Final software checks after removing that experiment: 1,149 tests across 118 files
+passed with zero failures. Lint, type checking, production build, changed-source
+formatting and diff checks passed. A redacted credential-pattern scan found no
+matches in changed/untracked files. Independent review approved the retained
+reflection correction. All work remains uncommitted on `v3`.
+
+### Collection comparison and hardware-specific implementation, October 20
+
+#### Coverage ledger
+
+This is an inventory of the supplied collections, not a claim that every
+publication contains an eye-estimation algorithm or that unavailable texts were
+read. All 14 titles on [Walter's publication index](http://walterpiechulla.de/publikationen.html)
+were screened. Accessible peripheral texts were downloaded and screened for
+methods; the technical eye-tracking sources were read in detail.
+
+| Indexed work | Access and relevance |
+| --- | --- |
+| 2011, *Lückenlose Verfolgung* | Index only; steel-product OCR, not a disclosed eye tracker. |
+| 2007, *Orientierungssichtweite* | Driving/visibility report; linked contents endpoint failed DNS. Full text not read. |
+| 2006, *Messung und Kontrolle mentaler Fahrerbeanspruchung* | Author-hosted chapter returns 401; unavailable. |
+| [2004 Parkinson tracking poster](http://walterpiechulla.de/onlinePosters/dgn2004_PiechullaEtAl_InWebQuality.pdf) | Read; “tracking” here is a steering-wheel pursuit task, not pupil tracking. |
+| [2004 psychophysiological monitoring](http://walterpiechulla.de/onlinePapers/dgps2004_Piechulla.pdf) | Read; Smart Eye integration, coordinate/world registration, logging and displacement discussion. |
+| [2004 virtual driving simulator](http://walterpiechulla.de/onlinePapers/gfa2004_WilliamsStefaniPiechulla.pdf) | Four-page full text screened; simulator/ergonomics evaluation. |
+| [2003 adaptive interface](http://walterpiechulla.de/onlinePapers/trf2003PiechullaMayserGehrkeKoenigV2_4web.pdf) | Thirty-page manuscript screened; workload estimation and interface adaptation, not an optical gaze solver. |
+| [2003 driver workload](http://walterpiechulla.de/onlinePapers/gfa2003_MayserPiechullaWeissKoenig.pdf) | Four-page text screened; workload monitoring. |
+| 2002, *Echtzeit-Fahrerbeanspruchungsschätzung* | Old external PDF link now returns HTML; no eye-model method attributed to it. |
+| [2002 online workload](http://walterpiechulla.de/onlinePapers/bdpvp2002_PiechullaMayserGehrkeKoenig.pdf) | Twelve-page text screened; driver workload. |
+| [2001 driver-state diagnosis](http://walterpiechulla.de/onlinePapers/mobicomp2001_PiechullaPeissnerWerseZimmer.pdf) | Nine-page text screened; driver behavior/state inference. |
+| [2001 virtual presence](http://walterpiechulla.de/onlinePapers/teapp2001_KraussScheuchenpflugPiechullaZimmer.pdf) | Five-page text screened; presence questionnaire, not eye calibration. |
+| 1999 multimedia study support | Index only; no eye-estimator method attributed. |
+| 1997 situation-related safety indicators | Index only; full text unavailable through this list. |
+
+The additional 2005 Mannheim slides and FTR_BY_WLP manual are the directly useful
+technical sources described above. Their existence does not turn the other
+workload publications into disclosures of his custom estimator.
+
+For [ISCAN's channel](https://www.youtube.com/@iscaneyetracker/videos), the public
+inventory exposed 26 video titles. Manufacturer descriptions were read for the
+[remote system](https://www.youtube.com/watch?v=HuMga2xXTrU),
+[eye/head system](https://www.youtube.com/watch?v=Z6v4QgL4enc),
+[automatic eye finder](https://www.youtube.com/watch?v=cbZNHsWZGpI), and
+[parallax demonstration](https://www.youtube.com/watch?v=fe8bAWY7IbM).
+The eye/head description explicitly identifies a magnetic head tracker. The
+remote description identifies dedicated imaging electronics. These are
+demonstrations, not an exposed research-paper collection or source code. No
+unpublished internal algorithm was inferred from their cursor motion.
+
+#### Methods that do and do not transfer
+
+| Source | Actual requirement | Application here |
+| --- | --- | --- |
+| Walter's FTR manual | Limbus estimate, illuminated reflection, usable camera view and personal target collection. | Keep independent eye/head evidence and acquisition checks; avoid treating a wrong RGB iris proposal as an infallible IR location. Full algorithm remains undisclosed. |
+| [ISCAN remote systems](https://www.iscaninc.com/advertising-research) | Engineered binocular imaging in a specified head volume. | Automatic reacquisition is relevant. Their operating range and electronics cannot be assigned to our camera from a demonstration. |
+| [Kolakowski and Pelz, 2006](https://www.researchgate.net/publication/220811133_Compensating_for_eye_tracker_camera_movement) | Pupil/reflection measurements and distinct eye-motion versus camera-motion gains on a head-worn system. | Their decomposition is `Pcamera = (CR - eyeGain × P) / (cameraGain - eyeGain)`. The authors warn that gains approach each other at remote distances. Using arbitrary gains would amplify noise. Do not enable this as a universal remote compensation formula. |
+| [Johnson et al., 2007](https://link.springer.com/content/pdf/10.3758/BF03192850.pdf) | Calibrated eye angles, independently measured 3D head markers and known target geometry. | Read the coordinate transforms, nonlinear fit and validation; visually checked the geometry equations. It supports separate eye/head frames and screen intersection, but our image-normalized head coordinates are not OPTOTRAK measurements. |
+| [Tobii Pro calibration documentation](https://developer.tobiipro.com/commonconcepts/calibration.html) | Tracker eye model, known active display area, adequate target coverage, collected samples and independent validation. | Preserve perimeter coverage, individual calibration and compatible profile reuse. A calibration fit plot is not an independent accuracy test. |
+| [Tobii EP3557377B1](https://patents.google.com/patent/EP3557377B1/en) | A trained 3D gaze network with user parameters, gaze-origin/direction and distance correction. | It is a learned-estimator disclosure, not a universal pupil/glint equation or released ET5 weights. No weights or metric distance are manufactured from its text. |
+
+The earlier provided references remain relevant in their own domains:
+[HiFiGaze](https://www.figlab.com/research/2026/hifigaze) uses resolvable screen
+reflections and screen-content knowledge;
+[RGBDGaze](https://www.figlab.com/research/2022/rgbdgaze) uses measured depth;
+[EyeMU](https://www.figlab.com/research/2021/eyemu) combines gaze with phone IMU
+interaction; and [EyeTrax](https://github.com/ck-zhang/eyetrax) supplies a practical
+landmark/regression baseline. Their detailed earlier analysis is retained above.
+None supplies a trained remote-NIR model and screen registration for this camera.
+
+#### Controlled recovery, rather than unconditional wider selection
+
+The implementation preserves supported native/enhanced/local pupil measurements.
+If they fail in automatic full-face IR mode, one native-pixel recovery search can
+use the independently measured visible eye opening. Recovery requires original
+pixel rim support, confidence at least 0.82 and a fresh, unambiguous reflection
+inside the fitted pupil. Two distinct, compatible measurements within 750 ms
+confirm acquisition. Their coordinates are compared relative to current canthi,
+including translation, scale and roll. A loss or invalid face/eye region clears
+pending recovery without deleting an established pupil history or saved mapping.
+
+Temporal continuity alone was explicitly tested and rejected: repeating a clean
+dark canthus ellipse could falsely produce binocular calibration input. The final
+policy adds the reflection cue for wider recovery; the existing supported path
+continues to work without glints. This is a conservative acquisition check, not
+proof that a reflection belongs to an identified illuminator and not a physical
+PCCR reconstruction. It will abstain when wider acquisition lacks that cue.
+
+Regression tests use actual OpenCV and synthetic pixels with independently known
+pupil centers. They cover biased iris position/size, fresh confirmation, head-frame
+changes, missing/external reflections, repeated corner textures, blinks, timing,
+reset and face loss. They measure acquisition behavior and pixel coordinate
+bookkeeping. They do not establish wearer gaze error, free-head compensation
+accuracy or parity with commercial hardware. The calibration UI, pill order,
+bubble and profile representation remain unchanged.
+
+Final recording replay after adding the reflection requirement preserved all 958
+previously measured individual eyes and all 420 binocular frames out of 589,
+with zero supported-measurement replacements. It accepted none of the three
+tentative additions from the temporal-only experiment. Therefore this recording
+does not demonstrate an availability or gaze-accuracy gain from the final policy;
+the narrower claim is preservation of existing outputs and rejection of the
+known false-acquisition cases. The synthetic biased-prior examples recover when
+the additional reflection evidence is present. No camera was opened for testing.
+
+Full regression verification: 1,162 tests across 118 files passed with zero
+failures. Lint, type checking, production build, changed-source formatting and diff checks passed;
+the credential-pattern scan found no matches in 40 changed/untracked files.
+Independent review's corner-texture and skipped-face findings were reproduced
+in tests before their fixes and passed afterward. Work stays uncommitted on `v3`.

@@ -1,9 +1,13 @@
 import { pointInPolygon } from "../eye-tracking/geometry"
+import { isContinuousPupil } from "../eye-tracking/detection"
+import type { Ellipse } from "../eye-tracking/eye-tracking.types"
 import type { CV } from "../eye-tracking/opencv.types"
 import { PupilTracker } from "../eye-tracking/pupil-tracker"
 import type {
+  IrEyeAcquisitionCandidate,
   IrEyeBackgroundCandidate,
   IrEyeCoordinates,
+  IrPupilSizeEvidence,
 } from "./ir-eye-tracker.types"
 import {
   detectIrEye,
@@ -14,6 +18,43 @@ import {
 import { prepareIrEye, prepareIrLocalEye } from "./ir-preprocessing"
 import type { Point } from "./remote-eye-tracking.types"
 export type { IrEyeCoordinates } from "./ir-eye-tracker.types"
+
+/** Compare recovery evidence in the independently measured head frame. */
+function eyeFramePupil(
+  pupil: Ellipse,
+  coordinates?: IrEyeCoordinates
+): Ellipse | null {
+  if (!coordinates) {
+    return pupil
+  }
+  const { origin, scale, angle } = coordinates
+  if (!(scale > 0) || ![...origin, scale, angle].every(Number.isFinite)) {
+    return null
+  }
+  const x = pupil.center[0] - origin[0]
+  const y = pupil.center[1] - origin[1]
+  const cosine = Math.cos(angle)
+  const sine = Math.sin(angle)
+  return {
+    ...pupil,
+    center: [(cosine * x + sine * y) / scale, (-sine * x + cosine * y) / scale],
+    major: pupil.major / scale,
+    minor: pupil.minor / scale,
+    angle: pupil.angle - angle,
+  }
+}
+
+function pupilContainsReflection(pupil: Ellipse, reflection: Point): boolean {
+  const dx = reflection[0] - pupil.center[0]
+  const dy = reflection[1] - pupil.center[1]
+  const cosine = Math.cos(pupil.angle)
+  const sine = Math.sin(pupil.angle)
+  return (
+    ((cosine * dx + sine * dy) / pupil.major) ** 2 +
+      ((-sine * dx + cosine * dy) / pupil.minor) ** 2 <=
+    1
+  )
+}
 /** Eye-local coordinates from current canthi, independent of the pupil. */
 /** Pupil history survives missing glints; references still require a current reflection. */
 export class IrEyeTrack {
@@ -95,7 +136,7 @@ export class IrEyeTrack {
       threshold,
       timestamp,
       this.reference,
-      options,
+      { ...options, referenceMotionCompensated: coordinates !== undefined },
       this.tracking,
       originalGray
     )
@@ -113,10 +154,14 @@ export class IrEyeTracker {
   private readonly enhanced: IrEyeTrack
   private readonly local: IrEyeBackgroundCandidate[]
   private readonly cv: CV
+  private readonly recovery: IrEyeTrack
+  private pendingRecovery: IrEyeAcquisitionCandidate | null = null
+  private sizeEvidence: IrPupilSizeEvidence | null = null
   constructor(cv: CV) {
     this.cv = cv
     this.native = new IrEyeTrack(cv)
     this.enhanced = new IrEyeTrack(cv)
+    this.recovery = new IrEyeTrack(cv)
     this.local = [0.48, 0.24].map((backgroundFraction) => ({
       backgroundFraction,
       track: new IrEyeTrack(cv),
@@ -126,6 +171,13 @@ export class IrEyeTracker {
     this.native.reset()
     this.enhanced.reset()
     this.local.forEach(({ track }) => track.reset())
+    this.resetRecovery()
+    this.sizeEvidence = null
+  }
+  /** A skipped face observation breaks acquisition, without erasing established pupil history. */
+  resetRecovery() {
+    this.recovery.reset()
+    this.pendingRecovery = null
   }
   process(
     gray: Uint8Array,
@@ -134,6 +186,127 @@ export class IrEyeTracker {
     threshold: number,
     timestamp: number,
     options: IrEyeOptions = {},
+    coordinates?: IrEyeCoordinates,
+    recoveryOptions?: IrEyeOptions
+  ) {
+    const coordinateSpace = coordinates ? "head" : `${width},${height}`
+    const sizeScale = coordinates?.scale ?? 1
+    const age = this.sizeEvidence
+      ? timestamp - this.sizeEvidence.timestamp
+      : Infinity
+    const automatic = threshold === 0 && options.centerRegion !== undefined
+    const recentSize =
+      automatic &&
+      this.sizeEvidence &&
+      this.sizeEvidence.coordinateSpace === coordinateSpace &&
+      age >= 0 &&
+      age <= 750 &&
+      sizeScale > 0 &&
+      Number.isFinite(sizeScale)
+        ? this.sizeEvidence.radius * sizeScale
+        : null
+    if (
+      !automatic ||
+      !Number.isFinite(age) ||
+      age < 0 ||
+      age > 750 ||
+      this.sizeEvidence?.coordinateSpace !== coordinateSpace
+    ) {
+      this.sizeEvidence = null
+    }
+    // Photometric histories stay separate, but every branch measures the same
+    // physical pupil. A fallback cannot silently acquire a much larger iris/lid.
+    const bounded = (bounds: IrEyeOptions): IrEyeOptions =>
+      recentSize === null
+        ? bounds
+        : {
+            ...bounds,
+            temporalMaxRadius: recentSize * 1.4,
+          }
+    const acceptSize = (result: ReturnType<IrEyeTrack["process"]>) => {
+      if (
+        automatic &&
+        result.pupil &&
+        sizeScale > 0 &&
+        Number.isFinite(sizeScale)
+      ) {
+        const measuredRadius = result.pupil.major / sizeScale
+        // Weak current fits may relax the search bound gradually (15%/second),
+        // so real dilation cannot get stuck at an old full-rim size. They cannot
+        // immediately replace that size with a much larger iris or lid outline.
+        let radius = this.sizeEvidence?.radius
+        if (result.strongEvidence) {
+          radius = measuredRadius
+        } else if (radius !== undefined) {
+          radius = Math.max(
+            radius,
+            Math.min(measuredRadius, radius * Math.exp((0.15 * age) / 1000))
+          )
+        }
+        if (radius !== undefined) {
+          this.sizeEvidence = { radius, timestamp, coordinateSpace }
+        }
+      }
+      return result
+    }
+    const current = this.measure(
+      gray,
+      width,
+      height,
+      threshold,
+      timestamp,
+      bounded(options),
+      coordinates
+    )
+    // A supported measurement wins. Wider acquisition cannot displace it.
+    if (current.pupil || !recoveryOptions || threshold !== 0) {
+      this.resetRecovery()
+      return acceptSize(current)
+    }
+    const recovered = this.recovery.process(
+      gray,
+      width,
+      height,
+      threshold,
+      timestamp,
+      { ...bounded(recoveryOptions), requireRawRim: true },
+      coordinates
+    )
+    // Repeated elliptical texture is not enough to acquire outside the iris
+    // proposal. Require an additional fresh, unambiguous interior reflection.
+    if (
+      !recovered.pupil ||
+      recovered.pupil.confidence < 0.82 ||
+      !recovered.glint ||
+      !pupilContainsReflection(recovered.pupil, recovered.glint)
+    ) {
+      this.resetRecovery()
+      return current
+    }
+    const pupil = eyeFramePupil(recovered.pupil, coordinates)
+    if (!pupil) {
+      this.resetRecovery()
+      return current
+    }
+    const recoverySpace = coordinates ? "eye" : `${width},${height}`
+    const previous = this.pendingRecovery
+    const scale = coordinates?.scale ?? 1
+    const confirmed =
+      previous &&
+      previous.coordinateSpace === recoverySpace &&
+      timestamp > previous.timestamp &&
+      timestamp - previous.timestamp <= 750 &&
+      isContinuousPupil(pupil, previous.pupil, width / scale, height / scale)
+    this.pendingRecovery = { pupil, timestamp, coordinateSpace: recoverySpace }
+    return confirmed ? acceptSize(recovered) : current
+  }
+  private measure(
+    gray: Uint8Array,
+    width: number,
+    height: number,
+    threshold: number,
+    timestamp: number,
+    options: IrEyeOptions,
     coordinates?: IrEyeCoordinates
   ) {
     const native = this.native.process(
@@ -145,7 +318,28 @@ export class IrEyeTracker {
       options,
       coordinates
     )
-    if (native.pupil || threshold !== 0 || !options.centerRegion) {
+    if (threshold !== 0 || !options.centerRegion) {
+      return native
+    }
+    // Native success must not starve recovery of recent pupil history. A later
+    // contrast change may leave only partial arcs, which need a current anchor.
+    const prepared = prepareIrEye(gray, width, height)
+    let enhanced = native
+    if (prepared) {
+      enhanced = this.enhanced.process(
+        prepared,
+        width,
+        height,
+        threshold,
+        timestamp,
+        { ...options, requireRawRim: true },
+        coordinates,
+        gray
+      )
+    } else {
+      this.enhanced.reset()
+    }
+    if (native.pupil) {
       return native
     }
     let recovered = native
@@ -184,21 +378,6 @@ export class IrEyeTracker {
         recovered = result
       }
     }
-    const prepared = prepareIrEye(gray, width, height)
-    if (!prepared) {
-      this.enhanced.reset()
-      return recovered
-    }
-    const enhanced = this.enhanced.process(
-      prepared,
-      width,
-      height,
-      threshold,
-      timestamp,
-      { ...options, requireRawRim: true },
-      coordinates,
-      gray
-    )
     // Keep both recovery histories current rather than starving the fallback when one succeeds.
     return recovered.pupil ? recovered : enhanced
   }

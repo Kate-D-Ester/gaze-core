@@ -1,7 +1,35 @@
 import type {
   RemoteVectorOverlayProps,
   VectorArrowProps,
+  RemoteSphereOverlayProps,
 } from "./remote-vector-overlay.types"
+
+export function RemoteSphereOverlay({ spheres }: RemoteSphereOverlayProps) {
+  const [right, left] = spheres
+  return (
+    <g fill="none" stroke="#8bd3ed" strokeWidth="2">
+      <line
+        data-eye-baseline="calibrated"
+        x1={right.center[0]}
+        y1={right.center[1]}
+        x2={left.center[0]}
+        y2={left.center[1]}
+        strokeDasharray="5 4"
+        opacity="0.65"
+      />
+      {spheres.map((sphere, i) => (
+        <g key={i} data-eye-sphere={i === 0 ? "right" : "left"}>
+          <title>{`Calibrated ${i === 0 ? "right" : "left"} eyeball sphere`}</title>
+          <path
+            d={`M ${sphere.outline.map((p) => p.join(" ")).join(" L ")} Z`}
+            strokeDasharray="5 4"
+          />
+          <circle cx={sphere.center[0]} cy={sphere.center[1]} r="3" />
+        </g>
+      ))}
+    </g>
+  )
+}
 
 /** Eyes are enlarged only for display; numeric values remain the measured values. */
 export const EYE_VECTOR_DISPLAY_SCALE = 4

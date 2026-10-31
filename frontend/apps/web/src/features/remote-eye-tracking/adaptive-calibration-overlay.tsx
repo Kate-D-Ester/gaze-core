@@ -8,8 +8,11 @@ import {
 } from "./adaptive-calibration"
 import { RemoteCalibrationOverlay } from "./calibration-overlay"
 import { RemoteFixationGuide } from "./fixation-guide"
+import { IR_PARTIAL_EYE_GRACE_MS } from "./sample-collector"
+import { IR_HEAD_FRAME_MAX_GAP_MS } from "./head-motion-calibration"
 import type { AdaptiveCalibrationState } from "./adaptive-calibration.types"
 import type { AdaptiveCalibrationOverlayProps } from "./adaptive-calibration-overlay.types"
+import type { TargetCollectorOptions } from "./sample-collector.types"
 import type {
   CaptureViewport,
   RemoteCalibrationOverlayProps,
@@ -98,6 +101,21 @@ export function AdaptiveCalibrationOverlay({
       welcome = "Keep the same camera and tracking mode for the setup dots."
     }
   }
+  const collectionOptions = useMemo((): TargetCollectorOptions => {
+    if (state.phase === "head") {
+      if (mode === "ir") {
+        return { ...SCREEN_HEAD_HOLD, maximumGapMs: IR_HEAD_FRAME_MAX_GAP_MS }
+      }
+      return SCREEN_HEAD_HOLD
+    }
+    if (mode === "ir") {
+      return {
+        ...SCREEN_FIXATION_HOLD,
+        partialEyeGraceMs: IR_PARTIAL_EYE_GRACE_MS,
+      }
+    }
+    return SCREEN_FIXATION_HOLD
+  }, [mode, state.phase])
   return (
     <RemoteCalibrationOverlay
       key={`${state.phase}:${stageId}`}
@@ -115,9 +133,7 @@ export function AdaptiveCalibrationOverlay({
           ? () => applyCaptureResult(retryAdaptiveCalibration(state))
           : undefined
       }
-      collectionOptions={
-        state.phase === "head" ? SCREEN_HEAD_HOLD : SCREEN_FIXATION_HOLD
-      }
+      collectionOptions={collectionOptions}
       fixationGuide={state.phase === "personal" ? fixationGuide : undefined}
       autoStart={
         state.phase === "head" ||

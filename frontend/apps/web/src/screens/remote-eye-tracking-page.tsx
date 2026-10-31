@@ -26,6 +26,7 @@ import { HeadReadout } from "@/features/remote-eye-tracking/components/head-read
 import { RemoteModePicker } from "@/features/remote-eye-tracking/components/remote-mode-picker"
 import { RemoteSetupProgress } from "@/features/remote-eye-tracking/components/remote-setup-progress"
 import { RemoteCameraPreview } from "@/features/remote-eye-tracking/components/remote-camera-preview"
+import type { IrSphereCalibrationDiagnostic } from "@/features/remote-eye-tracking/ir-face-features.types"
 import { RemotePerformanceReadout } from "@/features/remote-eye-tracking/components/remote-performance-readout"
 import { RemoteVectorReadout } from "@/features/remote-eye-tracking/components/remote-vector-readout"
 import { GazeOffsetControls } from "@/features/eye-tracking/components/gaze-offset-controls"
@@ -153,6 +154,8 @@ export function RemoteEyeTrackingPage() {
   })
   const [samples, setSamples] = useState<CalibrationSample[]>([])
   const [headSamples, setHeadSamples] = useState<CalibrationSample[]>([])
+  const [sphereDiagnostic, setSphereDiagnostic] =
+    useState<IrSphereCalibrationDiagnostic | null>(null)
   const [validationSamples, setValidationSamples] = useState<
     CalibrationSample[]
   >([])
@@ -169,6 +172,7 @@ export function RemoteEyeTrackingPage() {
     setShowGaze(false)
     setSamples([])
     setHeadSamples([])
+    setSphereDiagnostic(null)
     setValidationSamples([])
   }, [])
   const settings = useMemo(
@@ -293,6 +297,7 @@ export function RemoteEyeTrackingPage() {
       setAlignment(savedAlignment, payload.model)
       setSamples([])
       setHeadSamples([])
+      setSphereDiagnostic(null)
       setValidationSamples([])
       setValidation(null)
       setViewport({ width: window.innerWidth, height: window.innerHeight })
@@ -582,6 +587,7 @@ export function RemoteEyeTrackingPage() {
   function finishAdaptiveCalibration(result: AdaptiveCalibrationResult): void {
     setCapture(null)
     setHeadSamples(result.headSamples)
+    setSphereDiagnostic(result.sphereDiagnostic)
     if (capture === "head" && !result.headCorrectionUpdated) {
       setNotice(
         "This head hold did not improve the mapping. Existing calibration kept."
@@ -608,9 +614,24 @@ export function RemoteEyeTrackingPage() {
         "Calibration saved for this session. No additional head correction was learned."
       )
     }
+    if (
+      mode === "ir" &&
+      result.sphereDiagnostic &&
+      result.sphereDiagnostic.status !== "accepted"
+    ) {
+      setNotice(
+        "3D calibration could not be validated. Tracking is using the 2D calibration."
+      )
+    }
   }
 
   function exportResults() {
+    let compensationKind = activeCalibration?.motionFit
+      ? "joint-motion"
+      : "residual"
+    if (activeCalibration?.sphereModel) {
+      compensationKind = "rigid-spheres"
+    }
     const result = {
       schemaVersion: 1,
       createdAt: new Date().toISOString(),
@@ -622,6 +643,7 @@ export function RemoteEyeTrackingPage() {
       validation,
       samples,
       headSamples,
+      sphereDiagnostic,
       validationSamples,
       gazeOffset: offset,
       sessionAlignment: alignment,
@@ -637,10 +659,11 @@ export function RemoteEyeTrackingPage() {
         before: beforeHeadCorrection,
         after: mappedPoint,
         active: hasRemoteHeadCompensation(activeCalibration),
-        kind: activeCalibration?.motionFit ? "joint-motion" : "residual",
+        kind: compensationKind,
       },
-      coordinates:
-        "Normalized screen position; no physical 3D gaze ray or angular accuracy is inferred.",
+      coordinates: calibration?.sphereModel
+        ? "Normalized screen position from calibrated head-local eye spheres and a shared fixation in virtual camera coordinates. Physical dimensions and angular accuracy have not been measured."
+        : "Normalized screen position; no physical 3D gaze ray or angular accuracy is inferred.",
       headTracking:
         calibration?.poseKind === "eye-reference"
           ? "Corneal-reference translation and apparent scale; rotation is unavailable."
@@ -812,6 +835,8 @@ export function RemoteEyeTrackingPage() {
             </div>
             <RemoteCameraPreview
               observation={observation}
+              calibration={activeCalibration}
+              sphereDiagnostic={sphereDiagnostic}
               showVectors={showVectors}
               mode={mode}
               roi={roi}
@@ -884,6 +909,7 @@ export function RemoteEyeTrackingPage() {
                   activeCalibration
                 )}
                 jointMotion={Boolean(activeCalibration?.motionFit)}
+                rigidSpheres={Boolean(activeCalibration?.sphereModel)}
               />
             )}
           </section>

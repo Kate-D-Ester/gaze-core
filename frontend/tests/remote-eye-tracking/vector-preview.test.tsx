@@ -3,6 +3,10 @@ import { GlobalRegistrator } from "../../apps/web/node_modules/@happy-dom/global
 import { buildTrackingVectors } from "../../apps/web/src/features/remote-eye-tracking/tracking-vectors"
 import { inspectRgbFace } from "../../apps/web/src/features/remote-eye-tracking/rgb-features"
 import { face } from "./face-fixture"
+import type {
+  RemoteCalibration,
+  RemoteObservation,
+} from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
 if (typeof document === "undefined") GlobalRegistrator.register()
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const { act, createElement, createRef } =
@@ -119,7 +123,7 @@ test("numeric readout distinguishes eye movement from 3D rays and displays actua
   expect(
     host.querySelector('[aria-label="Face direction vector"]')!.textContent
   ).toBe("0.296, 0.000, 0.955")
-  expect(host.textContent).toContain("Face 3D · eyes 2D (×4)")
+  expect(host.textContent).toContain("pupil offsets (2D ×4)")
   expect(host.textContent).toContain("not calibrated 3D gaze rays")
   expect(
     host.querySelector('[aria-label="Gaze before and after head correction"]')!
@@ -157,4 +161,170 @@ test("joint motion readout describes a single fitted gaze instead of inventing a
       ?.textContent
   ).toBe("0.500, 0.500")
   expect(host.textContent).toContain("fitted together using the motion hold")
+})
+
+test("IR preview exposes model readiness and draws calibrated head-anchored spheres", async () => {
+  const calibration: RemoteCalibration = {
+    mode: "ir",
+    inputKind: "binocular-perspective",
+    representationVersion: "binocular-perspective-v2",
+    featureMean: Array(10).fill(0),
+    featureScale: Array(10).fill(1),
+    coefficients: [Array(11).fill(0), Array(11).fill(0)],
+    regularization: 1,
+    crossValidationError: 0.01,
+    poseKind: "face",
+    poseSamples: [Array(6).fill(0)],
+    poseBounds: { min: Array(6).fill(0), max: Array(6).fill(0) },
+    targetCount: 9,
+    sampleCount: 162,
+    motionFit: {
+      version: "joint-motion-v1",
+      spatialRms: 0.01,
+      motionRms: 0.01,
+      baselineMotionRms: 0.05,
+      observedAxes: [0, 1],
+      sampleCount: 90,
+      durationMs: 9000,
+    },
+    sphereModel: {
+      version: "ir-rigid-spheres-v2",
+      center: [0, 2.62, 2.6],
+      separation: 6.3,
+      radii: [1.2, 1.2],
+      visualOffsets: [
+        [0, 0],
+        [0, 0],
+      ],
+      screenCenter: [0, 0, 0],
+      screenRotation: [0, 0, 0],
+      screenWidth: 40,
+      screenAspect: 16 / 9,
+    },
+  }
+  const current: RemoteObservation = {
+    ...observation,
+    binocularGeometry: {
+      version: "ir-rigid-head-v2",
+      headConfidence: 0.94,
+      frame: {
+        rotation: [
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+        translation: [0, 0, -40],
+        intrinsics: { fx: 400, fy: 400, cx: 320, cy: 240 },
+      },
+      pupils: [
+        { center: [285, 210], confidence: 0.9 },
+        { center: [355, 210], confidence: 0.9 },
+      ],
+    },
+  }
+  const props = {
+    mode: "ir" as const,
+    roi: { x: 0, y: 0, width: 1, height: 1 },
+    status: "ready" as const,
+    replaying: false,
+    selecting: false,
+    showVectors: true,
+    videoRef: createRef<HTMLVideoElement>(),
+    onPointerDown: () => {},
+    onPointerUp: () => {},
+  }
+  await render(
+    createElement(RemoteCameraPreview, { ...props, observation: current })
+  )
+  expect(
+    host.querySelector('[aria-label="IR gaze model status"]')?.textContent ?? ""
+  ).toContain("3D model pending")
+  expect(host.querySelectorAll("[data-eye-sphere]")).toHaveLength(0)
+  await render(
+    createElement(RemoteCameraPreview, {
+      ...props,
+      observation: current,
+      calibration,
+    })
+  )
+  expect(
+    host.querySelector('[aria-label="IR gaze model status"]')?.textContent
+  ).toContain("3D spheres active")
+  expect(host.querySelectorAll("[data-eye-sphere]")).toHaveLength(2)
+  const baseline = host.querySelector("[data-eye-baseline]")!
+  expect(Number(baseline.getAttribute("x1"))).toBeCloseTo(
+    320 - (400 * 3.15) / 37.4,
+    8
+  )
+  expect(Number(baseline.getAttribute("x2"))).toBeCloseTo(
+    320 + (400 * 3.15) / 37.4,
+    8
+  )
+  const outline = host
+    .querySelector('[data-eye-sphere="right"] path')!
+    .getAttribute("d")
+  const changed = structuredClone(current)
+  changed.eyes.forEach((eye) => {
+    eye.radius *= 2
+    eye.center[0] += 10
+  })
+  changed.binocularGeometry!.pupils[0]!.center[1] += 10
+  await render(
+    createElement(RemoteCameraPreview, {
+      ...props,
+      observation: changed,
+      calibration,
+    })
+  )
+  expect(
+    host.querySelector('[data-eye-sphere="right"] path')!.getAttribute("d")
+  ).toBe(outline)
+  await render(
+    createElement(RemoteCameraPreview, {
+      ...props,
+      observation: { ...current, binocularGeometry: undefined },
+      calibration,
+    })
+  )
+  expect(host.querySelectorAll("[data-eye-sphere]")).toHaveLength(0)
+  expect(
+    host.querySelector('[aria-label="IR gaze model status"]')?.textContent
+  ).toContain("3D head reference unavailable")
+  await render(
+    createElement(RemoteCameraPreview, {
+      ...props,
+      observation: current,
+      calibration: { ...calibration, sphereModel: undefined },
+    })
+  )
+  expect(host.querySelectorAll("[data-eye-sphere]")).toHaveLength(0)
+  expect(
+    host.querySelector('[aria-label="IR gaze model status"]')?.textContent
+  ).toContain("2D calibration active")
+  await render(
+    createElement(RemoteCameraPreview, {
+      ...props,
+      observation: current,
+      calibration: { ...calibration, sphereModel: undefined },
+      sphereDiagnostic: {
+        status: "pupil-mismatch",
+        spatialPupilRms: 3.2,
+        motionPupilRms: 3.8,
+      },
+    })
+  )
+  expect(host.querySelectorAll("[data-eye-sphere]")).toHaveLength(0)
+  expect(
+    host.querySelector('[aria-label="IR gaze model status"]')?.textContent
+  ).toContain("3D fit rejected")
+  expect(host.textContent).toContain("pupil/head mismatch")
+  await render(
+    createElement(RemoteCameraPreview, {
+      ...props,
+      observation: current,
+      calibration,
+      replaying: true,
+    })
+  )
+  expect(host.querySelectorAll("[data-eye-sphere]")).toHaveLength(0)
 })

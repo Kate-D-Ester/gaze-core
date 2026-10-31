@@ -8,6 +8,8 @@ export type IrEyeOptions = {
   polarity?: "auto" | "dark" | "bright"
   /** Maximum pupil major semiaxis, in crop pixels. */
   maxRadius?: number
+  /** Recent pupil-size limit; does not restrict the independent enclosing-iris search. */
+  temporalMaxRadius?: number
   /** Restrict pupil centers to a maxRadius neighborhood (or one quarter crop diagonal). */
   expectedCenter?: Point
   /** Separate center travel from the maximum pupil size. */
@@ -16,6 +18,8 @@ export type IrEyeOptions = {
   centerRegion?: Point[]
   /** Recovery transforms must prove a fresh rim in the original pixels. */
   requireRawRim?: boolean
+  /** The reference was remapped by independently observed canthi, not pupil motion. */
+  referenceMotionCompensated?: boolean
 }
 
 export type IrTrackingState = {
@@ -36,6 +40,8 @@ export type IrEyeDetection = {
   quality: number
   reason: string | null
   reference: IrReference | null
+  /** Fresh full-rim evidence, independent of whether a usable glint exists. */
+  strongEvidence?: boolean
 }
 
 export type Glint = { center: Point; quality: number; radius: number }

@@ -1,5 +1,8 @@
 import { beforeAll, expect, test } from "bun:test"
-import { IrEyeTracker } from "../../apps/web/src/features/remote-eye-tracking/ir-eye-tracker"
+import {
+  IrEyeTracker,
+  IrEyeTrack,
+} from "../../apps/web/src/features/remote-eye-tracking/ir-eye-tracker"
 import { PupilTracker } from "../../apps/web/src/features/eye-tracking/pupil-tracker"
 import { loadOpenCv } from "../../apps/web/src/features/eye-tracking/opencv"
 
@@ -34,6 +37,414 @@ function pupil(
     }
   return gray
 }
+
+function reflectedPupil(
+  cx: number,
+  cy: number,
+  gx: number,
+  gy: number,
+  scale = 1,
+  angle = 0
+) {
+  const gray = pupil(cx, cy, scale, angle, false, false, 175, 25)
+  for (let y = gy - 3; y <= gy + 3; y++) {
+    for (let x = gx - 3; x <= gx + 3; x++) {
+      if ((x - gx) ** 2 + (y - gy) ** 2 <= 9) gray[y * width + x] = 252
+    }
+  }
+  return gray
+}
+
+const seededBounds = {
+  expectedCenter: [160, 120] as [number, number],
+  centerRadius: 20,
+  maxRadius: 35,
+  centerRegion: [
+    [100, 65],
+    [270, 65],
+    [270, 180],
+    [100, 180],
+  ] as [number, number][],
+}
+const recoveryBounds = { ...seededBounds, centerRadius: 120, maxRadius: 50 }
+
+test.each([false, true])(
+  "fresh pixel tracking survives a misplaced iris proposal (bright=%s)",
+  (bright) => {
+    const tracker = new IrEyeTrack(cv)
+    const coordinates = {
+      origin: [160, 120] as [number, number],
+      scale: 150,
+      angle: 0,
+    }
+    const image = (x = 160) => pupil(x, 120, 1, 0, false, bright, 175, 25)
+    for (const timestamp of [100, 150]) {
+      expect(
+        tracker.process(
+          image(),
+          width,
+          height,
+          0,
+          timestamp,
+          seededBounds,
+          coordinates
+        ).pupil
+      ).not.toBeNull()
+    }
+    const misplaced = {
+      ...seededBounds,
+      expectedCenter: [120, 120] as [number, number],
+    }
+    const measured = tracker.process(
+      image(170),
+      width,
+      height,
+      0,
+      200,
+      misplaced,
+      coordinates
+    )
+    expect(measured.pupil).not.toBeNull()
+    expect(measured.pupil!.center[0]).toBeCloseTo(170, 0)
+    expect(measured.pupil!.center[1]).toBeCloseTo(120, 0)
+    const blank = new Uint8Array(width * height).fill(bright ? 80 : 175)
+    expect(
+      tracker.process(blank, width, height, 0, 250, misplaced, coordinates)
+        .pupil
+    ).toBeNull()
+  }
+)
+
+test("a stale pupil cannot bypass the current iris proposal", () => {
+  const tracker = new IrEyeTrack(cv)
+  const coordinates = {
+    origin: [160, 120] as [number, number],
+    scale: 150,
+    angle: 0,
+  }
+  const image = pupil(160, 120, 1, 0, false, false, 175, 25)
+  expect(
+    tracker.process(image, width, height, 0, 100, seededBounds, coordinates)
+      .pupil
+  ).not.toBeNull()
+  expect(
+    tracker.process(
+      image,
+      width,
+      height,
+      0,
+      500,
+      { ...seededBounds, expectedCenter: [120, 120] },
+      coordinates
+    ).pupil
+  ).toBeNull()
+})
+
+test("pixel-seeded recovery uses the current head frame rather than the previous crop", () => {
+  const tracker = new IrEyeTrack(cv)
+  const initial = {
+    origin: [160, 120] as [number, number],
+    scale: 150,
+    angle: 0,
+  }
+  for (const timestamp of [100, 150]) {
+    expect(
+      tracker.process(
+        pupil(160, 120, 1, 0, false, false, 175, 25),
+        width,
+        height,
+        0,
+        timestamp,
+        seededBounds,
+        initial
+      ).pupil
+    ).not.toBeNull()
+  }
+  const measured = tracker.process(
+    pupil(191, 127, 1.1, 0.2, false, false, 175, 25),
+    width,
+    height,
+    0,
+    200,
+    {
+      ...seededBounds,
+      expectedCenter: [135, 125],
+      maxRadius: 39,
+      centerRadius: 22,
+    },
+    { origin: [180, 125], scale: 165, angle: 0.2 }
+  )
+  expect(measured.pupil).not.toBeNull()
+  expect(measured.pupil!.center[0]).toBeCloseTo(191, 0)
+  expect(measured.pupil!.center[1]).toBeCloseTo(127, 0)
+})
+
+test("close-up tracking without an independent head frame retains its explicit search bounds", () => {
+  const tracker = new IrEyeTrack(cv)
+  const image = pupil(160, 120, 1, 0, false, false, 175, 25)
+  expect(
+    tracker.process(image, width, height, 0, 100, seededBounds).pupil
+  ).not.toBeNull()
+  expect(
+    tracker.process(image, width, height, 0, 150, {
+      ...seededBounds,
+      expectedCenter: [120, 120],
+    }).pupil
+  ).toBeNull()
+})
+
+test("pixel-seeded recovery cannot override a requested pupil polarity", () => {
+  const tracker = new IrEyeTrack(cv)
+  const coordinates = {
+    origin: [160, 120] as [number, number],
+    scale: 150,
+    angle: 0,
+  }
+  const image = pupil(160, 120, 1, 0, false, false, 175, 25)
+  expect(
+    tracker.process(image, width, height, 0, 100, seededBounds, coordinates)
+      .pupil
+  ).not.toBeNull()
+  expect(
+    tracker.process(
+      image,
+      width,
+      height,
+      0,
+      150,
+      { ...seededBounds, expectedCenter: [120, 120], polarity: "bright" },
+      coordinates
+    ).pupil
+  ).toBeNull()
+})
+
+test.each(["dark", "bright"] as const)(
+  "explicit %s polarity retains its original search bounds",
+  (polarity) => {
+    const tracker = new IrEyeTrack(cv)
+    const coordinates = {
+      origin: [160, 120] as [number, number],
+      scale: 150,
+      angle: 0,
+    }
+    const image = pupil(160, 120, 1, 0, false, polarity === "bright", 175, 25)
+    const options = { ...seededBounds, polarity }
+    expect(
+      tracker.process(image, width, height, 0, 100, options, coordinates).pupil
+    ).not.toBeNull()
+    expect(
+      tracker.process(
+        image,
+        width,
+        height,
+        0,
+        150,
+        { ...options, expectedCenter: [120, 120] },
+        coordinates
+      ).pupil
+    ).toBeNull()
+  }
+)
+
+test("an incomplete rim cannot extend tracking beyond the current iris proposal", () => {
+  const tracker = new IrEyeTrack(cv)
+  const coordinates = {
+    origin: [160, 120] as [number, number],
+    scale: 150,
+    angle: 0,
+  }
+  for (const timestamp of [100, 150]) {
+    expect(
+      tracker.process(
+        pupil(160, 120, 1, 0, false, false, 175, 25),
+        width,
+        height,
+        0,
+        timestamp,
+        seededBounds,
+        coordinates
+      ).pupil
+    ).not.toBeNull()
+  }
+  expect(
+    tracker.process(
+      pupil(170, 120, 1, 0, true, false, 175, 25),
+      width,
+      height,
+      0,
+      200,
+      { ...seededBounds, expectedCenter: [120, 120] },
+      coordinates
+    ).pupil
+  ).toBeNull()
+})
+
+test("a pupil outside a biased iris proposal requires two fresh recovery measurements", () => {
+  const tracker = new IrEyeTracker(cv)
+  const first = tracker.process(
+    reflectedPupil(210, 120, 204, 114),
+    width,
+    height,
+    0,
+    100,
+    seededBounds,
+    undefined,
+    recoveryBounds
+  )
+  expect(first.pupil).toBeNull()
+  const confirmed = tracker.process(
+    reflectedPupil(210, 120, 204, 114),
+    width,
+    height,
+    0,
+    200,
+    seededBounds,
+    undefined,
+    recoveryBounds
+  )
+  expect(confirmed.pupil).not.toBeNull()
+  expect(confirmed.pupil!.center[0]).toBeCloseTo(210, 0)
+  expect(confirmed.pupil!.center[1]).toBeCloseTo(120, 0)
+})
+
+test("recovery cannot displace a supported pupil with another dark ellipse", () => {
+  const tracker = new IrEyeTracker(cv)
+  const frame = pupil()
+  const competing = pupil(235, 120, 0.7)
+  for (let i = 0; i < frame.length; i++)
+    frame[i] = Math.min(frame[i], competing[i])
+  for (const timestamp of [100, 200, 300]) {
+    const result = tracker.process(
+      frame,
+      width,
+      height,
+      0,
+      timestamp,
+      seededBounds,
+      undefined,
+      recoveryBounds
+    )
+    expect(result.pupil).not.toBeNull()
+    expect(result.pupil!.center[0]).toBeCloseTo(160, 0)
+  }
+})
+
+test.each(["loss", "reset", "gap"] as const)(
+  "%s clears pending IR acquisition evidence",
+  (change) => {
+    const tracker = new IrEyeTracker(cv)
+    const measure = (
+      timestamp: number,
+      frame = reflectedPupil(210, 120, 204, 114)
+    ) =>
+      tracker.process(
+        frame,
+        width,
+        height,
+        0,
+        timestamp,
+        seededBounds,
+        undefined,
+        recoveryBounds
+      )
+    expect(measure(100).pupil).toBeNull()
+    let timestamp = 300
+    if (change === "loss")
+      expect(
+        measure(200, new Uint8Array(width * height).fill(170)).pupil
+      ).toBeNull()
+    if (change === "reset") tracker.reset()
+    if (change === "gap") timestamp = 1000
+    expect(measure(timestamp).pupil).toBeNull()
+    expect(measure(timestamp + 100).pupil).not.toBeNull()
+  }
+)
+
+test("head translation, scale and roll preserve confirmation of a recovered ocular position", () => {
+  const tracker = new IrEyeTracker(cv)
+  const first = tracker.process(
+    reflectedPupil(210, 120, 204, 114),
+    width,
+    height,
+    0,
+    100,
+    seededBounds,
+    { origin: [160, 120], scale: 150, angle: 0 },
+    recoveryBounds
+  )
+  expect(first.pupil).toBeNull()
+  const bounds = {
+    ...seededBounds,
+    expectedCenter: [180, 125] as [number, number],
+    maxRadius: 50,
+  }
+  const wide = { ...bounds, centerRadius: 120 }
+  const result = tracker.process(
+    reflectedPupil(240, 131, 233, 123, 1.2, 0.1),
+    width,
+    height,
+    0,
+    200,
+    bounds,
+    { origin: [180, 125], scale: 180, angle: 0.1 },
+    wide
+  )
+  expect(result.pupil).not.toBeNull()
+  expect(result.pupil!.center[0]).toBeCloseTo(240, 0)
+  expect(result.pupil!.center[1]).toBeCloseTo(131, 0)
+})
+
+test.each([false, true])(
+  "wide acquisition cannot certify a dark ellipse using an absent or external reflection (external=%s)",
+  (external) => {
+    const tracker = new IrEyeTracker(cv)
+    const frame = external ? reflectedPupil(210, 120, 243, 120) : pupil(210)
+    for (const timestamp of [100, 200, 300, 400]) {
+      expect(
+        tracker.process(
+          frame,
+          width,
+          height,
+          0,
+          timestamp,
+          seededBounds,
+          undefined,
+          recoveryBounds
+        ).pupil
+      ).toBeNull()
+    }
+  }
+)
+
+test.each([0, 20])(
+  "head-remapped reflection association does not follow pupil rotation (translation=%s)",
+  (translation) => {
+    const tracker = new IrEyeTrack(cv)
+    const first = tracker.process(
+      reflectedPupil(160, 120, 154, 114),
+      width,
+      height,
+      0,
+      100,
+      {},
+      { origin: [160, 120], scale: 150, angle: 0 }
+    )
+    expect(first.glint).not.toBeNull()
+    const next = tracker.process(
+      reflectedPupil(184 + translation, 120, 154 + translation, 114),
+      width,
+      height,
+      0,
+      140,
+      {},
+      { origin: [160 + translation, 120], scale: 150, angle: 0 }
+    )
+    expect(next.pupil).not.toBeNull()
+    expect(next.glint).not.toBeNull()
+    expect(next.glint![0]).toBeCloseTo(154 + translation, 1)
+    expect(next.pupil!.center[0]).toBeCloseTo(184 + translation, 0)
+  }
+)
 
 test("independent head scale and roll remap pupil history while current partial arcs measure its center", () => {
   const tracker = new IrEyeTracker(cv)
@@ -116,16 +527,48 @@ test("a fresh contrast reversal reacquires the pupil without reusing the opposit
   expect(Math.abs(partial.pupil!.center[0] - 166)).toBeLessThan(2)
 })
 
-function brightPupilWithDarkIris(pupilX = 70, closedTop = false, iris = 70) {
+function brightPupilWithDarkIris(
+  pupilX = 70,
+  closedTop = false,
+  iris = 70,
+  radius = 11
+) {
   const gray = new Uint8Array(140 * 72).fill(180)
   for (let y = 0; y < 72; y++)
     for (let x = 0; x < 140; x++) {
       if ((x - 70) ** 2 + (y - 36) ** 2 <= 22 ** 2) gray[y * 140 + x] = iris
-      if ((x - pupilX) ** 2 + (y - 36) ** 2 <= 11 ** 2) gray[y * 140 + x] = 225
+      if ((x - pupilX) ** 2 + (y - 36) ** 2 <= radius ** 2)
+        gray[y * 140 + x] = 225
       if (closedTop && y < 37) gray[y * 140 + x] = 12
     }
   return gray
 }
+
+test("a small bright pupil retains its independently measured enclosing iris across frames", () => {
+  const tracker = new IrEyeTracker(cv)
+  const options = {
+    maxRadius: 14,
+    expectedCenter: [70, 36] as [number, number],
+    centerRegion: [
+      [40, 10],
+      [100, 10],
+      [100, 62],
+      [40, 62],
+    ] as [number, number][],
+  }
+  for (let frame = 1; frame <= 12; frame++) {
+    const result = tracker.process(
+      brightPupilWithDarkIris(70, false, 70, 6),
+      140,
+      72,
+      0,
+      frame * 100,
+      options
+    )
+    expect(result.pupil).not.toBeNull()
+    expect(Math.abs(result.pupil!.major - 6)).toBeLessThan(1)
+  }
+})
 
 test("a moving bright pupil beneath a separately dark lid does not collapse into its visible cap", () => {
   const tracker = new IrEyeTracker(cv)
@@ -235,6 +678,205 @@ const opening = [
   [67, 34],
   [28, 34],
 ] as [number, number][]
+
+function changingContrastEye(
+  contrast: number,
+  occluded = false,
+  cx = 48,
+  radius = 10
+) {
+  const gray = new Uint8Array(96 * 48).fill(175)
+  for (let y = 0; y < 48; y++) {
+    for (let x = 0; x < 96; x++) {
+      const inside =
+        ((x - cx) / radius) ** 2 + ((y - 23) / (radius * 0.8)) ** 2 <= 1
+      const illumination = 0.04 * x + Math.sin(x * 13 + y * 19)
+      let value = 175 + illumination
+      if (inside) value -= contrast
+      if (occluded && y < 18) value = 35
+      gray[y * 96 + x] = Math.round(value)
+    }
+  }
+  return gray
+}
+
+test("contrast recovery cannot replace a recent small pupil with a much larger faint outline", () => {
+  const tracker = new IrEyeTracker(cv)
+  const options = {
+    centerRegion: opening,
+    expectedCenter: [48, 23] as [number, number],
+    centerRadius: 25,
+    maxRadius: 18,
+  }
+  const coordinates = {
+    origin: [48, 23] as [number, number],
+    scale: 68,
+    angle: 0,
+  }
+  for (const timestamp of [100, 200]) {
+    expect(
+      tracker.process(
+        changingContrastEye(65, false, 48, 6),
+        96,
+        48,
+        0,
+        timestamp,
+        options,
+        coordinates
+      ).pupil
+    ).not.toBeNull()
+  }
+  for (const timestamp of [300, 400]) {
+    expect(
+      tracker.process(
+        changingContrastEye(5, false, 48, 13),
+        96,
+        48,
+        0,
+        timestamp,
+        options,
+        coordinates
+      ).pupil
+    ).toBeNull()
+  }
+  const recovered = tracker.process(
+    changingContrastEye(65, false, 48, 6),
+    96,
+    48,
+    0,
+    500,
+    options,
+    coordinates
+  )
+  expect(recovered.pupil).not.toBeNull()
+  expect(recovered.pupil!.major).toBeLessThan(7)
+  // Shape history is a short-lived search constraint, never permanent anatomy.
+  const acquired = tracker.process(
+    changingContrastEye(65, false, 48, 13),
+    96,
+    48,
+    0,
+    4000,
+    options,
+    coordinates
+  )
+  expect(acquired.pupil).not.toBeNull()
+  expect(acquired.pupil!.major).toBeGreaterThan(11)
+})
+
+test("shared IR size evidence permits gradual dilation and independent camera-scale changes", () => {
+  const tracker = new IrEyeTracker(cv)
+  const options = {
+    centerRegion: opening,
+    expectedCenter: [48, 23] as [number, number],
+    centerRadius: 25,
+    maxRadius: 18,
+  }
+  for (let frame = 0; frame < 10; frame++) {
+    const radius = 6 * 1.05 ** frame
+    const result = tracker.process(
+      changingContrastEye(65, false, 48, radius),
+      96,
+      48,
+      0,
+      100 + frame * 100,
+      options,
+      { origin: [48, 23], scale: 68, angle: 0 }
+    )
+    expect(result.pupil).not.toBeNull()
+    expect(Math.abs(result.pupil!.major - radius)).toBeLessThan(1)
+  }
+  const zoomed = tracker.process(
+    changingContrastEye(65, false, 48, 14),
+    96,
+    48,
+    0,
+    1100,
+    options,
+    { origin: [48, 23], scale: 136, angle: 0 }
+  )
+  expect(zoomed.pupil).not.toBeNull()
+  expect(zoomed.pupil!.major).toBeGreaterThan(12)
+})
+
+test("a recent size bound follows prolonged low-contrast dilation", () => {
+  const tracker = new IrEyeTracker(cv)
+  const options = {
+    centerRegion: opening,
+    expectedCenter: [48, 23] as [number, number],
+    centerRadius: 25,
+    maxRadius: 18,
+  }
+  for (let frame = 0; frame <= 48; frame++) {
+    const radius = 6 + (5 * frame) / 48
+    const result = tracker.process(
+      changingContrastEye(frame === 0 ? 65 : 10, false, 48, radius),
+      96,
+      48,
+      0,
+      100 + frame * 100,
+      options,
+      { origin: [48, 23], scale: 68, angle: 0 }
+    )
+    expect(result.pupil).not.toBeNull()
+    expect(Math.abs(result.pupil!.major - radius)).toBeLessThan(1.2)
+  }
+  expect(
+    tracker.process(
+      new Uint8Array(96 * 48).fill(175),
+      96,
+      48,
+      0,
+      5000,
+      options,
+      { origin: [48, 23], scale: 68, angle: 0 }
+    ).pupil
+  ).toBeNull()
+})
+
+test("native success keeps contrast recovery ready for a newly faint partially covered pupil", () => {
+  const tracker = new IrEyeTracker(cv)
+  const options = {
+    centerRegion: opening,
+    expectedCenter: [48, 23] as [number, number],
+    centerRadius: 25,
+    maxRadius: 14,
+  }
+  for (let frame = 0; frame < 6; frame++) {
+    expect(
+      tracker.process(changingContrastEye(65), 96, 48, 0, frame * 40, options)
+        .pupil
+    ).not.toBeNull()
+  }
+  const centers: number[] = []
+  for (let frame = 6; frame < 10; frame++) {
+    const center = 48 + (frame - 6) * 0.4
+    const result = tracker.process(
+      changingContrastEye(10, true, center),
+      96,
+      48,
+      0,
+      frame * 40,
+      options
+    )
+    expect(result.pupil).not.toBeNull()
+    expect(
+      Math.hypot(result.pupil!.center[0] - center, result.pupil!.center[1] - 23)
+    ).toBeLessThan(2)
+    expect(result.pupil!.major).toBeGreaterThan(8)
+    centers.push(result.pupil!.center[0])
+  }
+  expect(centers.at(-1)! - centers[0]!).toBeGreaterThan(0.5)
+  const blank = tracker.process(
+    new Uint8Array(96 * 48).fill(175),
+    96,
+    48,
+    0,
+    500,
+    options
+  )
+  expect(blank.pupil).toBeNull()
+})
 test("automatic full-face IR tracks a faint moving pupil without a manual cutoff", () => {
   const tracker = new IrEyeTracker(cv)
   for (let i = 0; i < 12; i++) {

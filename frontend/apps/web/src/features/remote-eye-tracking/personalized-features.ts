@@ -1,5 +1,6 @@
 import { normalizeHeadPlaneEyeOffsets } from "./face-perspective"
 import { rotateHeadVector } from "../eye-tracking/head-tracking/head-geometry"
+import { irPerspectiveFeatures, IR_PERSPECTIVE_VERSION } from "./ir-perspective"
 import {
   RGB_EMBEDDING_SIZE,
   RGB_EMBEDDING_VERSION,
@@ -13,6 +14,9 @@ import type {
 export function personalizedFeatureVersion(
   kind: PersonalizedInputKind
 ): string {
+  if (kind === "binocular-perspective") {
+    return IR_PERSPECTIVE_VERSION
+  }
   if (kind === "binocular-camera") {
     return "binocular-camera-plane-v1"
   }
@@ -30,7 +34,11 @@ export function personalizedFeatureCount(kind: PersonalizedInputKind): number {
 }
 
 export function isBinocularInput(kind: PersonalizedInputKind): boolean {
-  return kind === "binocular" || kind === "binocular-camera"
+  return (
+    kind === "binocular" ||
+    kind === "binocular-camera" ||
+    kind === "binocular-perspective"
+  )
 }
 
 /** Keep pose separate from normalized ocular geometry; head-relative gaze alone is insufficient. */
@@ -83,6 +91,9 @@ export function personalizedFeatures(
       return null
     }
     offsets = feature.slice(0, 4)
+  }
+  if (kind === "binocular-perspective") {
+    return irPerspectiveFeatures(observation)
   }
   if (kind === "binocular-camera") {
     const camera = observation.cameraOcularOffsets

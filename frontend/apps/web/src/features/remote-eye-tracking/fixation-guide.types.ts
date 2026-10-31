@@ -6,3 +6,8 @@ export type RemoteFixationSignal = {
   jitterLimit: number
   minimumMovement: number
 }
+
+export type RemoteFixationEstimate = {
+  point: Point
+  count?: number
+}

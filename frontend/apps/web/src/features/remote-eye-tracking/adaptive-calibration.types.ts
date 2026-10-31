@@ -1,5 +1,6 @@
 import type { BasePointFitIssue } from "./base-point-calibration.types"
 import type { CaptureViewport } from "./calibration-overlay.types"
+import type { IrSphereCalibrationDiagnostic } from "./ir-face-features.types"
 import type {
   CalibrationSample,
   Point,
@@ -21,6 +22,7 @@ export type AdaptiveCalibrationResult = {
   viewport: CaptureViewport
   headMovementLearned: boolean
   headCorrectionUpdated: boolean
+  sphereDiagnostic: IrSphereCalibrationDiagnostic | null
 }
 export type AdaptiveHeadCalibration = {
   model: RemoteCalibration

@@ -19,6 +19,8 @@ export type RgbFaceGeometry = {
   faceBox: Rect
   pose: HeadPose & { kind: "face"; yaw: number; pitch: number; roll: number }
   rotation: number[][]
+  /** Native canonical-face translation; no personal metric scale is implied. */
+  translation?: [number, number, number]
   legacyModelRotation: number[][]
   legacyModelScale: number
   quality: number

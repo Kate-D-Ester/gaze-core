@@ -1,11 +1,16 @@
 import { expect, test } from "bun:test"
 import {
   createAdaptiveCalibration,
+  createHeadCalibration,
   finishAdaptiveCapture,
   PERSONAL_TARGETS,
 } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
-import { predictRemoteGaze } from "../../apps/web/src/features/remote-eye-tracking/calibration"
+import {
+  fitPersonalizedCalibration,
+  predictRemoteGaze,
+} from "../../apps/web/src/features/remote-eye-tracking/calibration"
 import { fitJointRemoteMotion } from "../../apps/web/src/features/remote-eye-tracking/joint-motion-calibration"
+import { TargetCollector } from "../../apps/web/src/features/remote-eye-tracking/sample-collector"
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
 import {
   RGB_BASE_MODEL_VERSION,
@@ -126,6 +131,64 @@ function head(mode: RemoteMode): CalibrationSample[] {
   }))
 }
 const viewport = { width: 1280, height: 720 }
+
+test.each(["webcam", "mobile"] as const)(
+  "%s retains invalid head attempts when qualifying availability",
+  (mode) => {
+    const state = finishAdaptiveCapture(
+      createAdaptiveCalibration(mode, true),
+      grid(mode),
+      viewport
+    )
+    const collected = head(mode)
+    const missing = collected.map((sample) => ({
+      ...sample,
+      observation: {
+        ...sample.observation,
+        timestamp: sample.observation.timestamp + 6000,
+        feature: null,
+        quality: 0,
+        reason: "face-not-found",
+      },
+    }))
+    const completed = finishAdaptiveCapture(state, collected, viewport, [
+      ...collected,
+      ...missing,
+    ])
+    expect(completed.result!.headMovementLearned).toBe(false)
+    expect(completed.result!.headSamples).toHaveLength(240)
+  }
+)
+
+test("a recovered IR head hold fits only its current segment and retains all diagnostic attempts", () => {
+  const state = finishAdaptiveCapture(
+    createAdaptiveCalibration("ir", true),
+    grid("ir"),
+    viewport
+  )
+  const collector = new TargetCollector([0.5, 0.5], 0, 0, {
+    minimumSamples: 48,
+    minimumDurationMs: 6000,
+    maximumGapMs: 2000,
+  })
+  const attempts: CalibrationSample[] = []
+  for (let index = 0; index < 81; index++) {
+    const timestamp = index < 20 ? 800 + index * 100 : 6000 + (index - 20) * 100
+    const observation = reading([0.5, 0.5], motionAt(index), timestamp, "ir")
+    attempts.push({ target: [0.5, 0.5], targetId: 0, observation })
+    collector.add(observation, timestamp)
+  }
+  expect(collector.complete).toBe(true)
+  expect(collector.samples).toHaveLength(61)
+  const completed = finishAdaptiveCapture(
+    state,
+    collector.samples,
+    viewport,
+    attempts
+  )
+  expect(completed.result!.headMovementLearned).toBe(true)
+  expect(completed.result!.headSamples).toEqual(attempts)
+})
 
 test.each(["webcam", "mobile", "ir"] as RemoteMode[])(
   "%s jointly learns head motion without excessive gain or losing perimeter gaze",
@@ -343,7 +406,7 @@ function cameraPlaneReading(
   }
 }
 
-test("IR camera-plane compensation preserves perimeter gaze through combined yaw, pitch and roll", () => {
+test("stored legacy IR camera-plane compensation preserves perimeter gaze through combined yaw, pitch and roll", () => {
   const spatialSamples = PERSONAL_TARGETS.flatMap((target, targetId) =>
     Array.from({ length: 18 }, (_, index) => ({
       target,
@@ -355,11 +418,13 @@ test("IR camera-plane compensation preserves perimeter gaze through combined yaw
       ),
     }))
   )
-  const spatial = finishAdaptiveCapture(
-    createAdaptiveCalibration("ir", true),
+  const legacy = fitPersonalizedCalibration(
+    "ir",
     spatialSamples,
-    viewport
-  )
+    "binocular-camera"
+  )!
+  expect(isRemoteCalibration(JSON.parse(JSON.stringify(legacy)))).toBe(true)
+  const spatial = createHeadCalibration(legacy, spatialSamples)
   expect(spatial.phase).toBe("head")
   const motionSamples: CalibrationSample[] = Array.from(
     { length: 120 },

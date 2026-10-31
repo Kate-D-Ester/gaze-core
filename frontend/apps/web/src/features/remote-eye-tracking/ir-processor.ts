@@ -8,9 +8,12 @@ import {
   irEyeAperture,
   irEyeRegions,
   irEyeSearchBounds,
+  irFaceTrackingScale,
 } from "./ir-face-features"
 import { buildIrFeatures } from "./ir-features"
 import { buildTrackingVectors } from "./tracking-vectors"
+import { buildIrRigidFrame } from "./ir-perspective"
+import type { IrSphereObservation } from "./ir-face-features.types"
 import type {
   IrEyeFrame,
   IrFaceLocator,
@@ -139,10 +142,29 @@ export async function createIrProcessor(
             (eyeFrame.center[0] - roi.x) * scale,
             (eyeFrame.center[1] - roi.y) * scale,
           ] as Point,
-          scale: eyeFrame.span * scale,
+          scale: eyeFrame.trackingScale * scale,
           angle: eyeFrame.angle,
         }
       : undefined
+    const centerRegion = eyeFrame?.aperture.map(([x, y]): Point => [
+      (x - roi.x) * scale,
+      (y - roi.y) * scale,
+    ])
+    const recoveryOptions =
+      eyeFrame && eyeCoordinates
+        ? {
+            expectedCenter: eyeCoordinates.origin,
+            centerRadius:
+              Math.max(
+                6,
+                ...eyeFrame.aperture.map(([x, y]) =>
+                  Math.hypot(x - eyeFrame.center[0], y - eyeFrame.center[1])
+                )
+              ) * scale,
+            maxRadius: eyeFrame.span * 0.22 * scale,
+            centerRegion,
+          }
+        : undefined
     const detected = tracker.process(
       gray,
       width,
@@ -162,12 +184,10 @@ export async function createIrProcessor(
               (eyeFrame.search.center[1] - roi.y) * scale,
             ]
           : eyeCoordinates?.origin,
-        centerRegion: eyeFrame?.aperture.map(([x, y]) => [
-          (x - roi.x) * scale,
-          (y - roi.y) * scale,
-        ]),
+        centerRegion,
       },
-      eyeCoordinates
+      eyeCoordinates,
+      recoveryOptions
     )
     const scaleX = roi.width / width
     const scaleY = roi.height / height
@@ -232,6 +252,11 @@ export async function createIrProcessor(
           )
           if (geometry.valid) {
             pipeline = "face"
+            const trackingScale = irFaceTrackingScale(geometry, frame.width)
+            if (trackingScale === null) {
+              resetTracking()
+              return empty("IR head-reference scale unavailable")
+            }
             const regions = irEyeRegions(geometry, frame.width, frame.height)
             const observed = regions.map((region, i) => {
               const [a, b] = IR_EYE_CORNERS[i].map(
@@ -239,6 +264,7 @@ export async function createIrProcessor(
               )
               const span = Math.hypot(b[0] - a[0], b[1] - a[1])
               if (region.width < 24 || region.height < 24) {
+                eyeTrackers[i].resetRecovery()
                 return null
               }
               return measure(
@@ -250,6 +276,7 @@ export async function createIrProcessor(
                 {
                   center: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2],
                   span,
+                  trackingScale,
                   angle: Math.atan2(b[1] - a[1], b[0] - a[0]),
                   aperture: irEyeAperture(geometry, i),
                   search: irEyeSearchBounds(geometry, i),
@@ -263,12 +290,36 @@ export async function createIrProcessor(
             const glints = observed.flatMap((result) =>
               result?.glint ? [result.glint] : []
             )
+            const rigidFrame = buildIrRigidFrame(
+              geometry,
+              frame.width,
+              frame.height
+            )
+            const binocularGeometry: IrSphereObservation | undefined =
+              rigidFrame
+                ? {
+                    version: "ir-rigid-head-v2",
+                    headConfidence: geometry.quality,
+                    frame: rigidFrame,
+                    pupils: observed.map((result) =>
+                      result?.pupil
+                        ? {
+                            center: result.pupil.center,
+                            confidence:
+                              result.pupil.confidence *
+                              (result.detected.strongEvidence ? 1 : 0.6),
+                          }
+                        : null
+                    ) as IrSphereObservation["pupils"],
+                  }
+                : undefined
             const feedback = {
               eyes,
               glints,
               eyeRegions: regions,
               faceBox: geometry.faceBox,
               pose: geometry.pose,
+              binocularGeometry,
               vectors: buildTrackingVectors(
                 geometry,
                 pupils.map((pupil) => pupil?.center ?? null),
@@ -302,6 +353,7 @@ export async function createIrProcessor(
               processingMs: performance.now() - started,
             }
           }
+          eyeTrackers.forEach((tracker) => tracker.resetRecovery())
           if (pipeline === "face" || geometry.reason !== "face-not-found") {
             return empty(geometry.reason)
           }

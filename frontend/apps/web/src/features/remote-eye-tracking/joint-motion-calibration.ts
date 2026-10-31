@@ -9,6 +9,12 @@ import {
 } from "./calibration"
 import { collectRemoteHeadHold } from "./head-motion-calibration"
 import { isRemoteCalibration } from "./calibration-profile-adapter"
+import { fitIrSphereModel, inferIrSphereTarget } from "./ir-perspective"
+import type {
+  IrSphereModel,
+  IrSphereSample,
+  IrSphereCalibrationDiagnostic,
+} from "./ir-face-features.types"
 import {
   personalizedFeatures,
   personalizedFeatureVersion,
@@ -26,6 +32,198 @@ import type {
 
 const REGULARIZATION = [0.001, 0.01, 0.1, 1, 10]
 const MOTION_BLOCKS = 4
+
+function sphereSamples(samples: CalibrationSample[]): IrSphereSample[] | null {
+  const result: IrSphereSample[] = []
+  for (const sample of samples) {
+    const geometry = sample.observation.binocularGeometry
+    if (
+      sample.observation.source === "video" ||
+      geometry?.version !== "ir-rigid-head-v2" ||
+      !geometry.pupils[0] ||
+      !geometry.pupils[1]
+    ) {
+      return null
+    }
+    result.push({
+      target: sample.target,
+      frame: geometry.frame,
+      pupils: [geometry.pupils[0], geometry.pupils[1]],
+    })
+  }
+  return result
+}
+
+function sphereError(model: IrSphereModel, samples: IrSphereSample[]): number {
+  let squared = 0
+  for (const sample of samples) {
+    const prediction = inferIrSphereTarget(model, sample.frame, sample.pupils)
+    if (!prediction || prediction.reprojectionError > 1.5) {
+      return Infinity
+    }
+    squared +=
+      (prediction.point[0] - sample.target[0]) ** 2 +
+      (prediction.point[1] - sample.target[1]) ** 2
+  }
+  return squared / samples.length
+}
+
+/** Only raw head-hold evidence enters fitting. Its known center label is reserved
+ * for scoring; otherwise the center target fold would leak its answer. */
+function scoreSphereMapping(
+  baseline: RemoteCalibration,
+  grid: CalibrationSample[],
+  motion: CalibrationSample[],
+  baselineBlocks: number[],
+  observedAxes: number[],
+  durationMs: number,
+  screenAspect: number,
+  report?: (diagnostic: IrSphereCalibrationDiagnostic) => void
+): RemoteCalibration | null {
+  if (
+    baseline.mode !== "ir" ||
+    baseline.inputKind !== "binocular-perspective"
+  ) {
+    return null
+  }
+  const spatial = sphereSamples(grid)
+  const hold = sphereSamples(motion)
+  if (!spatial || !hold) {
+    report?.({ status: "head-reference-unavailable" })
+    return null
+  }
+  const unlabeled = (samples: IrSphereSample[]) =>
+    samples.map(({ frame, pupils }) => ({ frame, pupils }))
+  let lastDiagnostic: IrSphereCalibrationDiagnostic = {
+    status: "unobservable-geometry",
+  }
+  const fit = (
+    grid: IrSphereSample[],
+    motion: IrSphereSample[],
+    stage: IrSphereCalibrationDiagnostic["stage"]
+  ) => {
+    const model = fitIrSphereModel(
+      grid,
+      screenAspect,
+      unlabeled(motion),
+      (value) => {
+        lastDiagnostic = { ...value, stage }
+      }
+    )
+    if (!model) {
+      report?.(lastDiagnostic)
+    }
+    return model
+  }
+  const keys = [...new Set(spatial.map((s) => s.target.join(",")))]
+  const spatialErrors: number[] = []
+  for (const key of keys) {
+    const model = fit(
+      spatial.filter((s) => s.target.join(",") !== key),
+      hold,
+      "spatial-fold"
+    )
+    if (!model) {
+      return null
+    }
+    const error = sphereError(
+      model,
+      spatial.filter((s) => s.target.join(",") === key)
+    )
+    if (Math.sqrt(error) > 0.06) {
+      report?.({
+        ...lastDiagnostic,
+        status: "spatial-validation",
+        spatialScreenRms: Number.isFinite(error) ? Math.sqrt(error) : undefined,
+      })
+      return null
+    }
+    spatialErrors.push(error)
+  }
+  const spatialRms = Math.sqrt(mean(spatialErrors))
+  if (
+    spatialRms > 0.04 ||
+    spatialRms > baseline.crossValidationError * 1.05 + 0.002
+  ) {
+    report?.({
+      ...lastDiagnostic,
+      status: "spatial-validation",
+      spatialScreenRms: spatialRms,
+    })
+    return null
+  }
+  const motionErrors: number[] = []
+  for (let block = 0; block < MOTION_BLOCKS; block++) {
+    const start = Math.floor((block * hold.length) / MOTION_BLOCKS)
+    const end = Math.floor(((block + 1) * hold.length) / MOTION_BLOCKS)
+    const model = fit(
+      spatial,
+      [...hold.slice(0, start), ...hold.slice(end)],
+      "motion-fold"
+    )
+    if (!model) {
+      return null
+    }
+    const error = sphereError(model, hold.slice(start, end))
+    if (
+      Math.sqrt(error) > 0.04 ||
+      Math.sqrt(error) > Math.sqrt(baselineBlocks[block]!) * 1.05 + 0.002
+    ) {
+      report?.({
+        ...lastDiagnostic,
+        status: "motion-validation",
+        motionScreenRms: Number.isFinite(error) ? Math.sqrt(error) : undefined,
+      })
+      return null
+    }
+    motionErrors.push(error)
+  }
+  const motionRms = Math.sqrt(mean(motionErrors))
+  const baselineMotionRms = Math.sqrt(mean(baselineBlocks))
+  if (
+    motionRms > baselineMotionRms * 0.75 ||
+    baselineMotionRms - motionRms < 0.003
+  ) {
+    report?.({
+      ...lastDiagnostic,
+      status: "no-motion-improvement",
+      spatialScreenRms: spatialRms,
+      motionScreenRms: motionRms,
+    })
+    return null
+  }
+  const sphereModel = fit(spatial, hold, "final-fit")
+  if (!sphereModel) {
+    return null
+  }
+  const model: RemoteCalibration = {
+    ...baseline,
+    sphereModel,
+    headCorrection: undefined,
+    ...createRemotePoseSupport([...grid, ...motion]),
+    crossValidationError: spatialRms,
+    motionFit: {
+      version: "joint-motion-v1",
+      spatialRms,
+      motionRms,
+      baselineMotionRms,
+      observedAxes,
+      sampleCount: motion.length,
+      durationMs,
+    },
+  }
+  if (!isRemoteCalibration(model)) {
+    report?.({ ...lastDiagnostic, status: "invalid-input" })
+    return null
+  }
+  report?.({
+    ...lastDiagnostic,
+    status: "accepted",
+    spatialScreenRms: spatialRms,
+    motionScreenRms: motionRms,
+  })
+  return model
+}
 
 function mean(values: number[]): number {
   return values.reduce((sum, value) => sum + value, 0) / values.length
@@ -107,7 +305,11 @@ function transformedReadings(
     }
     transformed.push({
       ...sample,
-      observation: { ...sample.observation, feature },
+      observation: {
+        ...sample.observation,
+        feature,
+        featureVersion: personalizedFeatureVersion(kind),
+      },
     })
   }
   return transformed
@@ -227,10 +429,17 @@ function scoreMapping(
 export function fitJointRemoteMotion(
   baseline: RemoteCalibration,
   input: CalibrationSample[],
-  head: CalibrationSample[]
+  head: CalibrationSample[],
+  screenAspect?: number,
+  report?: (diagnostic: IrSphereCalibrationDiagnostic) => void
 ): RemoteCalibration | null {
+  const reportSphere =
+    baseline.mode === "ir" && baseline.inputKind === "binocular-perspective"
+      ? report
+      : undefined
   const hold = collectRemoteHeadHold(baseline, head)
   if (!hold) {
+    reportSphere?.({ status: "capture-unusable" })
     return null
   }
   const grid = input.filter(
@@ -246,6 +455,7 @@ export function fitJointRemoteMotion(
       (sample) => predictRemoteGaze(baseline, sample.observation) === null
     )
   ) {
+    reportSphere?.({ status: "capture-unusable" })
     return null
   }
   const motion = hold.samples
@@ -267,8 +477,29 @@ export function fitJointRemoteMotion(
       )
     )
   }
-  const kinds: (PersonalizedInputKind | null)[] = [null]
-  if (baseline.poseKind === "face") {
+  if (screenAspect !== undefined) {
+    const spherical = scoreSphereMapping(
+      baseline,
+      grid,
+      motion,
+      baselineBlocks,
+      hold.observedAxes,
+      hold.durationMs,
+      screenAspect,
+      reportSphere
+    )
+    if (spherical) {
+      return spherical
+    }
+  }
+  // A failed retry must not reinterpret a frozen 3D model as a 2D ridge map.
+  if (baseline.sphereModel) {
+    return null
+  }
+  let kinds: (PersonalizedInputKind | null)[] = [null]
+  if (baseline.inputKind === "binocular-perspective") {
+    kinds = ["binocular-perspective"]
+  } else if (baseline.poseKind === "face") {
     kinds.push(baseline.mode === "ir" ? "binocular" : "appearance")
     if (baseline.mode === "ir") {
       kinds.push("binocular-camera")
@@ -322,5 +553,7 @@ export function fitJointRemoteMotion(
 export function hasRemoteHeadCompensation(
   model: RemoteCalibration | null | undefined
 ): boolean {
-  return Boolean(model?.motionFit || model?.headCorrection)
+  return Boolean(
+    model?.sphereModel || model?.motionFit || model?.headCorrection
+  )
 }

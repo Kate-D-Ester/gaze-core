@@ -27,9 +27,16 @@ test.each([
   [false, "fixture-ir", "IR webcam-based eye tracker"],
   [true, "fixture-mobile", "Mobile eye tracker"],
   [true, "fixture-webcam-head", "Webcam-based eye tracker", true],
+  [false, "fixture-ir-partial", "IR webcam-based eye tracker", false, true],
 ] as const)(
   "unified capture, independent accuracy, and resize recovery (network readings: %p, camera identity: %p)",
-  async (networkReadings, cameraId, modeTitle, includeHeadMovement = false) => {
+  async (
+    networkReadings,
+    cameraId,
+    modeTitle,
+    includeHeadMovement = false,
+    partialIrPupils = false
+  ) => {
     const reloadProfile = networkReadings && cameraId === "fixture-webcam"
     const cancelValidationPrompt = cameraId === "fixture-ir"
     window.localStorage.clear()
@@ -42,6 +49,8 @@ test.each([
     let gazeError = 0
     let missingEyes = false
     let collectHeadMotion = true
+    let observedFrames = 0
+    let injectPartialPupils = partialIrPupils
     const frames = new Map<number, FrameRequestCallback>()
     const originalNow = performance.now
     const originalRequest = globalThis.requestAnimationFrame,
@@ -164,6 +173,7 @@ test.each([
         close: () => {},
       })) as typeof createImageBitmap
       const makeObservation = (): RemoteObservation => {
+        observedFrames++
         const dot = host.querySelector<HTMLDivElement>(".remote-target")
         const target = dot
           ? [parseFloat(dot.style.left) / 100, parseFloat(dot.style.top) / 100]
@@ -219,7 +229,7 @@ test.each([
               basePoint
             ) ?? []
         }
-        return {
+        const observation: RemoteObservation = {
           timestamp: clock,
           width: 640,
           height: 480,
@@ -242,6 +252,32 @@ test.each([
           method: "Simulated processor boundary",
           processingMs: 1,
         }
+        if (injectPartialPupils && dot && observedFrames % 5 === 0) {
+          observation.feature = null
+          observation.quality = 0
+          observation.reason =
+            "Pupil not clear. Move closer or adjust IR lighting."
+          observation.eyes = [{ center: [100, 100], radius: 6 }]
+          observation.eyeRegions = [
+            { x: 70, y: 80, width: 60, height: 40 },
+            { x: 170, y: 80, width: 60, height: 40 },
+          ]
+          observation.vectors = {
+            coordinateSpace: "camera-image-x-right-y-down-z-toward-camera",
+            face: null,
+            leftEye: null,
+            rightEye: {
+              side: "right",
+              source: "ir-pupil",
+              origin: [100, 100],
+              center: [100, 100],
+              eyeWidth: 50,
+              local: [0, 0],
+              camera: [0, 0],
+            },
+          }
+        }
+        return observation
       }
       class TestWorker {
         onmessage: ((event: MessageEvent) => void) | null = null
@@ -347,6 +383,9 @@ test.each([
           )
         ) {
           validationPromptShown = true
+          // The fault-injection case covers initial IR setup. Later assertions
+          // exercise live actions that intentionally require a clear reading.
+          injectPartialPupils = false
           expect(
             host.querySelector(".eye-calibration-welcome h2")?.textContent
           ).toBe("Validation test")

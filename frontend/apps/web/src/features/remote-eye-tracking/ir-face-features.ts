@@ -9,6 +9,17 @@ import type { RgbFaceGeometry } from "./rgb-features.types"
 import { EYE_CANTHI, measureEyeMovement } from "./tracking-vectors"
 import type { IrFeatureStrategy } from "./ir-face-features.types"
 export const IR_EYE_CORNERS = EYE_CANTHI
+/** Isotropic camera scale for pupil history; projected eye width also changes with yaw. */
+export function irFaceTrackingScale(
+  geometry: RgbFaceGeometry,
+  width: number
+): number | null {
+  const foreshortening = Math.cos(geometry.pose.yaw)
+  const scale = (geometry.pose.scale * width) / foreshortening
+  return foreshortening >= 0.5 && Number.isFinite(scale) && scale > 0
+    ? scale
+    : null
+}
 const LIDS = [
   [158, 160, 144, 153],
   [385, 387, 373, 380],

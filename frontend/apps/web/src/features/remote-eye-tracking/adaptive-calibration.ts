@@ -25,6 +25,7 @@ import {
 import type { CalibrationComparisonOptions } from "./calibration-comparison.types"
 import type { AdaptiveCalibrationState } from "./adaptive-calibration.types"
 import type { CaptureViewport } from "./calibration-overlay.types"
+import type { IrSphereCalibrationDiagnostic } from "./ir-face-features.types"
 import type {
   CalibrationSample,
   PersonalizedInputKind,
@@ -107,7 +108,8 @@ function replaceRecapturedHolds(
 
 function fitFeatureCalibration(
   mode: RemoteMode,
-  training: CalibrationSample[]
+  training: CalibrationSample[],
+  kind?: PersonalizedInputKind
 ): BasePointFitResult {
   const usable = training.filter(
     (sample) =>
@@ -134,7 +136,12 @@ function fitFeatureCalibration(
   if (missing.length > 0) {
     return { model: null, issue: "missing-readings", retryTargets: missing }
   }
-  const model = fitRemoteCalibration(mode, usable)
+  let model: RemoteCalibration | null
+  if (kind) {
+    model = fitPersonalizedCalibration(mode, usable, kind)
+  } else {
+    model = fitRemoteCalibration(mode, usable)
+  }
   if (!model) {
     return {
       model: null,
@@ -199,6 +206,18 @@ function fitSpatialCalibration(
   mode: RemoteMode,
   training: CalibrationSample[]
 ): BasePointFitResult {
+  if (
+    mode === "ir" &&
+    training.some(
+      (sample) =>
+        sample.observation.pose?.kind === "face" &&
+        sample.observation.cameraOcularOffsets?.length === 4 &&
+        [14, 29].includes(sample.observation.feature?.length ?? 0) &&
+        sample.observation.baseModelVersion === undefined
+    )
+  ) {
+    return fitFeatureCalibration(mode, training, "binocular-perspective")
+  }
   const existing = fitExistingSpatialCalibration(mode, training)
   if (existing.issue && existing.issue !== "insufficient-response") {
     return existing
@@ -263,7 +282,8 @@ function complete(
   model: RemoteCalibration,
   viewport: CaptureViewport,
   headSamples: CalibrationSample[] = [],
-  headCorrectionUpdated = false
+  headCorrectionUpdated = false,
+  sphereDiagnostic: IrSphereCalibrationDiagnostic | null = null
 ): AdaptiveCalibrationState {
   return {
     ...state,
@@ -276,6 +296,7 @@ function complete(
       viewport,
       headMovementLearned: hasRemoteHeadCompensation(model),
       headCorrectionUpdated,
+      sphereDiagnostic,
       accuracyVerified: false,
       validation: null,
     },
@@ -311,13 +332,30 @@ export function finishAdaptiveCapture(
   if (!state.candidate) {
     return state
   }
+  // The collector can restart after a long outage. Fit only its retained time
+  // segment, including invalid attempts inside it; keep the full log for export.
+  const firstTimestamp = collected[0]?.observation.timestamp ?? Infinity
+  const lastTimestamp = collected.at(-1)?.observation.timestamp ?? -Infinity
+  let headAttempts = attempts
+  if (state.mode === "ir") {
+    headAttempts = attempts.filter(
+      (sample) =>
+        sample.observation.timestamp >= firstTimestamp &&
+        sample.observation.timestamp <= lastTimestamp
+    )
+  }
+  let sphereDiagnostic: IrSphereCalibrationDiagnostic | null = null
   let corrected = fitJointRemoteMotion(
     state.candidate,
     state.training,
-    attempts
+    headAttempts,
+    viewport.width / viewport.height,
+    (value) => {
+      sphereDiagnostic = value
+    }
   )
   if (!corrected && !state.candidate.motionFit) {
-    corrected = fitRemoteHeadCorrection(state.candidate, attempts)
+    corrected = fitRemoteHeadCorrection(state.candidate, headAttempts)
   }
   // A missing/unhelpful motion hold cannot erase a completed spatial calibration.
   return complete(
@@ -325,6 +363,7 @@ export function finishAdaptiveCapture(
     corrected ?? state.candidate,
     viewport,
     attempts.slice(),
-    corrected !== null
+    corrected !== null,
+    sphereDiagnostic
   )
 }
