@@ -39,7 +39,17 @@ export const cameraRuntime: CameraRuntime = {
     }
     return getNativeModule().requestPermission(sourceId)
   },
-  openSource: (role, source) => getNativeModule().openSource(role, source),
+  openSource: (role, source) => {
+    const runtime = getNativeModule()
+    if (typeof runtime.openSource !== "function") {
+      return Promise.reject(
+        new Error(
+          "This GazeCore Scene build is out of date. Install the latest development APK, then reconnect the camera.",
+        ),
+      )
+    }
+    return runtime.openSource(role, source)
+  },
   canOpenPair: (eye, scene) => getNativeModule().canOpenPair(eye, scene),
   openPair: (input) => getNativeModule().openPair(input),
   close: () => getNativeModule().close(),
