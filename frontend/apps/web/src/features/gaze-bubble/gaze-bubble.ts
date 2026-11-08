@@ -1,5 +1,5 @@
 import type { Point } from "../eye-tracking/eye-tracking.types"
-import { AdaptiveGazeFilter } from "./adaptive-gaze-filter"
+import { AdaptiveGazeFilter, StableGazeFilter } from "./adaptive-gaze-filter"
 import type {
   GazeBubbleOptions,
   GazeBubbleProfile,
@@ -18,7 +18,6 @@ const REMOTE_MAX_AGE_MS = 1000
 const MAX_DIAMETER_PX = 300
 const WINDOW_MS = 160
 const STABLE_MS = 120
-const MAX_GAP_MS = 150
 
 /** Age is always measured from the original source timestamp, including replay. */
 export function getGazeBubbleMaxAge(
@@ -45,6 +44,27 @@ function outsideView(point: Point) {
   return point.some((value) => value < 0 || value > 1)
 }
 
+/** Keep fresh estimates visible. An edge cursor is a display hint, never a gaze measurement. */
+export function getGazeCursorPlacement(
+  bubble: GazeBubbleState,
+  width: number,
+  height: number
+): { point: Point; edge: boolean } {
+  if (!outsideView(bubble.center)) {
+    return { point: bubble.center, edge: false }
+  }
+  const inset = Math.min(16, width / 2, height / 2)
+  return {
+    point: [
+      Math.max(inset, Math.min(width - inset, bubble.center[0] * width)) /
+        width,
+      Math.max(inset, Math.min(height - inset, bubble.center[1] * height)) /
+        height,
+    ],
+    edge: true,
+  }
+}
+
 /** Edge location is display geometry only, never a substituted gaze coordinate. */
 export function getGazeEdgeIndicator(
   bubble: GazeBubbleState,
@@ -54,7 +74,7 @@ export function getGazeEdgeIndicator(
   if (!bubble.outside) {
     return null
   }
-  const point = outsideView(bubble.rawPoint) ? bubble.rawPoint : bubble.center
+  const point = outsideView(bubble.center) ? bubble.center : bubble.rawPoint
   const direction = point.map((value) => {
     if (value < 0) {
       return -1
@@ -124,6 +144,7 @@ export class GazeBubbleProcessor {
   private stabilize = true
   private profile: GazeBubbleProfile | undefined
   private adaptive = new AdaptiveGazeFilter()
+  private remoteStable = new StableGazeFilter()
 
   reset() {
     this.history = []
@@ -132,6 +153,7 @@ export class GazeBubbleProcessor {
     this.pending = null
     this.stable = false
     this.adaptive.reset()
+    this.remoteStable.reset()
   }
 
   update(
@@ -188,10 +210,10 @@ export class GazeBubbleProcessor {
     if (
       this.previous &&
       (sample.timestamp < this.previous.timestamp ||
-        now - this.previous.timestamp > maxAge ||
-        sample.timestamp - this.previous.timestamp >
-          (options.profile ? REMOTE_MAX_AGE_MS : MAX_GAP_MS))
+        now - this.previous.timestamp > maxAge)
     ) {
+      // Use the same source-age limit as visibility. A missed exposure on a
+      // 7.5-FPS camera must not reset a fixation that is still fresh.
       this.reset()
     }
     const current: PixelSample = {
@@ -231,6 +253,13 @@ export class GazeBubbleProcessor {
   }
 
   private advance(current: PixelSample, options: GazeBubbleOptions) {
+    if (options.profile === "remote-stable") {
+      this.center = this.remoteStable.advance(
+        current,
+        Math.min(options.width, options.height)
+      )
+      return
+    }
     if (options.profile === "remote-adaptive") {
       this.center = this.adaptive.advance(
         current,

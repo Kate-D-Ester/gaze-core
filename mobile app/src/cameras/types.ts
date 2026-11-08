@@ -6,7 +6,7 @@ export type CameraMode = {
   width: number
   height: number
   fps: number
-  format?: "mjpeg" | "yuyv" | "camera"
+  format?: "mjpeg" | "yuyv" | "camera" | "camera-yuv" | "camera-jpeg"
 }
 
 export type CameraSource = {
@@ -23,6 +23,26 @@ export type MjpegStreamInfo = {
   url: string
   port: number
 }
+
+export type MjpegStreamSelection = {
+  source: CameraSource
+  mode: CameraMode
+}
+
+export type MjpegStreamStatus = {
+  sourceId: string
+  label: string
+  requestedMode: CameraMode
+  actualMode?: CameraMode
+  status: CameraSourceStatus
+  url: string | null
+  error?: string
+}
+
+export type CaptureJobState =
+  | { mode: "idle" }
+  | { mode: "eye-tracking"; recording: boolean; sessionId: string | null }
+  | { mode: "mjpeg"; streams: MjpegStreamStatus[] }
 
 export type CameraSourceStatus =
   | "available"
@@ -89,6 +109,7 @@ export type SceneObservation = {
 }
 
 export type CameraRuntimeEvent =
+  | { type: "capture-job"; state: CaptureJobState }
   | {
       type: "source-state"
       role: CameraRole
@@ -111,6 +132,13 @@ export type CameraRuntimeEvent =
   | { type: "scene-observation"; observation: SceneObservation }
   | { type: "mjpeg-clients"; count: number }
   | {
+      type: "capture-gap"
+      phase: "paused" | "resumed"
+      mode: "eye-tracking" | "mjpeg"
+      durationMs?: number
+      timestamp: number
+    }
+  | {
       type: "recording-stopped"
       sessionId: string | null
       reason: string
@@ -129,6 +157,12 @@ export type CameraRuntimeEvent =
 export type CameraRuntime = {
   discoverSources(): Promise<CameraSource[]>
   getCameraModes(sourceId: string): Promise<CameraMode[]>
+  getCaptureJob(): Promise<CaptureJobState>
+  startMjpegBatch(selections: MjpegStreamSelection[]): Promise<MjpegStreamStatus[]>
+  stopMjpegBatch(): Promise<void>
+  appendRecordingBatch(sessionId: string, batchJson: string): Promise<void>
+  loadRecordingSession(sessionId: string): Promise<string | null>
+  requestBackgroundPermission(): Promise<boolean>
   requestPermission(sourceId: string): Promise<boolean>
   openSource(role: CameraRole, source: CameraSource): Promise<void>
   startMjpegServer(): Promise<MjpegStreamInfo>
@@ -139,9 +173,9 @@ export type CameraRuntime = {
     scene: CameraSource,
   ): Promise<{ supported: boolean; reason?: string }>
   openPair(input: { eye: CameraSource; scene: CameraSource }): Promise<void>
-  close(): Promise<void>
+  close(reason?: string): Promise<void>
   captureSceneSnapshot(sessionId: string): Promise<string>
-  startRecording(sessionId: string): Promise<{ sessionId: string; mimeType: string; startedAtMs?: number; startedAtNs?: number }>
+  startRecording(sessionId: string, metadataJson: string): Promise<{ sessionId: string; mimeType: string; startedAtMs?: number; startedAtNs?: number }>
   stopRecording(reason?: string): Promise<VideoArtifact[]>
   subscribe(listener: (event: CameraRuntimeEvent) => void): () => void
 }

@@ -1,7 +1,9 @@
 import type { Ellipse } from "../eye-tracking/eye-tracking.types"
+import { pointInPolygon } from "../eye-tracking/geometry"
 import { loadOpenCv } from "../eye-tracking/opencv"
 import { createLandmarker } from "./face-landmarker"
-import { IrEyeTracker } from "./ir-eye-tracker"
+import { IrBinocularPupilRefiner, IrEyeTracker } from "./ir-eye-tracker"
+import type { IrPupilRefinementEye } from "./ir-eye-tracker"
 import {
   buildIrFaceFeatures,
   IR_EYE_CORNERS,
@@ -94,22 +96,17 @@ export async function createIrProcessor(
   }
   const closeup = new IrEyeTracker(cv)
   const eyeTrackers = [new IrEyeTracker(cv), new IrEyeTracker(cv)]
+  const pupilRefiner = new IrBinocularPupilRefiner()
   const resetTracking = () => {
     closeup.reset()
     eyeTrackers.forEach((eye) => eye.reset())
+    pupilRefiner.reset()
   }
   let regionKey = ""
   let disposed = false
   let lastTimestamp = -Infinity
   let pipeline: "face" | "closeup" | null = null
-  function measure(
-    frame: ImageBitmap,
-    roi: Rect,
-    timestamp: number,
-    threshold: number,
-    tracker: IrEyeTracker,
-    eyeFrame?: IrEyeFrame
-  ) {
+  function readPatch(frame: ImageBitmap, roi: Rect) {
     const scale = Math.min(
       1,
       maxProcessingDimension / Math.max(roi.width, roi.height)
@@ -136,6 +133,30 @@ export async function createIrProcessor(
         0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2]
       )
     }
+    return {
+      gray,
+      width,
+      height,
+      x: roi.x,
+      y: roi.y,
+      scaleX: roi.width / width,
+      scaleY: roi.height / height,
+    }
+  }
+  function measure(
+    frame: ImageBitmap,
+    roi: Rect,
+    timestamp: number,
+    threshold: number,
+    tracker: IrEyeTracker,
+    eyeFrame?: IrEyeFrame
+  ) {
+    const patch = readPatch(frame, roi)
+    const { gray, width, height, scaleX, scaleY } = patch
+    const scale = Math.min(
+      1,
+      maxProcessingDimension / Math.max(roi.width, roi.height)
+    )
     const eyeCoordinates = eyeFrame
       ? {
           origin: [
@@ -189,8 +210,6 @@ export async function createIrProcessor(
       eyeCoordinates,
       recoveryOptions
     )
-    const scaleX = roi.width / width
-    const scaleY = roi.height / height
     const pupil: Ellipse | null = detected.pupil
       ? {
           ...detected.pupil,
@@ -205,7 +224,7 @@ export async function createIrProcessor(
     const glint: Point | null = detected.glint
       ? [roi.x + detected.glint[0] * scaleX, roi.y + detected.glint[1] * scaleY]
       : null
-    return { detected, pupil, glint }
+    return { detected, pupil, glint, patch, eyeFrame }
   }
   return {
     async process(frame, timestamp, settings) {
@@ -283,6 +302,83 @@ export async function createIrProcessor(
                 }
               )
             })
+            const rawCenters = observed.map(
+              (result) => result?.pupil?.center ?? null
+            ) as [Point | null, Point | null]
+            const corrected: [boolean, boolean] = [false, false]
+            if (settings.threshold === 0) {
+              const refinementEyes = observed.map(
+                (result): IrPupilRefinementEye | null => {
+                  if (!result?.pupil || !result.eyeFrame) {
+                    return null
+                  }
+                  return {
+                    center: result.pupil.center,
+                    radius: result.pupil.major,
+                    strongEvidence: result.detected.strongEvidence === true,
+                    polarity: result.detected.polarity,
+                    origin: result.eyeFrame.center,
+                    span: result.eyeFrame.span,
+                    angle: result.eyeFrame.angle,
+                  }
+                }
+              ) as [IrPupilRefinementEye | null, IrPupilRefinementEye | null]
+              const centers = pupilRefiner.refine(
+                refinementEyes,
+                timestamp,
+                (index, padding) => {
+                  const result = observed[index]
+                  if (!result) {
+                    return null
+                  }
+                  if (padding === 0) {
+                    return result.patch
+                  }
+                  const region = regions[index]
+                  const x = Math.max(0, region.x - padding)
+                  const y = Math.max(0, region.y - padding)
+                  try {
+                    return readPatch(frame, {
+                      x,
+                      y,
+                      width:
+                        Math.min(
+                          frame.width,
+                          region.x + region.width + padding
+                        ) - x,
+                      height:
+                        Math.min(
+                          frame.height,
+                          region.y + region.height + padding
+                        ) - y,
+                    })
+                  } catch {
+                    // Optional refinement must not erase fresh native pupil measurements.
+                    return null
+                  }
+                }
+              )
+              for (const index of [0, 1] as const) {
+                const result = observed[index]
+                const center = centers[index]
+                if (
+                  result?.pupil &&
+                  result.eyeFrame &&
+                  center &&
+                  center.every(Number.isFinite) &&
+                  pointInPolygon(center, result.eyeFrame.aperture) &&
+                  Math.hypot(
+                    center[0] - result.pupil.center[0],
+                    center[1] - result.pupil.center[1]
+                  ) > 0
+                ) {
+                  result.pupil = { ...result.pupil, center }
+                  corrected[index] = true
+                }
+              }
+            } else {
+              pupilRefiner.reset()
+            }
             const pupils = observed.map((result) => result?.pupil ?? null)
             const eyes = pupils
               .filter((p): p is Ellipse => p !== null)
@@ -320,6 +416,16 @@ export async function createIrProcessor(
               faceBox: geometry.faceBox,
               pose: geometry.pose,
               binocularGeometry,
+              irPupilRefinement: {
+                rawCenters,
+                corrected,
+                strongEvidence: observed.map(
+                  (result) => result?.detected.strongEvidence === true
+                ) as [boolean, boolean],
+                polarity: observed.map(
+                  (result) => result?.detected.polarity ?? null
+                ) as ["dark" | "bright" | null, "dark" | "bright" | null],
+              },
               vectors: buildTrackingVectors(
                 geometry,
                 pupils.map((pupil) => pupil?.center ?? null),
@@ -354,6 +460,7 @@ export async function createIrProcessor(
             }
           }
           eyeTrackers.forEach((tracker) => tracker.resetRecovery())
+          pupilRefiner.reset()
           if (pipeline === "face" || geometry.reason !== "face-not-found") {
             return empty(geometry.reason)
           }

@@ -18,14 +18,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 class NetworkStreamFeed(
   private val context: Context,
   private val streamUrl: String,
-  private val surface: Surface,
+  surface: Surface,
   private val onFrame: () -> Unit,
   private val onDimensions: (Int, Int) -> Unit,
   private val onRetry: (String) -> Unit,
   private val onFailure: (String) -> Unit,
+  private val onJpegFrame: (ByteArray, Int, Int) -> Unit,
 ) : CameraFeed {
   private val stopped = AtomicBoolean(false)
   private val mainHandler = Handler(Looper.getMainLooper())
+  @Volatile private var surface: Surface? = surface
+  @Volatile private var mjpegSourceActive = false
   @Volatile private var connection: HttpURLConnection? = null
   @Volatile private var player: MediaPlayer? = null
   @Volatile private var lastDimensions: Pair<Int, Int>? = null
@@ -63,6 +66,7 @@ class NetworkStreamFeed(
           }
           val contentType = response.contentType.orEmpty().lowercase()
           if (contentType.contains("multipart/x-mixed-replace")) {
+            mjpegSourceActive = true
             readMjpegFrames(response.inputStream)
             throw IllegalStateException("The MJPEG stream ended.")
           }
@@ -101,19 +105,8 @@ class NetworkStreamFeed(
         ?: continue
       try {
         reportDimensions(bitmap.width, bitmap.height)
-        val canvas = surface.lockCanvas(null)
-        try {
-          canvas.drawColor(android.graphics.Color.BLACK)
-          canvas.drawBitmap(
-            bitmap,
-            null,
-            RectF(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat()),
-            null,
-          )
-        } finally {
-          surface.unlockCanvasAndPost(canvas)
-        }
-        onFrame()
+        drawPreviewFrame(bitmap)
+        onJpegFrame(frame, bitmap.width, bitmap.height)
       } finally {
         bitmap.recycle()
       }
@@ -180,6 +173,24 @@ class NetworkStreamFeed(
     }
   }
 
+  @Synchronized
+  fun detachPreview(): Boolean {
+    if (!mjpegSourceActive || stopped.get()) return false
+    val previous = surface
+    surface = null
+    runCatching { previous?.release() }
+    return true
+  }
+
+  @Synchronized
+  fun attachPreview(nextSurface: Surface): Boolean {
+    if (stopped.get() || !mjpegSourceActive) return false
+    val previous = surface
+    surface = nextSurface
+    runCatching { previous?.release() }
+    return true
+  }
+
   private fun reportDimensions(width: Int, height: Int) {
     if (width <= 0 || height <= 0) return
     val dimensions = width to height
@@ -189,8 +200,32 @@ class NetworkStreamFeed(
     }
   }
 
-  override fun close() {
-    if (!stopped.compareAndSet(false, true)) return
+  @Synchronized
+  private fun drawPreviewFrame(bitmap: android.graphics.Bitmap) {
+    val outputSurface = surface ?: return
+    try {
+      val canvas = outputSurface.lockCanvas(null)
+      try {
+        canvas.drawColor(android.graphics.Color.BLACK)
+        canvas.drawBitmap(
+          bitmap,
+          null,
+          RectF(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat()),
+          null,
+        )
+      } finally {
+        outputSurface.unlockCanvasAndPost(canvas)
+      }
+    } catch (_: Exception) {
+      if (surface === outputSurface) {
+        surface = null
+        runCatching { outputSurface.release() }
+      }
+    }
+  }
+
+  override fun close(): Boolean {
+    if (!stopped.compareAndSet(false, true)) return true
     connection?.disconnect()
     connection = null
     readerThread?.interrupt()
@@ -203,6 +238,8 @@ class NetworkStreamFeed(
       }
       player = null
     }
-    runCatching { surface.release() }
+    runCatching { surface?.release() }
+    surface = null
+    return true
   }
 }

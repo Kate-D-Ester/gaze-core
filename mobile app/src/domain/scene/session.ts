@@ -25,6 +25,14 @@ export type GazeRecord = {
   extrapolated: boolean
 }
 
+export type CaptureGap = {
+  id: string
+  mode: "eye-tracking"
+  startedAt: number
+  resumedAt: number | null
+  durationMs: number | null
+}
+
 export type LocalSession = {
   id: string
   startedAt: number
@@ -37,6 +45,7 @@ export type LocalSession = {
   sceneSnapshotUri: string | null
   calibration: CalibrationModel | null
   records: GazeRecord[]
+  captureGaps: CaptureGap[]
   handObservations: { elapsedMs: number; frameId: number; timestampNs: number; confidence: number; handedness: string; landmarks: SceneObservation["hands"][number]["landmarks"] }[]
   calibrationSamples: CalibrationSample[]
   validationSamples: CalibrationSample[]
@@ -77,6 +86,7 @@ export function createSession(
     sceneSnapshotUri: null,
     calibration,
     records: [],
+    captureGaps: [],
     handObservations: [],
     calibrationSamples: [],
     validationSamples: [],
@@ -110,7 +120,7 @@ export function sessionCsv(session: LocalSession): string {
     "elapsed_ms", "eye_frame_id", "eye_timestamp_ns", "scene_frame_id", "scene_timestamp_ns",
     "confidence", "pupil_x", "pupil_y", "pupil_major", "pupil_minor", "pupil_angle",
     "feature_x", "feature_y", "gaze_x", "gaze_y", "scene_pixel_x", "scene_pixel_y",
-    "camera_delay_ms", "valid", "reason", "extrapolated",
+    "camera_delay_ms", "valid", "reason", "extrapolated", "capture_gap_ms",
   ]
   const rows = session.records.map((record) => [
     record.elapsedMs,
@@ -134,8 +144,17 @@ export function sessionCsv(session: LocalSession): string {
     record.valid,
     record.reason,
     record.extrapolated,
+    null,
   ].map(csvValue).join(","))
-  return `${headers.join(",")}\n${rows.join("\n")}`
+  const gapRows = session.captureGaps.map((gap) => [
+    gap.startedAt - session.startedAt,
+    ...Array.from({ length: 17 }, () => null),
+    false,
+    gap.durationMs === null ? "Background capture pause" : `Background capture pause (${gap.durationMs} ms)`,
+    false,
+    gap.durationMs,
+  ].map(csvValue).join(","))
+  return `${headers.join(",")}\n${[...rows, ...gapRows].join("\n")}`
 }
 
 function csvValue(value: string | number | boolean | null | undefined): string {

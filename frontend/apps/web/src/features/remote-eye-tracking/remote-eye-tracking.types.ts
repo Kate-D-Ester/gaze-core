@@ -57,6 +57,13 @@ export type RemoteObservation = {
   /** Measured pupil/canthus displacement in image axes, normalized by eye width. */
   cameraOcularOffsets?: number[]
   binocularGeometry?: IrSphereObservation
+  /** Native detector evidence before a current-image-supported IR correction. */
+  irPupilRefinement?: {
+    rawCenters: [Point | null, Point | null]
+    corrected: [boolean, boolean]
+    strongEvidence: [boolean, boolean]
+    polarity: ["dark" | "bright" | null, "dark" | "bright" | null]
+  }
   method: string
   processingMs: number
   timing?: RemoteProcessingTiming

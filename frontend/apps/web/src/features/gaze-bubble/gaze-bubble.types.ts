@@ -1,7 +1,7 @@
 import type { Point } from "../eye-tracking/eye-tracking.types"
 
 export type GazeBubbleSample = { point: Point; timestamp: number }
-export type GazeBubbleProfile = "remote-adaptive"
+export type GazeBubbleProfile = "remote-adaptive" | "remote-stable"
 export type GazeBubbleOptions = {
   width: number
   height: number
@@ -10,7 +10,7 @@ export type GazeBubbleOptions = {
   verified: boolean
   /** False for scene-camera images: a fixed pixel is not a fixed world object. */
   stabilize: boolean
-  /** Remote filters tolerate sparse delivery; callers disable fixation locking. */
+  /** Remote filters use source cadence and preserve raw measurements. */
   profile?: GazeBubbleProfile
   maxAgeMs?: number
 }

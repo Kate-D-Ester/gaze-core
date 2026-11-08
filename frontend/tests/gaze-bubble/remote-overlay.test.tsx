@@ -9,6 +9,81 @@ const { createRoot } =
 const { GazeBubbleOverlay, drawGazeBubbleOverlay } =
   await import("../../apps/web/src/features/gaze-bubble/gaze-bubble-overlay")
 
+test("an offscreen raw head-motion spike keeps the fresh stabilized cursor visible", async () => {
+  let now = 1000
+  const clock = spyOn(performance, "now").mockImplementation(() => now)
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const snapshotRef = { current: null as GazeBubbleOverlaySnapshot | null }
+  const base = {
+    point: [0.5, 0.5] as [number, number],
+    timestamp: now,
+    profile: "remote-stable" as const,
+    stabilize: false,
+    snapshotRef,
+    verified: true,
+    errorRadiusPx: 25,
+  }
+  try {
+    await act(async () => root.render(createElement(GazeBubbleOverlay, base)))
+    now += 133
+    await act(async () =>
+      root.render(
+        createElement(GazeBubbleOverlay, {
+          ...base,
+          timestamp: now,
+          point: [1.5, -0.2],
+        })
+      )
+    )
+    const snapshot = snapshotRef.current!
+    expect(snapshot.bubble.center).toEqual([0.5, 0.5])
+    expect(snapshot.bubble.rawPoint).toEqual([1.5, -0.2])
+    expect(snapshot.bubble.verified).toBe(false)
+    const marker = host.querySelector<HTMLElement>(".gaze-bubble")
+    expect(marker).not.toBeNull()
+    expect(parseFloat(marker!.style.left)).toBeCloseTo(50)
+    expect(parseFloat(marker!.style.top)).toBeCloseTo(50)
+    expect(host.querySelector(".gaze-edge-indicator")).not.toBeNull()
+    expect(host.textContent).toContain(
+      "Raw estimate outside screen · stabilized cursor shown"
+    )
+    const circles: number[][] = []
+    const context = {
+      save() {},
+      restore() {},
+      beginPath() {},
+      stroke() {},
+      fill() {},
+      translate() {},
+      rotate() {},
+      moveTo() {},
+      lineTo() {},
+      fillText() {},
+      arc(...args: number[]) {
+        circles.push(args)
+      },
+    } as unknown as CanvasRenderingContext2D
+    drawGazeBubbleOverlay(
+      context,
+      snapshot,
+      snapshot.view.width,
+      snapshot.view.height
+    )
+    expect(
+      circles.some(
+        ([x, y]) =>
+          x === snapshot.view.width / 2 && y === snapshot.view.height / 2
+      )
+    ).toBe(true)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    clock.mockRestore()
+  }
+})
+
 test("uncertainty region retains a small center cursor in live view and scaled recordings", async () => {
   const clock = spyOn(performance, "now").mockReturnValue(1000)
   const host = document.createElement("div")
@@ -145,7 +220,10 @@ test.each([
     }
     try {
       await act(async () => root.render(createElement(GazeBubbleOverlay, base)))
-      expect(host.querySelector(".gaze-bubble")).toBeNull()
+      const marker = host.querySelector<HTMLElement>(".gaze-bubble")!
+      expect(marker).not.toBeNull()
+      expect(marker.dataset.placement).toBe("edge")
+      expect(parseFloat(marker.style.width)).toBe(10)
       const indicator = host.querySelector<HTMLElement>(".gaze-edge-indicator")!
       expect(indicator).not.toBeNull()
       expect(indicator.style.transform).toContain(`rotate(${angle}deg)`)
@@ -174,12 +252,14 @@ test.each([
       expect(snapshotRef.current!.bubble.rawPoint).toEqual([x, y])
       expect(snapshotRef.current!.bubble.errorRadiusPx).toBe(200)
       expect(snapshotRef.current!.bubble.verified).toBe(false)
+      const originalCenter = [...snapshotRef.current!.bubble.center]
       const drawing: unknown[][] = []
       const context = {
         save() {},
         restore() {},
         beginPath() {},
         stroke() {},
+        fill() {},
         translate(...args: number[]) {
           drawing.push(["translate", ...args])
         },
@@ -207,7 +287,16 @@ test.each([
       )
       expect(drawing).toContainEqual(["translate", expectedLeft, expectedTop])
       expect(drawing).toContainEqual(["rotate", (angle * Math.PI) / 180])
-      expect(drawing.some(([operation]) => operation === "arc")).toBe(false)
+      expect(drawing.some(([operation]) => operation === "arc")).toBe(true)
+      expect(snapshotRef.current!.bubble.center).toEqual(originalCenter)
+      const cursor = drawing.find(([operation]) => operation === "arc")!
+      expect(Number(cursor[1])).toBeCloseTo(
+        (parseFloat(marker.style.left) * view.width) / 100
+      )
+      expect(Number(cursor[2])).toBeCloseTo(
+        (parseFloat(marker.style.top) * view.height) / 100
+      )
+      expect(Number(cursor[3])).toBe(5)
       expect(
         drawing.some(
           ([operation, text]) =>

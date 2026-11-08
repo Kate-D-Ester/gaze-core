@@ -170,7 +170,9 @@ test("off-screen scene estimates indicate the image edge and return to the ordin
     const indicator = host.querySelector<HTMLElement>(".gaze-edge-indicator")!
     expect(indicator.style.left).toBe("792px")
     expect(indicator.style.top).toBe("225px")
-    expect(host.querySelector(".gaze-bubble")).toBeNull()
+    expect(
+      host.querySelector<HTMLElement>(".gaze-bubble")?.dataset.placement
+    ).toBe("edge")
     for (let i = 0; i < 8; i++) {
       now += 40
       await act(async () =>

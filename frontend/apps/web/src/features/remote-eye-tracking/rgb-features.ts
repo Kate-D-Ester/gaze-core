@@ -55,9 +55,10 @@ export function inspectRgbFace(
   const landmarks: Point[] = normalized.map((p) => [p.x * width, p.y * height])
   // The IR pipeline validates visible pupil pixels; RGB blink predictions can
   // reject partially open NIR eyes before their measured rim is examined.
+  const blendshapes = result.faceBlendshapes[0]?.categories ?? []
   const blink =
     !allowPartialEyes &&
-    result.faceBlendshapes[0]?.categories.some(
+    blendshapes.some(
       (category) =>
         (category.categoryName === "eyeBlinkLeft" ||
           category.categoryName === "eyeBlinkRight") &&
@@ -70,7 +71,7 @@ export function inspectRgbFace(
   const offsets: number[] = []
   const eyeReferences: Point[] = []
   let quality = 1
-  for (const indices of RGB_EYE_INDICES) {
+  for (const [eye, indices] of RGB_EYE_INDICES.entries()) {
     const a = landmarks[indices.corners[0]]
     const b = landmarks[indices.corners[1]]
     const center: Point = requireIris
@@ -95,7 +96,20 @@ export function inspectRgbFace(
     }
     const [p1, p2, p3, p4, p5, p6] = indices.lids.map((i) => landmarks[i])
     const ear = (distance(p2, p6) + distance(p3, p5)) / (2 * distance(p1, p4))
-    if (!Number.isFinite(ear) || ear < (allowPartialEyes ? 0.08 : 0.2)) {
+    const blinkScore = blendshapes.find(
+      (category) =>
+        category.categoryName === (eye === 0 ? "eyeBlinkRight" : "eyeBlinkLeft")
+    )?.score
+    // Downward gaze narrows an open eye. With an available open-eye estimate,
+    // use aperture only to reject collapsed lids; retain the conservative EAR
+    // fallback when that eye has no usable estimate. Quality still falls with EAR.
+    const estimatedOpen =
+      blinkScore !== undefined &&
+      Number.isFinite(blinkScore) &&
+      blinkScore >= 0 &&
+      blinkScore <= 0.5
+    const minimumAperture = allowPartialEyes || estimatedOpen ? 0.08 : 0.2
+    if (!Number.isFinite(ear) || ear < minimumAperture) {
       return reject("blink")
     }
     const dx = (b[0] - a[0]) / eyeWidth

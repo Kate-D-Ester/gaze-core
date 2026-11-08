@@ -4,9 +4,14 @@ import {
   requireOptionalNativeModule,
 } from "expo"
 import { PermissionsAndroid, Platform, View } from "react-native"
-import type { CameraRole, CameraRuntime, CameraRuntimeEvent } from "../../../src/cameras/types"
+import type {
+  CameraRole,
+  CameraRuntime,
+  CameraRuntimeEvent,
+  MjpegStreamSelection,
+} from "../../../src/cameras/types"
 
-type NativeCameraRuntime = Omit<CameraRuntime, "subscribe"> & {
+type NativeCameraRuntime = Omit<CameraRuntime, "subscribe" | "requestBackgroundPermission"> & {
   addListener(
     eventName: "onRuntimeEvent",
     listener: (event: CameraRuntimeEvent) => void,
@@ -29,6 +34,23 @@ function getNativeModule(): NativeCameraRuntime {
 export const cameraRuntime: CameraRuntime = {
   discoverSources: () => getNativeModule().discoverSources(),
   getCameraModes: (sourceId) => getNativeModule().getCameraModes(sourceId),
+  getCaptureJob: () => getNativeModule().getCaptureJob(),
+  startMjpegBatch: (selections: MjpegStreamSelection[]) => getNativeModule().startMjpegBatch(selections),
+  stopMjpegBatch: () => getNativeModule().stopMjpegBatch(),
+  appendRecordingBatch: (sessionId, batchJson) => getNativeModule().appendRecordingBatch(sessionId, batchJson),
+  loadRecordingSession: (sessionId) => getNativeModule().loadRecordingSession(sessionId),
+  async requestBackgroundPermission() {
+    if (Platform.OS !== "android" || Number(Platform.Version) < 33) return true
+    const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+    if (await PermissionsAndroid.check(permission)) return true
+    const result = await PermissionsAndroid.request(permission, {
+      title: "Keep camera capture active",
+      message: "Allow notifications so GazeCore can show when a stream or eye recording is running in the background.",
+      buttonPositive: "Allow",
+      buttonNegative: "Not now",
+    })
+    return result === PermissionsAndroid.RESULTS.GRANTED
+  },
   async requestPermission(sourceId) {
     if (Platform.OS === "android" && !sourceId.startsWith("stream:")) {
       const permission = await PermissionsAndroid.request(
@@ -56,9 +78,9 @@ export const cameraRuntime: CameraRuntime = {
   startMjpegServer: () => getNativeModule().startMjpegServer(),
   stopMjpegServer: () => getNativeModule().stopMjpegServer(),
   copyToClipboard: (value) => getNativeModule().copyToClipboard(value),
-  close: () => getNativeModule().close(),
+  close: (reason) => getNativeModule().close(reason),
   captureSceneSnapshot: (sessionId) => getNativeModule().captureSceneSnapshot(sessionId),
-  startRecording: (sessionId) => getNativeModule().startRecording(sessionId),
+  startRecording: (sessionId, metadataJson) => getNativeModule().startRecording(sessionId, metadataJson),
   stopRecording: (reason) => getNativeModule().stopRecording(reason ?? "user"),
   subscribe(listener) {
     const subscription = getNativeModule().addListener("onRuntimeEvent", listener)

@@ -23,6 +23,33 @@ function withCameraRuntime(config) {
     manifest.manifest["uses-feature"] = usesFeatures
     AndroidConfig.Permissions.ensurePermission(manifest, "android.permission.CAMERA")
     AndroidConfig.Permissions.ensurePermission(manifest, "android.permission.INTERNET")
+    for (const permission of [
+      "android.permission.FOREGROUND_SERVICE",
+      "android.permission.FOREGROUND_SERVICE_CAMERA",
+      "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
+      "android.permission.POST_NOTIFICATIONS",
+      "android.permission.WAKE_LOCK",
+      "android.permission.ACCESS_WIFI_STATE",
+      "android.permission.CHANGE_WIFI_STATE",
+    ]) {
+      AndroidConfig.Permissions.ensurePermission(manifest, permission)
+    }
+
+    const application = manifest.manifest.application?.[0]
+    if (!application) throw new Error("Could not add the GazeCore camera capture service to the Android manifest.")
+    const services = application.service ?? []
+    const serviceName = "expo.modules.cameraruntime.CameraCaptureService"
+    if (!services.some((service) => service.$?.["android:name"] === serviceName)) {
+      services.push({
+        $: {
+          "android:name": serviceName,
+          "android:exported": "false",
+          "android:foregroundServiceType": "camera|connectedDevice",
+          "android:stopWithTask": "true",
+        },
+      })
+    }
+    application.service = services
     return config
   })
 

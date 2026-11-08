@@ -12,6 +12,19 @@ export type CaptureViewport = {
   height: number
 }
 
+export type RemoteTargetEvent = {
+  /** Browser monotonic time at the committed overlay layout. */
+  atMs: number
+  phase: "calibration" | "head" | "validation" | "check" | "repair"
+  stageId: string
+  targetId: number | null
+  /** Rendered dot center normalized to the viewport, with x right and y down. */
+  target: [number, number] | null
+  viewport: CaptureViewport
+  /** Only visible dots give instructions to fixate. */
+  status: "visible" | "transition" | "paused" | "hidden"
+}
+
 export type RemoteCalibrationOverlayProps = {
   latest: RefObject<RemoteObservation | null>
   repairTargets?: [number, number][]
@@ -29,6 +42,9 @@ export type RemoteCalibrationOverlayProps = {
   welcomeTitle?: string
   startButtonLabel?: string
   onStart?: () => void
+  onTargetEvent?: (event: RemoteTargetEvent) => void
+  capturePhase?: RemoteTargetEvent["phase"]
+  captureStageId?: string
   onTargetTimeout?: RemoteCalibrationOverlayProps["onComplete"]
   calibration: RemoteCalibration | null
   onComplete: (

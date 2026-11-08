@@ -216,6 +216,44 @@ test("a constant neural estimate can use measured binocular motion instead", () 
   expect(point[1]).toBeCloseTo(0.96, 2)
 })
 
+test.each(["webcam", "mobile"] as const)(
+  "%s spatial fitting does not learn pose from motion between targets alone",
+  (mode) => {
+    const readings = setup(false, true, mode)
+    for (const { target, observation: reading } of readings) {
+      reading.basePoint = [0.5, 0.5]
+      reading.pose!.yaw = 0.02 * (target[0] - 0.5)
+      reading.pose!.pitch = 0.02 * (target[1] - 0.5)
+      reading.feature![0] = 0
+      reading.feature![1] = 0
+      reading.feature![6] = reading.pose!.yaw
+      reading.feature![7] = reading.pose!.pitch
+    }
+    const result = finishAdaptiveCapture(
+      createAdaptiveCalibration(mode, false),
+      readings,
+      viewport
+    ).result
+    expect(result).not.toBeNull()
+    const saved = JSON.parse(JSON.stringify(result!.model))
+    expect(isRemoteCalibration(saved)).toBe(true)
+
+    const target: Point = [0.78, 0.23]
+    const reading = observation(target, 0, 0, false, true, mode)
+    reading.basePoint = [0.5, 0.5]
+    reading.pose!.yaw = 0.06
+    reading.pose!.pitch = -0.06
+    reading.feature![0] = 0
+    reading.feature![1] = 0
+    reading.feature![6] = reading.pose!.yaw
+    reading.feature![7] = reading.pose!.pitch
+    const point = predictRemoteGaze(saved, reading)!
+    expect(Math.hypot(point[0] - target[0], point[1] - target[1])).toBeLessThan(
+      0.015
+    )
+  }
+)
+
 test("a reliable compressed neural estimate keeps its full range", () => {
   const state = finishAdaptiveCapture(
     createAdaptiveCalibration("webcam", false),

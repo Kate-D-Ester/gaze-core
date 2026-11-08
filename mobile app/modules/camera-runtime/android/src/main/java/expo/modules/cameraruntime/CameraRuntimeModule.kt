@@ -18,10 +18,16 @@ class CameraRuntimeModule : Module() {
       val context = appContext.reactContext?.applicationContext
         ?: throw IllegalStateException("Android application context is unavailable.")
       val usbManager = context.getSystemService(UsbManager::class.java)
-      coordinator = CameraRuntimeCoordinator(context, usbManager) { event ->
+      val runtime = CameraRuntimeRegistry.current ?: CameraRuntimeCoordinator(context, usbManager) { event ->
         sendEvent("onRuntimeEvent", event)
       }
-      coordinator?.startObservingUsbChanges()
+      coordinator = runtime
+      runtime.setEventSink { event -> sendEvent("onRuntimeEvent", event) }
+      CameraCaptureHost.setStateListener { state ->
+        sendEvent("onRuntimeEvent", mapOf("type" to "capture-job", "state" to state))
+        CameraCaptureService.refresh(context, state)
+      }
+      runtime.startObservingUsbChanges()
     }
 
     AsyncFunction("discoverSources") {
@@ -30,6 +36,28 @@ class CameraRuntimeModule : Module() {
 
     AsyncFunction("getCameraModes") { sourceId: String ->
       coordinator?.getCameraModes(sourceId) ?: emptyList<Map<String, Any>>()
+    }
+
+    AsyncFunction("getCaptureJob") {
+      CameraCaptureHost.snapshot()
+    }
+
+    AsyncFunction("startMjpegBatch") { selections: List<Map<String, Any?>> ->
+      coordinator?.startMjpegBatch(selections)
+        ?: throw IllegalStateException("Camera runtime is not ready.")
+    }
+
+    AsyncFunction("stopMjpegBatch") {
+      coordinator?.stopMjpegBatch()
+    }
+
+    AsyncFunction("appendRecordingBatch") { sessionId: String, batchJson: String ->
+      coordinator?.appendRecordingBatch(sessionId, batchJson)
+        ?: throw IllegalStateException("Camera runtime is not ready.")
+    }
+
+    AsyncFunction("loadRecordingSession") { sessionId: String ->
+      coordinator?.loadRecordingSession(sessionId)
     }
 
     AsyncFunction("requestPermission") { sourceId: String, promise: Promise ->
@@ -51,8 +79,9 @@ class CameraRuntimeModule : Module() {
         ?: promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready.", null)
     }
 
-    AsyncFunction("close") {
-      coordinator?.close()
+    AsyncFunction("close") { reason: String? ->
+      val closed = coordinator?.close(reason ?: "camera-disconnected") ?: true
+      if (!closed) throw IllegalStateException("Android is still closing the camera. Wait briefly, then retry Stop.")
     }
 
     AsyncFunction("startMjpegServer") {
@@ -76,8 +105,8 @@ class CameraRuntimeModule : Module() {
         ?: throw IllegalStateException("Camera runtime is not ready.")
     }
 
-    AsyncFunction("startRecording") { sessionId: String ->
-      coordinator?.startRecording(sessionId)
+    AsyncFunction("startRecording") { sessionId: String, metadataJson: String ->
+      coordinator?.startRecording(sessionId, metadataJson)
         ?: throw IllegalStateException("Camera runtime is not ready.")
     }
 
@@ -95,13 +124,28 @@ class CameraRuntimeModule : Module() {
     }
 
     OnActivityEntersBackground {
-      coordinator?.close()
+      coordinator?.onActivityBackground()
+      val state = CameraCaptureHost.snapshot()
+      val mode = state["mode"] as? String
+      val backgroundJobActive = mode == "mjpeg" || (mode == "eye-tracking" && state["recording"] == true)
+      if (!backgroundJobActive) coordinator?.close()
+    }
+
+    OnActivityEntersForeground {
+      coordinator?.onActivityForeground()
+      sendEvent("onRuntimeEvent", mapOf("type" to "capture-job", "state" to CameraCaptureHost.snapshot()))
     }
 
     OnDestroy {
-      coordinator?.stopObservingUsbChanges()
-      coordinator?.close()
+      val runtime = coordinator
+      val fullyClosed = runtime?.close() ?: true
+      if (fullyClosed) {
+        runtime?.stopObservingUsbChanges()
+      } else {
+        runtime?.detachFromModule()
+      }
       coordinator = null
+      CameraCaptureHost.setStateListener(null)
     }
   }
 }

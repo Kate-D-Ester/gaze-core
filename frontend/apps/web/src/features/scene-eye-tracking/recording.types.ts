@@ -9,6 +9,8 @@ export type RecordingResult = {
 }
 
 export type RecordingOptions = {
+  /** Encoder bitrate in bits/second; defaults to 4,000,000. */
+  videoBitsPerSecond?: number
   maxBytes?: number
   limitMs?: number
   stream?: MediaStream | null

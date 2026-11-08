@@ -2,6 +2,7 @@ import { GazeCorrectionLayer } from "../gaze-correction/gaze-correction-layer"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
   getGazeBubbleMaxDiameter,
+  getGazeCursorPlacement,
   getGazeEdgeIndicator,
   getGazeView,
 } from "./gaze-bubble"
@@ -13,6 +14,8 @@ import type { GazeView } from "./gaze-bubble.types"
 import { useGazeBubble } from "./use-gaze-bubble"
 
 const OUTSIDE_STATUS = "Gaze estimate outside screen"
+const RAW_OUTSIDE_STATUS =
+  "Raw estimate outside screen · stabilized cursor shown"
 const LIMITED_STATUS =
   "Calibration error is larger than the bubble · Recalibrate"
 const CURSOR_RADIUS_PX = 5
@@ -35,6 +38,8 @@ export function drawGazeBubbleOverlay(
     return
   }
   const scale = width / view.width
+  const placement = getGazeCursorPlacement(bubble, view.width, view.height)
+  const drawUncertainty = showUncertainty && !placement.edge
   const indicator = getGazeEdgeIndicator(bubble, view.width, view.height)
   if (indicator) {
     context.save()
@@ -52,7 +57,11 @@ export function drawGazeBubbleOverlay(
     context.fillStyle = "#ff7580"
     context.font = `${11 * scale}px sans-serif`
     context.textAlign = "center"
-    context.fillText(OUTSIDE_STATUS, width / 2, height - 16 * scale)
+    context.fillText(
+      placement.edge ? OUTSIDE_STATUS : RAW_OUTSIDE_STATUS,
+      width / 2,
+      height - 16 * scale
+    )
     if (bubble.limited) {
       context.fillText(
         limitedStatus(showUncertainty),
@@ -62,22 +71,21 @@ export function drawGazeBubbleOverlay(
       )
     }
     context.restore()
-    return
   }
-  const radius = (showUncertainty ? bubble.radiusPx : CURSOR_RADIUS_PX) * scale
-  const x = bubble.center[0] * width
-  const y = bubble.center[1] * height
+  const radius = (drawUncertainty ? bubble.radiusPx : CURSOR_RADIUS_PX) * scale
+  const x = placement.point[0] * width
+  const y = placement.point[1] * height
   const rawX = bubble.rawPoint[0] * width
   const rawY = bubble.rawPoint[1] * height
   context.save()
   context.beginPath()
   context.arc(x, y, radius, 0, Math.PI * 2)
-  context.fillStyle = showUncertainty ? "rgba(255,77,87,0.05)" : "#ff4d57"
+  context.fillStyle = drawUncertainty ? "rgba(255,77,87,0.05)" : "#ff4d57"
   context.fill()
   context.strokeStyle = "#ff4d57"
   context.lineWidth = Math.min(2, radius / 3)
   context.stroke()
-  if (showUncertainty) {
+  if (drawUncertainty) {
     context.beginPath()
     context.arc(
       x,
@@ -90,7 +98,7 @@ export function drawGazeBubbleOverlay(
     context.fill()
   }
   if (
-    showUncertainty &&
+    drawUncertainty &&
     Math.hypot(rawX - x, rawY - y) + 1.5 * scale <= radius
   ) {
     context.beginPath()
@@ -193,16 +201,23 @@ export function GazeBubbleOverlay({
     bubble && view
       ? getGazeEdgeIndicator(bubble, view.width, view.height)
       : null
+  const placement =
+    bubble && view
+      ? getGazeCursorPlacement(bubble, view.width, view.height)
+      : null
+  const drawUncertainty = showUncertainty && !placement?.edge
   if (indicator) {
-    status = [OUTSIDE_STATUS, status].filter(Boolean).join(" · ")
+    status = [placement?.edge ? OUTSIDE_STATUS : RAW_OUTSIDE_STATUS, status]
+      .filter(Boolean)
+      .join(" · ")
   }
   const rawX =
     bubble && view ? (bubble.rawPoint[0] - bubble.center[0]) * view.width : 0
   const rawY =
     bubble && view ? (bubble.rawPoint[1] - bubble.center[1]) * view.height : 0
   const rawInside =
-    showUncertainty && bubble && Math.hypot(rawX, rawY) + 1.5 <= bubble.radiusPx
-  const radius = showUncertainty ? (bubble?.radiusPx ?? 0) : CURSOR_RADIUS_PX
+    drawUncertainty && bubble && Math.hypot(rawX, rawY) + 1.5 <= bubble.radiusPx
+  const radius = drawUncertainty ? (bubble?.radiusPx ?? 0) : CURSOR_RADIUS_PX
   return (
     <div
       ref={container}
@@ -227,25 +242,26 @@ export function GazeBubbleOverlay({
             overflow: "hidden",
           }}
         >
-          {!indicator && (
+          {placement && (
             <div
               className={`gaze-bubble motion-safe:transition-[left,top,width,height] motion-safe:ease-out ${stabilize ? "motion-safe:duration-100" : "motion-safe:duration-50"} ${markerClassName}`}
               aria-hidden="true"
               data-limited={bubble.limited}
               data-motion={bubble.motion}
+              data-placement={placement.edge ? "edge" : "screen"}
               style={{
                 position: "absolute",
-                left: `${bubble.center[0] * 100}%`,
-                top: `${bubble.center[1] * 100}%`,
+                left: `${placement.point[0] * 100}%`,
+                top: `${placement.point[1] * 100}%`,
                 width: radius * 2,
                 height: radius * 2,
                 // Enforce the cap even while a size transition is in progress.
-                maxWidth: showUncertainty ? maxDiameter : CURSOR_RADIUS_PX * 2,
-                maxHeight: showUncertainty ? maxDiameter : CURSOR_RADIUS_PX * 2,
+                maxWidth: drawUncertainty ? maxDiameter : CURSOR_RADIUS_PX * 2,
+                maxHeight: drawUncertainty ? maxDiameter : CURSOR_RADIUS_PX * 2,
                 boxSizing: "border-box",
                 borderRadius: "50%",
                 border: `${Math.min(2, radius / 3)}px solid #ff4d57`,
-                background: showUncertainty
+                background: drawUncertainty
                   ? "rgba(255,77,87,0.05)"
                   : "#ff4d57",
                 boxShadow: "none",
@@ -253,7 +269,7 @@ export function GazeBubbleOverlay({
                 transform: "translate(-50%, -50%)",
               }}
             >
-              {showUncertainty && (
+              {drawUncertainty && (
                 <span className="gaze-center-cursor absolute top-1/2 left-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#ff4d57]" />
               )}
               {rawInside && (

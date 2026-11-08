@@ -4,6 +4,7 @@ import { applyGazeOffset } from "../eye-tracking/gaze-offset"
 import { evaluateValidation } from "../tracking-calibration/validation-metrics"
 import { hasRgbBasePoint, predictBasePointCandidate } from "./base-point-input"
 import { RGB_FEATURE_COUNT } from "./rgb-features"
+import { RGB_EMBEDDING_SIZE } from "./rgb-model-version"
 import { fitRemoteFeatures } from "./feature-regression"
 import {
   IR_PERSPECTIVE_VERSION,
@@ -35,6 +36,7 @@ import {
 export const CALIBRATION_TARGETS = SCREEN_CALIBRATION_TARGETS
 export const VALIDATION_TARGETS = SCREEN_ACCURACY_TARGETS
 const MIN_QUALITY = 0.45
+const VALIDATION_POSE_MARGINS = [0.06, 0.06, 0.06, 0.025, 0.025, Math.log(1.08)]
 // Normalized screen distance, used only for fitting support, never as verified accuracy.
 export const MAX_SPATIAL_FIT_ERROR = 0.24
 export function poseVector(pose: HeadPose): number[] {
@@ -167,13 +169,54 @@ function hasBinocularOcularCoverage(
     (varianceProduct - covariance * covariance) / varianceProduct
   return Number.isFinite(normalizedDeterminant) && normalizedDeterminant > 0.01
 }
+/**
+ * A still-head grid cannot separate incidental head pose from gaze direction.
+ * Appearance fits may learn individual pose axes that vary within many holds.
+ */
+function rgbSpatialColumns(samples: CalibrationSample[]): number[] | undefined {
+  const dimension = samples[0]?.observation.feature?.length
+  if (dimension === RGB_FEATURE_COUNT) {
+    return [0, 1, 2, 3, 4, 5]
+  }
+  const gazeColumns = RGB_EMBEDDING_SIZE + 4
+  if (dimension !== gazeColumns + VALIDATION_POSE_MARGINS.length) {
+    return undefined
+  }
+  const columns = Array.from({ length: gazeColumns }, (_, index) => index)
+  const poses = [...groupSamples(samples).values()].map((group) =>
+    group.flatMap(({ observation }) =>
+      observation.pose ? [poseVector(observation.pose)] : []
+    )
+  )
+  for (const [axis, minimumSpan] of VALIDATION_POSE_MARGINS.entries()) {
+    const movingHolds = poses.filter((hold) => {
+      if (hold.length < 3) {
+        return false
+      }
+      const values = hold.map((pose) => pose[axis]!).sort((a, b) => a - b)
+      const trim = Math.floor(values.length * 0.1)
+      return values[values.length - 1 - trim]! - values[trim]! >= minimumSpan
+    })
+    if (movingHolds.length > poses.length / 2) {
+      columns.push(gazeColumns + axis)
+    }
+  }
+  return columns
+}
+
 export function trainRemoteMapping(
   samples: CalibrationSample[],
-  regularization: number
+  regularization: number,
+  compactRgb = false
 ) {
-  return fitRemoteFeatures(
+  const activeColumns = compactRgb ? rgbSpatialColumns(samples) : undefined
+  const model = fitRemoteFeatures(
     samples.map((sample) => ({
-      feature: sample.observation.feature ?? [],
+      feature: activeColumns
+        ? activeColumns.map(
+            (column) => sample.observation.feature?.[column] ?? NaN
+          )
+        : (sample.observation.feature ?? []),
       target: sample.target,
       group: targetKey(sample.target),
       quality: sample.observation.quality,
@@ -186,6 +229,28 @@ export function trainRemoteMapping(
           : undefined,
     }
   )
+  if (!model || !activeColumns) {
+    return model
+  }
+  // Existing profiles and inference use the full bank. An untrained axis has
+  // exactly zero weight, regardless of the observed pose or feature magnitude.
+  const dimension = samples[0]!.observation.feature!.length
+  const expand = (values: number[], fill: number): number[] => {
+    const full = Array<number>(dimension).fill(fill)
+    for (const [index, column] of activeColumns.entries()) {
+      full[column] = values[index]!
+    }
+    return full
+  }
+  const [x, y] = model.coefficients
+  return {
+    featureMean: expand(model.featureMean, 0),
+    featureScale: expand(model.featureScale, 1),
+    coefficients: [
+      [x[0]!, ...expand(x.slice(1), 0)],
+      [y[0]!, ...expand(y.slice(1), 0)],
+    ] as [number[], number[]],
+  }
 }
 export function projectRemoteMapping(
   model: Pick<
@@ -206,7 +271,8 @@ export function projectRemoteMapping(
 }
 export function fitRemoteCalibration(
   mode: RemoteMode,
-  input: CalibrationSample[]
+  input: CalibrationSample[],
+  compactRgb = false
 ): RemoteCalibration | null {
   const dimension = input.find((s) => validObservation(s.observation))
     ?.observation.feature?.length
@@ -277,7 +343,8 @@ export function fitRemoteCalibration(
     for (const [key, heldOut] of groups) {
       const model = trainRemoteMapping(
         samples.filter((s) => targetKey(s.target) !== key),
-        regularization
+        regularization,
+        compactRgb
       )
       if (!model) {
         error = Infinity
@@ -301,7 +368,7 @@ export function fitRemoteCalibration(
   if (!Number.isFinite(best.error) || best.error > MAX_SPATIAL_FIT_ERROR) {
     return null
   }
-  const model = trainRemoteMapping(samples, best.regularization)
+  const model = trainRemoteMapping(samples, best.regularization, compactRgb)
   if (!model) {
     return null
   }
@@ -324,7 +391,8 @@ export function fitRemoteCalibration(
 export function fitPersonalizedCalibration(
   mode: RemoteMode,
   samples: CalibrationSample[],
-  kind: PersonalizedInputKind
+  kind: PersonalizedInputKind,
+  compactRgb = false
 ): RemoteCalibration | null {
   if (!isBinocularInput(kind) && mode === "ir") {
     return null
@@ -376,7 +444,7 @@ export function fitPersonalizedCalibration(
       },
     })
   }
-  const fitted = fitRemoteCalibration(mode, transformed)
+  const fitted = fitRemoteCalibration(mode, transformed, compactRgb)
   if (!fitted) {
     return null
   }
@@ -417,7 +485,7 @@ export function poseSupported(
   }
   let margins = [0.15, 0.15, 0.15, 0.06, 0.06, Math.log(1.25)]
   if (scope === "validation" || calibration.inputKind === "base-point") {
-    margins = [0.06, 0.06, 0.06, 0.025, 0.025, Math.log(1.08)]
+    margins = VALIDATION_POSE_MARGINS
   }
   const vector = poseVector(pose)
   const bounds = remotePoseBounds(calibration)

@@ -34,6 +34,146 @@ const personal: Point[] = [
   [0.04, 0.5],
 ]
 const viewport = { width: 1200, height: 800 }
+function irPostureCapture(
+  targets: Point[],
+  start: number,
+  shifted = false
+): CalibrationSample[] {
+  return capture(targets, start).map((sample) => {
+    const x = (sample.target[0] - 0.5) * 0.2 + (shifted ? 0.04 : 0)
+    const y = (sample.target[1] - 0.5) * 0.2
+    return {
+      ...sample,
+      observation: {
+        ...sample.observation,
+        baseModelVersion: undefined,
+        featureVersion: "ir-camera-axes-v2",
+        feature: [
+          x,
+          y,
+          x,
+          y,
+          x,
+          y,
+          x,
+          y,
+          0,
+          0,
+          0,
+          shifted ? 0.04 : 0,
+          0,
+          Math.log(0.2),
+        ],
+        cameraOcularOffsets: [x, y, x, y],
+        pose: { ...sample.observation.pose!, x: shifted ? 0.54 : 0.5 },
+      },
+    }
+  })
+}
+
+test("full-face IR can collect post-head targets without calling them independent validation", () => {
+  const setup = irPostureCapture(personal, 0)
+  let state = finishAdaptiveCapture(
+    createAdaptiveCalibration("ir", true, true),
+    setup,
+    viewport
+  )
+  expect(state.phase).toBe("head")
+  const head = irPostureCapture([[0.5, 0.5]], 100000, true)
+  state = finishAdaptiveCapture(state, head, viewport)
+  expect(state.phase).toBe("refinement")
+  expect(state.result).toBeNull()
+  expect(adaptiveCalibrationTargets(state)).toEqual([
+    [0.12, 0.12],
+    [0.88, 0.12],
+    [0.88, 0.88],
+    [0.12, 0.88],
+    [0.5, 0.5],
+  ])
+  const refinement = irPostureCapture(
+    adaptiveCalibrationTargets(state),
+    200000,
+    true
+  )
+  state = finishAdaptiveCapture(state, refinement, viewport)
+  expect(state.phase).toBe("complete")
+  expect(state.result!.refinement?.accepted).toBe(true)
+  expect(state.result!.refinement?.samples).toHaveLength(90)
+  expect(state.result!.samples).toHaveLength(252)
+  expect(state.result!.headSamples).toEqual(head)
+  expect(state.result!.accuracyVerified).toBe(false)
+  expect(state.result!.validation).toBeNull()
+  expect(isRemoteCalibration(state.result!.model)).toBe(true)
+  const point = predictRemoteGaze(
+    state.result!.model,
+    irPostureCapture([[0.3, 0.7]], 300000, true)[0]!.observation
+  )!
+  expect(Math.hypot(point[0] - 0.3, point[1] - 0.7)).toBeLessThan(0.03)
+})
+
+test("IR refinement retries missing targets and keeps its completed post-head holds", () => {
+  let state = finishAdaptiveCapture(
+    createAdaptiveCalibration("ir", true, true),
+    irPostureCapture(personal, 0),
+    viewport
+  )
+  state = finishAdaptiveCapture(
+    state,
+    irPostureCapture([[0.5, 0.5]], 100000),
+    viewport
+  )
+  const targets = adaptiveCalibrationTargets(state)
+  state = finishAdaptiveCapture(
+    state,
+    irPostureCapture(targets.slice(0, 4), 200000),
+    viewport
+  )
+  expect(state.phase).toBe("failed")
+  expect(state.failure?.targets).toEqual([[0.5, 0.5]])
+  state = adaptiveFlow.retryAdaptiveCalibration(state)
+  expect(state.phase).toBe("refinement")
+  state = finishAdaptiveCapture(
+    state,
+    irPostureCapture([[0.5, 0.5]], 300000),
+    viewport
+  )
+  expect(state.phase).toBe("complete")
+  expect(state.result!.refinement?.samples).toHaveLength(90)
+  expect(state.result!.refinement?.accepted).toBe(false)
+  expect(state.result!.samples).toHaveLength(162)
+  expect(state.result!.accuracyVerified).toBe(false)
+})
+
+test("an IR head retry without a compatible original grid skips refinement", () => {
+  const spatial = irPostureCapture(personal, 0)
+  const { candidate } = finishAdaptiveCapture(
+    createAdaptiveCalibration("ir", true, true),
+    spatial,
+    viewport
+  )
+  expect(candidate?.inputKind).toBe("binocular-perspective")
+  const head = irPostureCapture([[0.5, 0.5]], 100000)
+  const incompatible = spatial.map((sample, index) =>
+    index === 1
+      ? {
+          ...sample,
+          observation: { ...sample.observation, width: 1280 },
+        }
+      : sample
+  )
+  for (const samples of [[], spatial.slice(1), incompatible]) {
+    const state = finishAdaptiveCapture(
+      createHeadCalibration(candidate!, samples, true),
+      head,
+      viewport
+    )
+    expect(state.phase).toBe("complete")
+    expect(state.result?.model).toBe(candidate)
+    expect(state.result?.samples).toBe(samples)
+    expect(state.result?.refinement).toBeUndefined()
+  }
+})
+
 function capture(targets: Point[], start = 0): CalibrationSample[] {
   return targets.flatMap((target, targetId) =>
     Array.from({ length: 18 }, (_, frame) => ({

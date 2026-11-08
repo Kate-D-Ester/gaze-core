@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from "bun:test"
 import {
+  IrBinocularPupilRefiner,
   IrEyeTracker,
   IrEyeTrack,
 } from "../../apps/web/src/features/remote-eye-tracking/ir-eye-tracker"
@@ -105,6 +106,7 @@ test.each([false, true])(
       coordinates
     )
     expect(measured.pupil).not.toBeNull()
+    expect(measured.polarity).toBe(bright ? "bright" : "dark")
     expect(measured.pupil!.center[0]).toBeCloseTo(170, 0)
     expect(measured.pupil!.center[1]).toBeCloseTo(120, 0)
     const blank = new Uint8Array(width * height).fill(bright ? 80 : 175)
@@ -916,6 +918,83 @@ test("native full-face evidence remains unchanged when enhancement is available"
   expect(bounded.pupil).toEqual(plain.pupil)
 })
 
+test("a local glare fit cannot displace a supported dark pupil in a small IR crop", () => {
+  const cropWidth = 80
+  const cropHeight = 38
+  const pupilCenter = [54.04, 15.52] as const
+  const bounds = {
+    maxRadius: 12,
+    centerRadius: 16,
+    expectedCenter: [51, 16],
+    centerRegion: [
+      [10, 23],
+      [24, 12],
+      [40, 10],
+      [56, 10],
+      [70, 20],
+      [55, 24],
+      [30, 26],
+    ],
+  } satisfies NonNullable<Parameters<IrEyeTracker["process"]>[5]>
+  const tracker = new IrEyeTracker(cv)
+  const spot = (
+    x: number,
+    y: number,
+    radiusX: number,
+    radiusY: number,
+    falloff: number
+  ) => Math.exp(-falloff * ((x / radiusX) ** 2 + (y / radiusY) ** 2))
+  let measured: ReturnType<IrEyeTracker["process"]>["pupil"] = null
+  for (const [frame, glareStrength] of [0, 0.1, 0.3, 1].entries()) {
+    let noiseSeed = 43 + frame
+    const gray = new Uint8Array(cropWidth * cropHeight)
+    for (let y = 0; y < cropHeight; y++) {
+      for (let x = 0; x < cropWidth; x++) {
+        noiseSeed = (Math.imul(noiseSeed, 1664525) + 1013904223) >>> 0
+        const noise = (noiseSeed / 4294967296 - 0.5) * 5
+        const pupil = spot(
+          x - pupilCenter[0],
+          y - pupilCenter[1],
+          5.33,
+          3.86,
+          0.8
+        )
+        const glare = spot(x - 45.24, y - 19.4, 4.5, 3.2, 0.9)
+        const lid = spot(x - 48, y - 13 + 0.08 * (x - 48), 23, 6, 0.7)
+        const cheek = spot(x - 30, y - 28, 32, 10, 0.8)
+        const ambient = 25 + 2.94 * Math.sin(y * 2) + 0.1 * (x - 40)
+        const intensity =
+          ambient -
+          8 * lid +
+          10 * cheek -
+          18.44 * pupil +
+          34.69 * glare * glareStrength +
+          noise
+        gray[y * cropWidth + x] = Math.max(
+          0,
+          Math.min(255, Math.round(intensity))
+        )
+      }
+    }
+    measured = tracker.process(
+      gray,
+      cropWidth,
+      cropHeight,
+      0,
+      100 + 100 * frame,
+      bounds,
+      { origin: [40, 20], scale: 145, angle: -0.08 }
+    ).pupil
+  }
+  expect(measured).not.toBeNull()
+  expect(
+    Math.hypot(
+      measured!.center[0] - pupilCenter[0],
+      measured!.center[1] - pupilCenter[1]
+    )
+  ).toBeLessThan(2.5)
+})
+
 test("a brighter scleral patch cannot hide a faint dark pupil in a full-face eye", () => {
   const gray = faintEye(43)
   for (let y = 0; y < 48; y++)
@@ -1225,4 +1304,141 @@ test("global enhancement cannot maintain a pupil using noisy vertical lighting a
       slopedOptions
     ).pupil
   ).toBeNull()
+})
+
+type RefinerTestEye = {
+  center: [number, number]
+  radius: number
+  strongEvidence: boolean
+  origin: [number, number]
+  span: number
+  angle: number
+}
+
+function refinementEye(
+  x: number,
+  y: number,
+  strongEvidence = true
+): RefinerTestEye {
+  return {
+    center: [x, y],
+    radius: 8,
+    strongEvidence,
+    origin: [44, 30],
+    span: 80,
+    angle: 0,
+  }
+}
+
+function refinementPatch(cx: number, cy: number, present = true) {
+  const width = 96
+  const height = 64
+  const gray = new Uint8Array(width * height)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const dx = x - cx
+      const dy = y - cy
+      const dark = present && (dx / 8) ** 2 + (dy / 7.4) ** 2 <= 1
+      const glint = present && (dx - 3) ** 2 + (dy - 3) ** 2 < 2
+      gray[y * width + x] = glint
+        ? 226
+        : Math.round((dark ? 67 : 103) + x * 0.09)
+    }
+  }
+  return { gray, width, height, x: 0, y: 0, scaleX: 1, scaleY: 1 }
+}
+
+test("a fresh pupil template repairs an unsupported one-eye jump from current pixels", () => {
+  const refiner = new IrBinocularPupilRefiner()
+  const previous = [refinementEye(44, 30), refinementEye(44, 30)] as const
+  const patch = refinementPatch(44, 30)
+  expect(refiner.refine(previous, 100, () => patch)).toEqual([
+    [44, 30],
+    [44, 30],
+  ])
+  const wrong = [refinementEye(37, 22, false), previous[1]] as const
+  expect(refiner.refine(wrong, 100, () => patch)).toEqual([
+    [37, 22],
+    [44, 30],
+  ])
+  const corrected = refiner.refine(wrong, 230, () => patch)
+  expect(Math.hypot(corrected[0]![0] - 44, corrected[0]![1] - 30)).toBeLessThan(
+    1.5
+  )
+  expect(corrected[1]).toEqual([44, 30])
+  expect(wrong[0].center).toEqual([37, 22])
+})
+
+test("pupil refinement preserves binocular movement and cannot use a stale or unsupported template", () => {
+  const refiner = new IrBinocularPupilRefiner()
+  const previous = [refinementEye(44, 30), refinementEye(44, 30)] as const
+  const patch = refinementPatch(44, 30)
+  refiner.refine(previous, 100, () => patch)
+  const moved = [
+    refinementEye(55, 33, false),
+    refinementEye(55, 33, false),
+  ] as const
+  const movedPatch = refinementPatch(55, 33)
+  expect(refiner.refine(moved, 230, () => movedPatch)).toEqual([
+    [55, 33],
+    [55, 33],
+  ])
+  const jump = [refinementEye(37, 22, false), moved[1]] as const
+  const flat = refinementPatch(55, 33, false)
+  expect(
+    refiner.refine(jump, 330, (eye) => (eye === 0 ? flat : movedPatch))
+  ).toEqual([
+    [37, 22],
+    [55, 33],
+  ])
+  refiner.reset()
+  refiner.refine(previous, 400, () => patch)
+  const stale = [refinementEye(37, 22, false), previous[1]] as const
+  expect(refiner.refine(stale, 751, () => patch)).toEqual([
+    [37, 22],
+    [44, 30],
+  ])
+})
+
+test("missing pupils clear the template and strong fits remain unchanged", () => {
+  const refiner = new IrBinocularPupilRefiner()
+  const previous = [refinementEye(44, 30), refinementEye(44, 30)] as const
+  const patch = refinementPatch(44, 30)
+  refiner.refine(previous, 100, () => patch)
+  const strong = [refinementEye(37, 22), previous[1]] as const
+  expect(refiner.refine(strong, 200, () => patch)).toEqual([
+    [37, 22],
+    [44, 30],
+  ])
+  expect(refiner.refine([null, previous[1]], 300, () => patch)).toEqual([
+    null,
+    [44, 30],
+  ])
+  const weak = [refinementEye(37, 22, false), previous[1]] as const
+  expect(refiner.refine(weak, 400, () => patch)).toEqual([
+    [37, 22],
+    [44, 30],
+  ])
+})
+
+test("dark pupil refinement bypasses bright eyes and clears their template", () => {
+  const refiner = new IrBinocularPupilRefiner()
+  const previous = [refinementEye(44, 30), refinementEye(44, 30)] as const
+  const patch = refinementPatch(44, 30)
+  refiner.refine(previous, 100, () => patch)
+  const weak = refinementEye(37, 22, false)
+  expect(
+    refiner.refine(
+      [{ ...weak, polarity: "bright" }, previous[1]],
+      230,
+      () => patch
+    )
+  ).toEqual([
+    [37, 22],
+    [44, 30],
+  ])
+  expect(refiner.refine([weak, previous[1]], 330, () => patch)).toEqual([
+    [37, 22],
+    [44, 30],
+  ])
 })

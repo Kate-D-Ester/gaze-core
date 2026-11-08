@@ -174,44 +174,34 @@ const uvc_format_desc_t *findFormat(uvc_device_handle_t *devh, uint8_t formatInd
     return nullptr;
 }
 
-// Converts the incoming frame (YUYV/MJPEG/...) to RGB and blits it to the window.
+// Displays the incoming frame only when a preview surface exists. Headless stream mode forwards
+// the original MJPEG/YUYV bytes without converting every frame through RGB.
 void onFrame(uvc_frame_t *frame, void *user) {
     auto *cam = static_cast<Camera *>(user);
     std::lock_guard<std::mutex> lock(cam->mutex);
-    if (!cam->window) {
-        if (cam->failedFrames++ < 5) {
-            LOGE("Frame arrived but no window");
+    if (cam->window) {
+        if (!cam->rgb || cam->rgb->width != frame->width || cam->rgb->height != frame->height) {
+            if (cam->rgb) uvc_free_frame(cam->rgb);
+            cam->rgb = uvc_allocate_frame(frame->width * frame->height * 3);
         }
-        return;
-    }
 
-    if (!cam->rgb || cam->rgb->width != frame->width || cam->rgb->height != frame->height) {
-        if (cam->rgb) uvc_free_frame(cam->rgb);
-        cam->rgb = uvc_allocate_frame(frame->width * frame->height * 3);
-    }
-
-    if (!cam->rgb) return;
-    uvc_error_t err = uvc_any2rgb(frame, cam->rgb);
-    if (err != UVC_SUCCESS) {
-        // Corrupt frames are common right after a stream starts; log only a few.
-        if (cam->failedFrames++ < 5) {
-            LOGE("Dropping frame: %s", uvc_strerror(err));
+        if (cam->rgb) {
+            uvc_error_t err = uvc_any2rgb(frame, cam->rgb);
+            if (err != UVC_SUCCESS) {
+                if (cam->failedFrames++ < 5) LOGE("Dropping preview frame: %s", uvc_strerror(err));
+            } else {
+                ANativeWindow_Buffer buf;
+                if (ANativeWindow_lock(cam->window, &buf, nullptr) == 0) {
+                    droiduvc::blitRgbToRgbx(static_cast<const uint8_t *>(cam->rgb->data), cam->rgb->step,
+                                            cam->rgb->width, cam->rgb->height, static_cast<uint8_t *>(buf.bits),
+                                            static_cast<size_t>(buf.stride) * 4, buf.width, buf.height);
+                    ANativeWindow_unlockAndPost(cam->window);
+                } else if (cam->failedFrames++ < 5) {
+                    LOGE("ANativeWindow_lock failed");
+                }
+            }
         }
-        return;
     }
-
-    ANativeWindow_Buffer buf;
-    if (ANativeWindow_lock(cam->window, &buf, nullptr) != 0) {
-        if (cam->failedFrames++ < 5) {
-            LOGE("ANativeWindow_lock failed");
-        }
-        return;
-    }
-
-    droiduvc::blitRgbToRgbx(static_cast<const uint8_t *>(cam->rgb->data), cam->rgb->step,
-                            cam->rgb->width, cam->rgb->height, static_cast<uint8_t *>(buf.bits),
-                            static_cast<size_t>(buf.stride) * 4, buf.width, buf.height);
-    ANativeWindow_unlockAndPost(cam->window);
     sendFrameToJava(cam, frame);
 }
 
@@ -317,16 +307,18 @@ Java_com_mikimn_droiduvc_NativeUvc_start(JNIEnv *env, jobject, jlong handle,
         height = frame_desc->wHeight;
     }
 
-    ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
-    if (!window) {
+    ANativeWindow *window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
+    if (surface && !window) {
         env->ThrowNew(env->FindClass("java/io/IOException"), "Surface is not valid");
         return nullptr;
     }
     cam->failedFrames = 0;
-    ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBX_8888);
-    {
+    if (window) {
+      ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBX_8888);
+      {
         std::lock_guard<std::mutex> lock(cam->mutex);
         cam->window = window;
+      }
     }
 
     err = uvc_start_streaming(cam->devh, &ctrl, onFrame, cam, 0);

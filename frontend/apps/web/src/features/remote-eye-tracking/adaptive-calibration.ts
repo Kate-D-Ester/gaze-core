@@ -9,6 +9,7 @@ import {
   fitPersonalizedCalibration,
   remoteFeatureVersion,
   validObservation,
+  VALIDATION_TARGETS,
 } from "./calibration"
 import { fitRemoteHeadCorrection } from "./head-motion-calibration"
 import {
@@ -18,9 +19,11 @@ import {
 import { RGB_FEATURE_COUNT } from "./rgb-features"
 import { RGB_BASE_MODEL_VERSION } from "./rgb-model-version"
 import {
+  canRefineIrPosture,
   improvesCalibration,
   preservesTargetQuality,
   scoreCalibrationCandidate,
+  fitIrPostureRefinement,
 } from "./calibration-comparison"
 import type { CalibrationComparisonOptions } from "./calibration-comparison.types"
 import type { AdaptiveCalibrationState } from "./adaptive-calibration.types"
@@ -33,7 +36,10 @@ import type {
   RemoteCalibration,
   RemoteMode,
 } from "./remote-eye-tracking.types"
-import { SCREEN_HEAD_HOLD } from "../tracking-calibration/screen-calibration-protocol"
+import {
+  SCREEN_FIXATION_HOLD,
+  SCREEN_HEAD_HOLD,
+} from "../tracking-calibration/screen-calibration-protocol"
 
 export { PERSONAL_TARGETS } from "./base-point-calibration"
 const HEAD_TARGET: Point[] = [[0.5, 0.5]]
@@ -41,11 +47,13 @@ export const HEAD_HOLD_DURATION_MS = SCREEN_HEAD_HOLD.minimumDurationMs
 
 export function createAdaptiveCalibration(
   mode: RemoteMode,
-  headMovement: boolean
+  headMovement: boolean,
+  refineAfterHead = false
 ): AdaptiveCalibrationState {
   return {
     mode,
     headMovement,
+    refineAfterHead,
     phase: "personal",
     training: [],
     setupTargets: PERSONAL_TARGETS,
@@ -58,10 +66,11 @@ export function createAdaptiveCalibration(
 /** Retry motion learning without recollecting the accepted gaze grid. */
 export function createHeadCalibration(
   model: RemoteCalibration,
-  samples: CalibrationSample[]
+  samples: CalibrationSample[],
+  refineAfterHead = false
 ): AdaptiveCalibrationState {
   return {
-    ...createAdaptiveCalibration(model.mode, true),
+    ...createAdaptiveCalibration(model.mode, true, refineAfterHead),
     phase: "head",
     training: samples,
     candidate: model,
@@ -89,7 +98,7 @@ export function retryAdaptiveCalibration(
   return {
     ...state,
     setupTargets: state.failure.targets,
-    phase: "personal",
+    phase: state.refinementSamples ? "refinement" : "personal",
     failure: null,
   }
 }
@@ -109,7 +118,8 @@ function replaceRecapturedHolds(
 function fitFeatureCalibration(
   mode: RemoteMode,
   training: CalibrationSample[],
-  kind?: PersonalizedInputKind
+  kind?: PersonalizedInputKind,
+  compactRgb = false
 ): BasePointFitResult {
   const usable = training.filter(
     (sample) =>
@@ -138,9 +148,9 @@ function fitFeatureCalibration(
   }
   let model: RemoteCalibration | null
   if (kind) {
-    model = fitPersonalizedCalibration(mode, usable, kind)
+    model = fitPersonalizedCalibration(mode, usable, kind, compactRgb)
   } else {
-    model = fitRemoteCalibration(mode, usable)
+    model = fitRemoteCalibration(mode, usable, compactRgb)
   }
   if (!model) {
     return {
@@ -178,7 +188,7 @@ function fitExistingSpatialCalibration(
   if (!hasBinocularFeatures) {
     return neuralFit
   }
-  const featureFit = fitFeatureCalibration(mode, readings)
+  const featureFit = fitFeatureCalibration(mode, readings, undefined, true)
   if (!featureFit.model) {
     return neuralFit
   }
@@ -232,8 +242,14 @@ function fitSpatialCalibration(
       ? ["binocular", "binocular-camera"]
       : ["appearance", "appearance-refined"]
   let best = existing
+  const comparison = { compactRgb: mode !== "ir" }
   for (const kind of kinds) {
-    const candidate = fitPersonalizedCalibration(mode, samples, kind)
+    const candidate = fitPersonalizedCalibration(
+      mode,
+      samples,
+      kind,
+      comparison.compactRgb
+    )
     if (!candidate) {
       continue
     }
@@ -248,8 +264,16 @@ function fitSpatialCalibration(
       ) {
         continue
       }
-      const baselineScore = scoreCalibrationCandidate(best.model, samples)
-      const candidateScore = scoreCalibrationCandidate(candidate, samples)
+      const baselineScore = scoreCalibrationCandidate(
+        best.model,
+        samples,
+        comparison
+      )
+      const candidateScore = scoreCalibrationCandidate(
+        candidate,
+        samples,
+        comparison
+      )
       if (
         !baselineScore ||
         !candidateScore ||
@@ -264,7 +288,10 @@ function fitSpatialCalibration(
           { landmarkFallbackEyes: [0, 1] },
         ]
         const reliableFallback = cases.every((options) => {
-          const score = scoreCalibrationCandidate(candidate, samples, options)
+          const score = scoreCalibrationCandidate(candidate, samples, {
+            ...comparison,
+            ...options,
+          })
           return score !== null && preservesTargetQuality(score, baselineScore)
         })
         if (!reliableFallback) {
@@ -313,6 +340,59 @@ export function finishAdaptiveCapture(
   if (state.phase === "complete" || state.phase === "failed") {
     return state
   }
+  if (state.phase === "refinement") {
+    if (!state.candidate || !state.refinementHeadCapture) {
+      return state
+    }
+    const refinement = replaceRecapturedHolds(
+      state.refinementSamples ?? [],
+      collected
+    )
+    const next = { ...state, refinementSamples: refinement }
+    const missing = VALIDATION_TARGETS.filter(
+      (target) =>
+        refinement.filter(
+          (sample) =>
+            sample.target[0] === target[0] &&
+            sample.target[1] === target[1] &&
+            sample.observation.source !== "video" &&
+            validObservation(sample.observation)
+        ).length < SCREEN_FIXATION_HOLD.minimumSamples
+    )
+    if (missing.length) {
+      return {
+        ...next,
+        phase: "failed",
+        failure: { fitIssue: "missing-readings", targets: missing },
+      }
+    }
+    const fitted = fitIrPostureRefinement(
+      state.candidate,
+      state.training,
+      refinement,
+      viewport
+    )
+    const completed = complete(
+      { ...next, training: fitted.samples },
+      fitted.model,
+      viewport,
+      state.refinementHeadCapture.samples,
+      false,
+      state.refinementHeadCapture.sphereDiagnostic
+    )
+    return {
+      ...completed,
+      result: {
+        ...completed.result!,
+        refinement: {
+          samples: refinement.slice(),
+          accepted: fitted.accepted,
+          baselineScore: fitted.baselineScore,
+          candidateScore: fitted.candidateScore,
+        },
+      },
+    }
+  }
   if (state.phase === "personal") {
     const training = replaceRecapturedHolds(state.training, collected)
     const fit = fitSpatialCalibration(state.mode, training)
@@ -357,10 +437,21 @@ export function finishAdaptiveCapture(
   if (!corrected && !state.candidate.motionFit) {
     corrected = fitRemoteHeadCorrection(state.candidate, headAttempts)
   }
+  const model = corrected ?? state.candidate
+  if (state.refineAfterHead && canRefineIrPosture(model, state.training)) {
+    return {
+      ...state,
+      phase: "refinement",
+      candidate: model,
+      setupTargets: VALIDATION_TARGETS,
+      refinementSamples: [],
+      refinementHeadCapture: { samples: attempts.slice(), sphereDiagnostic },
+    }
+  }
   // A missing/unhelpful motion hold cannot erase a completed spatial calibration.
   return complete(
     state,
-    corrected ?? state.candidate,
+    model,
     viewport,
     attempts.slice(),
     corrected !== null,

@@ -1,5 +1,6 @@
 package expo.modules.cameraruntime
 
+import android.net.Uri
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.net.Inet4Address
@@ -9,35 +10,74 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 internal class MjpegServer(private val onClientCount: (Int) -> Unit) {
-  private val latestFrame = AtomicReference<ByteArray?>(null)
-  private val frameNumber = AtomicLong(0)
-  private val lock = Object()
+  private class FrameChannel {
+    private val lock = Object()
+    private var frame: ByteArray? = null
+    private var frameNumber = 0L
+
+    fun publish(jpeg: ByteArray) {
+      synchronized(lock) {
+        frame = jpeg
+        frameNumber++
+        lock.notifyAll()
+      }
+    }
+
+    fun next(after: Long, isStopped: () -> Boolean): Pair<Long, ByteArray>? = synchronized(lock) {
+      while (!isStopped() && frameNumber <= after) lock.wait(1_000)
+      if (isStopped() || frameNumber <= after) null else frameNumber to (frame ?: return@synchronized null)
+    }
+
+    fun wake() = synchronized(lock) { lock.notifyAll() }
+  }
+
+  private val channels = ConcurrentHashMap<String, FrameChannel>()
   private val clients = ConcurrentHashMap.newKeySet<Socket>()
-  private val clientExecutor = Executors.newCachedThreadPool { runnable ->
+  private val clientSources = ConcurrentHashMap<Socket, String>()
+  private val clientExecutor = Executors.newFixedThreadPool(MAX_CLIENTS) { runnable ->
     Thread(runnable, "GazeCoreMjpegClient").apply { isDaemon = true }
   }
   @Volatile private var socket: ServerSocket? = null
+  @Volatile private var host: String? = null
   @Volatile private var stopped = false
 
-  fun start(): Map<String, Any> {
+  fun start(sourceIds: List<String> = listOf("scene")): Map<String, Any> {
     check(socket == null) { "The MJPEG server is already running." }
-    val host = localAddress() ?: throw IllegalStateException("Connect this device to Wi-Fi before starting a stream.")
-    val server = ServerSocket(STREAM_PORT, 8, InetAddress.getByName("0.0.0.0"))
+    require(sourceIds.isNotEmpty()) { "Choose at least one camera to stream." }
+    val address = localAddress() ?: throw IllegalStateException("Connect this device to Wi-Fi before starting a stream.")
+    channels.clear()
+    sourceIds.distinct().forEach { channels[it] = FrameChannel() }
+    val server = ServerSocket(STREAM_PORT, 16, InetAddress.getByName("0.0.0.0"))
+    stopped = false
+    host = address
     socket = server
     Thread({ acceptClients(server) }, "GazeCoreMjpegServer").apply { isDaemon = true }.start()
-    return mapOf("url" to "http://$host:${server.localPort}/stream", "port" to server.localPort)
+    val firstSource = sourceIds.first()
+    return mapOf("url" to urlFor(firstSource), "port" to server.localPort, "host" to address)
   }
 
-  fun publishFrame(jpeg: ByteArray) {
-    if (stopped || jpeg.isEmpty()) return
-    latestFrame.set(jpeg)
-    frameNumber.incrementAndGet()
-    synchronized(lock) { lock.notifyAll() }
+  fun urlFor(sourceId: String): String {
+    val address = host ?: throw IllegalStateException("The MJPEG server is not running.")
+    val port = socket?.localPort ?: throw IllegalStateException("The MJPEG server is not running.")
+    return "http://$address:$port/camera/${Uri.encode(sourceId)}/stream"
   }
+
+  fun publish(sourceId: String, jpeg: ByteArray) {
+    if (stopped || jpeg.isEmpty()) return
+    channels[sourceId]?.publish(jpeg)
+  }
+
+  fun removeSource(sourceId: String) {
+    channels.remove(sourceId)
+    clientSources.entries.filter { it.value == sourceId }.forEach { (client, _) ->
+      runCatching { client.close() }
+    }
+  }
+
+  /** Compatibility path for the original single-camera API. */
+  fun publishFrame(jpeg: ByteArray) = publish("scene", jpeg)
 
   fun stop() {
     stopped = true
@@ -45,8 +85,11 @@ internal class MjpegServer(private val onClientCount: (Int) -> Unit) {
     socket = null
     clients.toList().forEach { runCatching { it.close() } }
     clients.clear()
-    synchronized(lock) { lock.notifyAll() }
+    clientSources.clear()
+    channels.values.forEach { it.wake() }
+    channels.clear()
     clientExecutor.shutdownNow()
+    host = null
     onClientCount(0)
   }
 
@@ -73,49 +116,108 @@ internal class MjpegServer(private val onClientCount: (Int) -> Unit) {
   private fun serve(client: Socket) {
     try {
       client.soTimeout = 5_000
-      val input = BufferedInputStream(client.getInputStream())
-      val request = readHeaders(input)
-      if (request == null) return
-      val path = request.substringBefore("\r\n").split(' ').getOrNull(1).orEmpty()
+      val request = readHeaders(BufferedInputStream(client.getInputStream())) ?: return
+      val requestLine = request.substringBefore("\r\n").split(' ')
+      val method = requestLine.getOrNull(0).orEmpty()
+      val path = requestLine.getOrNull(1).orEmpty().substringBefore('?')
+      val origin = requestHeader(request, "Origin")
+      val allowedOrigin = origin?.takeIf { it in ALLOWED_WEB_ORIGINS }
+      val sourceId = sourceIdForPath(path)
+      val channel = sourceId?.let(channels::get)
       val output = BufferedOutputStream(client.getOutputStream())
-      if (path != "/" && path.substringBefore('?') != "/stream") {
-        val body = "MJPEG stream: /stream\n".toByteArray()
-        output.write("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+      val corsHeaders = allowedOrigin?.let {
+        "Access-Control-Allow-Origin: $it\r\n" +
+          "Access-Control-Allow-Private-Network: true\r\n" +
+          "Vary: Origin\r\n"
+      }.orEmpty()
+
+      if (origin != null && allowedOrigin == null) {
+        output.write(
+          ("HTTP/1.1 403 Forbidden\r\n" +
+            "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray(),
+        )
+        output.flush()
+        return
+      }
+
+      if (method == "OPTIONS") {
+        output.write(
+          ("HTTP/1.1 204 No Content\r\n" + corsHeaders +
+            "Access-Control-Allow-Methods: GET, OPTIONS\r\n" +
+            "Access-Control-Allow-Headers: Content-Type\r\n" +
+            "Access-Control-Max-Age: 600\r\n" +
+            "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray(),
+        )
+        output.flush()
+        return
+      }
+
+      if (method != "GET") {
+        output.write(
+          ("HTTP/1.1 405 Method Not Allowed\r\n" + corsHeaders +
+            "Allow: GET, OPTIONS\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").toByteArray(),
+        )
+        output.flush()
+        return
+      }
+
+      if (channel == null) {
+        val body = "Unknown MJPEG camera route.\n".toByteArray()
+        output.write(
+          ("HTTP/1.1 404 Not Found\r\n" + corsHeaders +
+            "Content-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray(),
+        )
         output.write(body)
         output.flush()
         return
       }
 
-      output.write((
-        "HTTP/1.1 200 OK\r\n" +
+      clientSources[client] = sourceId
+
+      output.write(
+        ("HTTP/1.1 200 OK\r\n" + corsHeaders +
           "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n" +
           "Cache-Control: no-store, no-cache, must-revalidate, max-age=0\r\n" +
           "Pragma: no-cache\r\n" +
-          "Connection: close\r\n\r\n"
-        ).toByteArray())
+          "Connection: close\r\n\r\n").toByteArray(),
+      )
       output.flush()
       client.soTimeout = 0
       var sentFrame = 0L
       while (!stopped && !client.isClosed) {
-        synchronized(lock) {
-          while (!stopped && frameNumber.get() <= sentFrame) lock.wait(1_000)
-        }
-        if (stopped) break
-        val frame = latestFrame.get() ?: continue
-        val currentFrame = frameNumber.get()
-        output.write("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.size}\r\n\r\n".toByteArray())
-        output.write(frame)
+        val (sequence, jpeg) = channel.next(sentFrame) { stopped || client.isClosed } ?: continue
+        output.write("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.size}\r\n\r\n".toByteArray())
+        output.write(jpeg)
         output.write("\r\n".toByteArray())
         output.flush()
-        sentFrame = currentFrame
+        sentFrame = sequence
       }
     } catch (_: Exception) {
-      // A client closing or slowing its socket must not interrupt camera capture.
+      // A slow/disconnected client must not interrupt another stream.
     } finally {
+      clientSources.remove(client)
       clients.remove(client)
       runCatching { client.close() }
       onClientCount(clients.size)
     }
+  }
+
+  private fun requestHeader(request: String, name: String): String? =
+    request.lineSequence()
+      .drop(1)
+      .firstOrNull { it.startsWith("$name:", ignoreCase = true) }
+      ?.substringAfter(':')
+      ?.trim()
+      ?.takeIf { it.isNotEmpty() }
+
+  private fun sourceIdForPath(path: String): String? {
+    if (path == "/" || path == "/stream") return "scene"
+    val prefix = "/camera/"
+    val suffix = "/stream"
+    if (!path.startsWith(prefix) || !path.endsWith(suffix)) return null
+    val encodedId = path.removePrefix(prefix).removeSuffix(suffix)
+    if (encodedId.isBlank() || encodedId.contains('/')) return null
+    return Uri.decode(encodedId)
   }
 
   private fun readHeaders(input: BufferedInputStream): String? {
@@ -150,6 +252,12 @@ internal class MjpegServer(private val onClientCount: (Int) -> Unit) {
 
   private companion object {
     const val STREAM_PORT = 8080
-    const val MAX_CLIENTS = 4
+    const val MAX_CLIENTS = 12
+    val ALLOWED_WEB_ORIGINS = setOf(
+      "http://localhost:4001",
+      "https://localhost:4001",
+      "http://127.0.0.1:4001",
+      "https://127.0.0.1:4001",
+    )
   }
 }

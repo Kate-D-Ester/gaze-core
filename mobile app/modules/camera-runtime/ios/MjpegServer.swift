@@ -4,11 +4,18 @@ import Darwin
 
 final class MjpegServer {
   private static let streamPort: UInt16 = 8080
+  private static let maximumClients = 12
+
+  private final class FrameChannel {
+    var data: Data?
+    var sequence = 0
+  }
 
   private final class Client {
     let connection: NWConnection
     var streaming = false
     var sending = false
+    var sourceId: String?
     var lastFrame = 0
 
     init(connection: NWConnection) {
@@ -20,19 +27,28 @@ final class MjpegServer {
   private let onClientCount: (Int) -> Void
   private var listener: NWListener?
   private var clients: [ObjectIdentifier: Client] = [:]
-  private var latestFrame: Data?
-  private var frameNumber = 0
+  private var channels: [String: FrameChannel] = [:]
+  private var host: String?
   private var stopped = false
+  private var paused = false
 
   init(onClientCount: @escaping (Int) -> Void) {
     self.onClientCount = onClientCount
   }
 
   func start(completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    start(sourceIds: ["scene"], completion: completion)
+  }
+
+  func start(sourceIds: [String], completion: @escaping (Result<[String: Any], Error>) -> Void) {
     queue.async { [weak self] in
       guard let self else { return }
       guard self.listener == nil else {
         completion(.failure(CameraRuntimeError("The MJPEG server is already running.")))
+        return
+      }
+      guard !sourceIds.isEmpty else {
+        completion(.failure(CameraRuntimeError("Select at least one camera to stream.")))
         return
       }
       guard let address = Self.localAddress() else {
@@ -40,11 +56,14 @@ final class MjpegServer {
         return
       }
       do {
-        guard let streamPort = NWEndpoint.Port(rawValue: Self.streamPort) else {
+        guard let port = NWEndpoint.Port(rawValue: Self.streamPort) else {
           throw CameraRuntimeError("The MJPEG server port is invalid.")
         }
-        let listener = try NWListener(using: .tcp, on: streamPort)
+        let listener = try NWListener(using: .tcp, on: port)
+        self.channels = Dictionary(uniqueKeysWithValues: sourceIds.map { ($0, FrameChannel()) })
+        self.host = address
         self.stopped = false
+        self.paused = false
         self.listener = listener
         listener.newConnectionHandler = { [weak self] connection in
           self?.accept(connection)
@@ -58,9 +77,9 @@ final class MjpegServer {
               self.stop()
               return
             }
-            completion(.success(["url": "http://\(address):\(port)/stream", "port": Int(port)]))
+            DispatchQueue.global().async { completion(.success(["host": address, "port": Int(port)])) }
           case .failed(let error):
-            completion(.failure(error))
+            DispatchQueue.global().async { completion(.failure(error)) }
             self.stop()
           default:
             break
@@ -73,31 +92,60 @@ final class MjpegServer {
     }
   }
 
-  func publish(_ frame: Data) {
-    guard !frame.isEmpty else { return }
-    queue.async { [weak self] in
-      guard let self, !self.stopped else { return }
-      self.latestFrame = frame
-      self.frameNumber &+= 1
-      self.clients.values.forEach(self.sendLatestFrame)
+  func url(for sourceId: String) -> String? {
+    queue.sync {
+      guard channels[sourceId] != nil, let host, let port = listener?.port?.rawValue else { return nil }
+      let encoded = sourceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%?#"))) ?? sourceId
+      return "http://\(host):\(port)/camera/\(encoded)/stream"
     }
   }
 
-  func stop() {
+  func publish(_ frame: Data) {
+    publish(frame, sourceId: "scene")
+  }
+
+  func publish(_ frame: Data, sourceId: String) {
+    guard !frame.isEmpty else { return }
+    queue.async { [weak self] in
+      guard let self, !self.stopped, !self.paused, let channel = self.channels[sourceId] else { return }
+      channel.data = frame
+      channel.sequence &+= 1
+      self.clients.values.filter { $0.sourceId == sourceId }.forEach(self.sendLatestFrame)
+    }
+  }
+
+  func pause() {
     queue.async { [weak self] in
       guard let self else { return }
+      self.paused = true
+      self.clients.values.forEach { $0.connection.cancel() }
+      self.clients.removeAll()
+      self.onClientCount(0)
+    }
+  }
+
+  func resume() {
+    queue.async { [weak self] in self?.paused = false }
+  }
+
+  func stop(completion: (() -> Void)? = nil) {
+    queue.async { [weak self] in
+      guard let self else { completion?(); return }
       self.stopped = true
       self.listener?.cancel()
       self.listener = nil
       self.clients.values.forEach { $0.connection.cancel() }
       self.clients.removeAll()
-      self.latestFrame = nil
+      self.channels.removeAll()
+      self.host = nil
+      self.paused = false
       self.onClientCount(0)
+      completion?()
     }
   }
 
   private func accept(_ connection: NWConnection) {
-    guard clients.count < 4 else {
+    guard !paused, clients.count < Self.maximumClients else {
       connection.cancel()
       return
     }
@@ -118,13 +166,14 @@ final class MjpegServer {
       if error != nil || complete { self.remove(client); return }
       let request = String(decoding: data ?? Data(), as: UTF8.self)
       guard request.contains("\r\n\r\n") else { self.receiveRequest(client); return }
-      let path = request.components(separatedBy: "\r\n").first?.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-      guard path == "/" || path.split(separator: "?").first == "/stream" else {
-        let body = Data("MJPEG stream: /stream\n".utf8)
+      let target = request.components(separatedBy: "\r\n").first?.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+      guard let sourceId = self.sourceId(for: target), self.channels[sourceId] != nil else {
+        let body = Data("Unknown MJPEG camera route.\n".utf8)
         let header = Data("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
         client.connection.send(content: header + body, completion: .contentProcessed { _ in client.connection.cancel() })
         return
       }
+      client.sourceId = sourceId
       let headers = Data((
         "HTTP/1.1 200 OK\r\n" +
           "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n" +
@@ -143,9 +192,12 @@ final class MjpegServer {
   }
 
   private func sendLatestFrame(_ client: Client) {
-    guard client.streaming, !client.sending, client.lastFrame != frameNumber,
-      let frame = latestFrame else { return }
-    let frameId = frameNumber
+    guard !paused, client.streaming, !client.sending,
+      let sourceId = client.sourceId,
+      let channel = channels[sourceId],
+      client.lastFrame != channel.sequence,
+      let frame = channel.data else { return }
+    let frameId = channel.sequence
     var packet = Data("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: \(frame.count)\r\n\r\n".utf8)
     packet.append(frame)
     packet.append(Data("\r\n".utf8))
@@ -157,6 +209,15 @@ final class MjpegServer {
       client.lastFrame = frameId
       self.sendLatestFrame(client)
     })
+  }
+
+  private func sourceId(for target: String) -> String? {
+    let path = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? target
+    if path == "/" || path == "/stream" { return "scene" }
+    guard path.hasPrefix("/camera/"), path.hasSuffix("/stream") else { return nil }
+    let encoded = String(path.dropFirst("/camera/".count).dropLast("/stream".count))
+    guard !encoded.isEmpty, !encoded.contains("/") else { return nil }
+    return encoded.removingPercentEncoding
   }
 
   private func remove(_ client: Client) {

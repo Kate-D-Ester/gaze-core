@@ -146,6 +146,28 @@ test("large error estimates cannot turn the movement deadband into a giant stick
   expect(result.center[0] * 1200).toBeGreaterThan(620)
 })
 
+test("a missed 7.5-FPS frame does not discard a still-fresh fixation anchor", () => {
+  const processor = new GazeBubbleProcessor()
+  const times = [0, 133, 267, 400, 533]
+  let result
+  for (const [index, timestamp] of times.entries()) {
+    result = processor.update(
+      sample(600 + (index % 2 ? 2 : -2), 400, timestamp),
+      desktop,
+      timestamp
+    )
+  }
+  expect(result!.motion).toBe("stable")
+  const anchor = result!.center
+  // One dropped exposure leaves a 267 ms gap, within the 350 ms freshness limit.
+  const next = processor.update(sample(603, 401, 800), desktop, 800)!
+  expect(next.motion).toBe("stable")
+  expect(next.center).toEqual(anchor)
+  expect(next.rawPoint).toEqual(sample(603, 401, 800).point)
+  // No amount of display stabilization may extend the last real sample's age.
+  expect(processor.update(sample(603, 401, 800), desktop, 1151)).toBeNull()
+})
+
 test.each([
   [40, 130],
   [50, 130],

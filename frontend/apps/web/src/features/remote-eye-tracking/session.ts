@@ -8,6 +8,7 @@ import type {
   SessionEnvironment,
   SessionState,
 } from "./session.types"
+import { videoFrameTimestamp } from "../eye-tracking/video-frame-clock"
 export type { SessionEnvironment, SessionState } from "./session.types"
 const initialState = (): SessionState => ({
   status: "idle",
@@ -62,7 +63,7 @@ function browserEnvironment(video: HTMLVideoElement): SessionEnvironment {
     revokeObjectURL: (url) => URL.revokeObjectURL(url),
     requestFrame: (callback) =>
       typeof video.requestVideoFrameCallback === "function"
-        ? video.requestVideoFrameCallback((now) => callback(now))
+        ? video.requestVideoFrameCallback(callback)
         : requestAnimationFrame(callback),
     cancelFrame: (id) => {
       if (typeof video.cancelVideoFrameCallback === "function") {
@@ -111,6 +112,7 @@ export class RemoteSession {
   private lastResult = 0
   private lastCapture: RemoteFrameTiming | null = null
   private lastVideoTime = -1
+  private lastPresentedFrame = -1
   private freshnessTimer: ReturnType<typeof setTimeout> | null = null
   private initTimer: ReturnType<typeof setTimeout> | null = null
   private frameTimer: ReturnType<typeof setTimeout> | null = null
@@ -256,6 +258,7 @@ export class RemoteSession {
     this.lastResult = 0
     this.lastCapture = null
     this.lastVideoTime = -1
+    this.lastPresentedFrame = -1
   }
   stop(): void {
     this.generation++
@@ -552,7 +555,7 @@ export class RemoteSession {
         }
       })
     }
-    const tick = () => {
+    const tick = (_now?: number, metadata?: VideoFrameCallbackMetadata) => {
       if (generation !== this.generation) {
         return
       }
@@ -562,16 +565,52 @@ export class RemoteSession {
       ) {
         this.update({ observation: null })
       }
+      const now = performance.now()
+      const mediaTime =
+        this.state.source === "video"
+          ? this.video.currentTime
+          : (metadata?.mediaTime ?? this.video.currentTime)
+      // Live streams may keep mediaTime at zero. Prefer their composition count;
+      // on older WebViews use the count of displayed (not dropped) frames.
+      // Replay uses the seek position so a paused tick and its callback agree.
+      const playbackQuality =
+        metadata || this.state.source !== "camera"
+          ? undefined
+          : this.video.getVideoPlaybackQuality?.()
+      // totalVideoFrames includes frames dropped before display; those cannot
+      // make the pixels available to createImageBitmap fresh.
+      const presentedFrames =
+        this.state.source !== "camera"
+          ? undefined
+          : (metadata?.presentedFrames ??
+            (playbackQuality && playbackQuality.totalVideoFrames > 0
+              ? playbackQuality.totalVideoFrames -
+                playbackQuality.droppedVideoFrames
+              : undefined))
+      const hasFrameCounter =
+        presentedFrames !== undefined &&
+        Number.isFinite(presentedFrames) &&
+        presentedFrames >= 0
+      const freshFrame = hasFrameCounter
+        ? (metadata !== undefined || presentedFrames > 0) &&
+          presentedFrames !== this.lastPresentedFrame
+        : mediaTime !== this.lastVideoTime
+      const timestamp = metadata ? videoFrameTimestamp(metadata, now) : now
       if (
         !this.busy &&
         !this.video.seeking &&
         !this.video.ended &&
         this.video.readyState >= 2 &&
         this.video.videoWidth > 0 &&
-        this.video.currentTime !== this.lastVideoTime
+        freshFrame &&
+        timestamp !== null &&
+        now - timestamp < 1000
       ) {
-        this.lastVideoTime = this.video.currentTime
-        void this.sendFrame(generation)
+        this.lastVideoTime = mediaTime
+        if (hasFrameCounter) {
+          this.lastPresentedFrame = presentedFrames
+        }
+        void this.sendFrame(generation, timestamp, mediaTime)
       }
       this.frameId = this.env.requestFrame(tick)
     }
@@ -582,14 +621,16 @@ export class RemoteSession {
       this.frameId = this.env.requestFrame(tick)
     }
   }
-  private async sendFrame(generation: number): Promise<void> {
+  private async sendFrame(
+    generation: number,
+    timestamp: number,
+    mediaTime: number
+  ): Promise<void> {
     this.busy = true
     try {
-      const timestamp = performance.now()
+      const captureStarted = performance.now()
       const mediaTimestamp =
-        this.state.source === "video"
-          ? this.video.currentTime * 1000
-          : undefined
+        this.state.source === "video" ? mediaTime * 1000 : undefined
       const frame = await this.env.capture(this.video)
       if (generation !== this.generation || !this.worker) {
         frame.close()
@@ -597,7 +638,7 @@ export class RemoteSession {
       }
       this.lastCapture = {
         timestamp,
-        captureMs: performance.now() - timestamp,
+        captureMs: performance.now() - captureStarted,
       }
       try {
         this.worker.postMessage(

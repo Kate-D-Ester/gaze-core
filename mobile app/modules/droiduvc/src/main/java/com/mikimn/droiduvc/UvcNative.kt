@@ -13,7 +13,7 @@ import android.view.Surface
 internal interface UvcNative {
     fun open(fileDescriptor: Int): Long
     fun listModes(handle: Long): IntArray
-    fun start(handle: Long, surface: Surface, width: Int, height: Int, fps: Int, preferredFormat: Int, frameCallback: UvcFrameCallback?): IntArray
+    fun start(handle: Long, surface: Surface?, width: Int, height: Int, fps: Int, preferredFormat: Int, frameCallback: UvcFrameCallback?): IntArray
     fun stop(handle: Long)
     fun close(handle: Long)
 
@@ -45,7 +45,7 @@ internal object NativeUvc : UvcNative {
 
     external override fun open(fileDescriptor: Int): Long
     external override fun listModes(handle: Long): IntArray
-    external override fun start(handle: Long, surface: Surface, width: Int, height: Int, fps: Int, preferredFormat: Int, frameCallback: UvcFrameCallback?): IntArray
+    external override fun start(handle: Long, surface: Surface?, width: Int, height: Int, fps: Int, preferredFormat: Int, frameCallback: UvcFrameCallback?): IntArray
     external override fun stop(handle: Long)
     external override fun close(handle: Long)
     external override fun deviceInfo(handle: Long): IntArray

@@ -1,5 +1,5 @@
 import { ArrowRight, RefreshCcw, X } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { CalibrationFeedback } from "../eye-tracking/calibration-feedback"
 import { CalibrationTarget } from "../eye-tracking/calibration-target"
@@ -20,6 +20,7 @@ import type {
   CaptureViewport,
   RemoteCaptureSession,
   RemoteCalibrationOverlayProps,
+  RemoteTargetEvent,
 } from "./calibration-overlay.types"
 import { observationStatus } from "./observation-status"
 import { IconButton } from "./remote-controls"
@@ -81,6 +82,74 @@ function viewportMatches(viewport: CaptureViewport): boolean {
     window.innerHeight === viewport.height
   )
 }
+function useTargetEvents(
+  onTargetEvent: RemoteCalibrationOverlayProps["onTargetEvent"],
+  phase: RemoteTargetEvent["phase"],
+  stageId: string,
+  status: RemoteTargetEvent["status"],
+  targetId: number,
+  [x, y]: [number, number]
+) {
+  const dot = useRef<HTMLDivElement | null>(null)
+  const callback = useRef(onTargetEvent)
+  const recording = Boolean(onTargetEvent)
+  const [layoutVersion, setLayoutVersion] = useState(0)
+  useLayoutEffect(() => {
+    callback.current = onTargetEvent
+  }, [onTargetEvent])
+  useLayoutEffect(() => {
+    if (!recording) {
+      return
+    }
+    const onResize = () => setLayoutVersion((version) => version + 1)
+    window.addEventListener("resize", onResize)
+    return () => window.removeEventListener("resize", onResize)
+  }, [recording])
+  useLayoutEffect(() => {
+    if (!recording) {
+      return
+    }
+    const viewport = currentViewport()
+    const rect = dot.current?.getBoundingClientRect()
+    const target: RemoteTargetEvent["target"] =
+      status !== "hidden" &&
+      rect?.width &&
+      rect.height &&
+      viewport.width > 0 &&
+      viewport.height > 0
+        ? [
+            (rect.left + rect.width / 2) / viewport.width,
+            (rect.top + rect.height / 2) / viewport.height,
+          ]
+        : null
+    callback.current?.({
+      atMs: performance.now(),
+      phase,
+      stageId,
+      targetId: target ? targetId : null,
+      target,
+      viewport,
+      status: target ? status : "hidden",
+    })
+  }, [recording, phase, stageId, status, targetId, x, y, layoutVersion])
+  useLayoutEffect(() => {
+    if (!recording) {
+      return
+    }
+    return () => {
+      callback.current?.({
+        atMs: performance.now(),
+        phase,
+        stageId,
+        targetId: null,
+        target: null,
+        viewport: currentViewport(),
+        status: "hidden",
+      })
+    }
+  }, [recording, phase, stageId])
+  return dot
+}
 function captureInstruction(
   observation: RemoteObservation | null,
   now: number
@@ -120,8 +189,11 @@ export function RemoteCalibrationOverlay({
   welcomeTitle,
   startButtonLabel,
   onStart,
-  onTargetTimeout,
+  onTargetEvent,
   calibration,
+  capturePhase,
+  captureStageId,
+  onTargetTimeout,
   onComplete,
   onCancel,
 }: RemoteCalibrationOverlayProps) {
@@ -385,6 +457,31 @@ export function RemoteCalibrationOverlay({
     captureViewport,
   ])
   const target = targets[progress.index]!
+  let phase = capturePhase
+  if (!phase) {
+    if (repairTargets) {
+      phase = "repair"
+    } else {
+      phase = calibration ? "validation" : "calibration"
+    }
+  }
+  const stageId = captureStageId ?? phase
+  let targetStatus: RemoteTargetEvent["status"] = "hidden"
+  if (running) {
+    if (progress.timedOut || progress.viewportChanged) {
+      targetStatus = "paused"
+    } else {
+      targetStatus = progress.bursting ? "transition" : "visible"
+    }
+  }
+  const targetDot = useTargetEvents(
+    onTargetEvent,
+    phase,
+    retry ? `${stageId}:retry:${retry}` : stageId,
+    targetStatus,
+    progress.index,
+    target
+  )
   let title = "Look at each dot until it pops"
   let startLabel = "Start calibration"
   let label = "Calibrate"
@@ -456,10 +553,13 @@ export function RemoteCalibrationOverlay({
       />
     )
   }
+  // A classic scrollbar can shrink a fixed inset box, while the calibration
+  // and gaze coordinates use the full viewport width.
   return (
     <div
       ref={dialog}
       className={`remote-calibration ${RemoteCalibrationStyles}`}
+      style={{ width: "100vw" }}
       role="dialog"
       aria-modal="true"
       aria-label={calibration ? "Gaze validation" : "Gaze calibration"}
@@ -521,6 +621,7 @@ export function RemoteCalibrationOverlay({
       {running && (
         <>
           <div
+            ref={targetDot}
             className={`remote-target eye-calibration-target ${EyeCalibrationTargetStyles}`}
             style={{ left: `${target[0] * 100}%`, top: `${target[1] * 100}%` }}
           >

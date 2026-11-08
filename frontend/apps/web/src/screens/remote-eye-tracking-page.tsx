@@ -17,6 +17,7 @@ import type {
 } from "@/features/tracking-calibration/calibration-profiles.types"
 import { TrackingBrand } from "@/features/tracking-ui/tracking-brand"
 import { GazeBubbleOverlay } from "@/features/gaze-bubble/gaze-bubble-overlay"
+import { GAZE_BUBBLE_MAX_AGE_MS } from "@/features/gaze-bubble/gaze-bubble"
 import { hasRemoteHeadCompensation } from "@/features/remote-eye-tracking/joint-motion-calibration"
 import { CalibratedHeadRange } from "@/features/remote-eye-tracking/components/calibrated-head-range"
 import { RemoteValidationSummary } from "@/features/remote-eye-tracking/components/remote-validation-summary"
@@ -65,7 +66,10 @@ import type {
   ValidationResult,
 } from "@/features/remote-eye-tracking/remote-eye-tracking.types"
 import { useRemoteTracker } from "@/features/remote-eye-tracking/use-remote-tracker"
-import { useRemoteLiveTrace } from "@/features/remote-eye-tracking/use-live-trace"
+import {
+  useRemoteCapture,
+  useRemoteLiveTrace,
+} from "@/features/remote-eye-tracking/use-live-trace"
 import {
   ArrowLeft,
   ArrowRight,
@@ -97,6 +101,7 @@ import {
   StatusLightStyles,
 } from "../features/tracking-ui/layout-styles"
 import { EyeHeaderStyles } from "../features/tracking-ui/head-tracking-styles"
+import { EyeButtonStyles } from "../features/tracking-ui/control-styles"
 import {
   RemoteActionsStyles,
   RemoteAlertStyles,
@@ -129,6 +134,13 @@ import type {
   RemotePreviewDimensions,
 } from "./remote-eye-tracking-page.types"
 const FULL_ROI: Rect = { x: 0, y: 0, width: 1, height: 1 }
+const CAPTURE_PHASES = {
+  calibrate: "calibration",
+  head: "head",
+  validate: "validation",
+  check: "check",
+  repair: "repair",
+} as const
 export function RemoteEyeTrackingPage() {
   const screenGeometry = useScreenGeometry()
   const [mode, setMode] = useState<RemoteMode | null>(null)
@@ -154,6 +166,8 @@ export function RemoteEyeTrackingPage() {
   })
   const [samples, setSamples] = useState<CalibrationSample[]>([])
   const [headSamples, setHeadSamples] = useState<CalibrationSample[]>([])
+  const [refinement, setRefinement] =
+    useState<AdaptiveCalibrationResult["refinement"]>()
   const [sphereDiagnostic, setSphereDiagnostic] =
     useState<IrSphereCalibrationDiagnostic | null>(null)
   const [validationSamples, setValidationSamples] = useState<
@@ -165,16 +179,21 @@ export function RemoteEyeTrackingPage() {
   const [showGaze, setShowGaze] = useState(false)
   const [showVectors, setShowVectors] = useState(true)
   const [notice, setNotice] = useState("")
+  const [recordCalibration, setRecordCalibration] = useState(false)
+  const recording = useRemoteCapture()
+  const { stop: stopRecording, observe: recordObservation } = recording
   const clearCalibration = useCallback(() => {
+    stopRecording("setup-changed")
     setCalibration(null)
     setValidation(null)
     setCapture(null)
     setShowGaze(false)
     setSamples([])
     setHeadSamples([])
+    setRefinement(undefined)
     setSphereDiagnostic(null)
     setValidationSamples([])
-  }, [])
+  }, [stopRecording])
   const settings = useMemo(
     () => ({ roi, threshold, irRollCompensation }),
     [roi, threshold, irRollCompensation]
@@ -189,6 +208,7 @@ export function RemoteEyeTrackingPage() {
     requestCameraAccess,
     refreshDevices,
   } = useRemoteTracker(settings, () => {
+    stopRecording("camera-interrupted")
     setAdvanceAfterStart(false)
     setValidation(null)
     setCapture(null)
@@ -209,6 +229,11 @@ export function RemoteEyeTrackingPage() {
     setNotice(ready && !replaying ? "Setup changed. Calibrate again." : "")
   }, [clearCalibration, ready, replaying])
   const observation = tracker.observation
+  useEffect(() => {
+    if (observation) {
+      recordObservation(observation)
+    }
+  }, [observation, recordObservation])
   const valid =
     ready &&
     !!observation?.feature &&
@@ -297,6 +322,7 @@ export function RemoteEyeTrackingPage() {
       setAlignment(savedAlignment, payload.model)
       setSamples([])
       setHeadSamples([])
+      setRefinement(undefined)
       setSphereDiagnostic(null)
       setValidationSamples([])
       setValidation(null)
@@ -364,6 +390,7 @@ export function RemoteEyeTrackingPage() {
     }
     const hidden = () => {
       if (document.hidden && mode) {
+        stopRecording("page-hidden")
         setCapture(null)
         setShowGaze(false)
       }
@@ -383,6 +410,7 @@ export function RemoteEyeTrackingPage() {
     viewport.width,
     viewport.height,
     invalidateCalibration,
+    stopRecording,
   ])
   function choose(next: RemoteMode) {
     setAdvanceAfterStart(false)
@@ -398,6 +426,7 @@ export function RemoteEyeTrackingPage() {
     if (!mode) {
       return
     }
+    stopRecording("camera-restarted")
     setValidation(null)
     setCapture(null)
     setShowGaze(false)
@@ -418,6 +447,7 @@ export function RemoteEyeTrackingPage() {
     setStep(3)
   }
   function stop() {
+    stopRecording("camera-stopped", partialRecordingResults())
     setAdvanceAfterStart(false)
     stopTracker()
     setCapture(null)
@@ -460,6 +490,7 @@ export function RemoteEyeTrackingPage() {
       returnToCameraChoices()
       return
     }
+    stopRecording("navigation", partialRecordingResults())
     setAdvanceAfterStart(false)
     setCapture(null)
     setShowGaze(false)
@@ -587,8 +618,21 @@ export function RemoteEyeTrackingPage() {
   function finishAdaptiveCalibration(result: AdaptiveCalibrationResult): void {
     setCapture(null)
     setHeadSamples(result.headSamples)
+    // A head-only retry can keep the spatial map that used an earlier
+    // refinement. Keep that map's training evidence with its export.
+    if (
+      capture !== "head" ||
+      result.refinement?.accepted ||
+      !refinement?.accepted
+    ) {
+      setRefinement(result.refinement)
+    }
     setSphereDiagnostic(result.sphereDiagnostic)
-    if (capture === "head" && !result.headCorrectionUpdated) {
+    if (
+      capture === "head" &&
+      !result.headCorrectionUpdated &&
+      !result.refinement?.accepted
+    ) {
       setNotice(
         "This head hold did not improve the mapping. Existing calibration kept."
       )
@@ -596,7 +640,7 @@ export function RemoteEyeTrackingPage() {
     }
     setShowGaze(false)
     setCalibration(result.model)
-    if (capture === "head") {
+    if (capture === "head" && !result.refinement?.accepted) {
       setOffset(offset, result.model)
       setAlignment(alignment, result.model)
     }
@@ -625,14 +669,14 @@ export function RemoteEyeTrackingPage() {
     }
   }
 
-  function exportResults() {
+  function resultData() {
     let compensationKind = activeCalibration?.motionFit
       ? "joint-motion"
       : "residual"
     if (activeCalibration?.sphereModel) {
       compensationKind = "rigid-spheres"
     }
-    const result = {
+    return {
       schemaVersion: 1,
       createdAt: new Date().toISOString(),
       mode,
@@ -643,6 +687,9 @@ export function RemoteEyeTrackingPage() {
       validation,
       samples,
       headSamples,
+      refinement,
+      refinementScoreCoordinates:
+        "Calibration hold cross-validation in screen pixels divided by viewport diagonal. Refinement samples are training evidence, separate from validationSamples.",
       sphereDiagnostic,
       validationSamples,
       gazeOffset: offset,
@@ -669,14 +716,61 @@ export function RemoteEyeTrackingPage() {
           ? "Corneal-reference translation and apparent scale; rotation is unavailable."
           : "Face rotation, normalized image position, and apparent scale; included per sample.",
     }
+  }
+  function exportResults() {
     const url = URL.createObjectURL(
-      new Blob([JSON.stringify(result, null, 2)], { type: "application/json" })
+      new Blob([JSON.stringify(resultData(), null, 2)], {
+        type: "application/json",
+      })
     )
     const link = document.createElement("a")
     link.href = url
     link.download = `gazecore-remote-${mode}-result.json`
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  function partialRecordingResults() {
+    // Until the new model is fitted, page state still contains the previous
+    // calibration. Do not attribute those results to this recording.
+    return capture === "validate" ? resultData() : undefined
+  }
+  function startCalibration() {
+    if (recordCalibration) {
+      const video = videoRef.current
+      if (!video) {
+        setNotice("Camera preview is not ready for recording.")
+        return
+      }
+      const stream = video.srcObject as MediaStream | null
+      const settings = stream?.getVideoTracks?.()[0]?.getSettings?.()
+      if (
+        !recording.start(video, {
+          mode,
+          protocolVersion: 1,
+          headMovementEnabled,
+          roi,
+          threshold,
+          irRollCompensation,
+          viewport: {
+            width: window.innerWidth,
+            height: window.innerHeight,
+            devicePixelRatio: window.devicePixelRatio,
+          },
+          camera: {
+            width: video.videoWidth,
+            height: video.videoHeight,
+            frameRate: settings?.frameRate,
+            facingMode: settings?.facingMode,
+          },
+          userAgent: navigator.userAgent,
+        })
+      ) {
+        return
+      }
+      setRecordCalibration(false)
+    }
+    setCapture("calibrate")
+    setShowGaze(false)
   }
   function pointerPosition(event: React.PointerEvent<HTMLDivElement>): Point {
     const box = event.currentTarget.getBoundingClientRect()
@@ -696,6 +790,13 @@ export function RemoteEyeTrackingPage() {
     !adjustedSinceValidation &&
     supported &&
     withinCheckedPose
+  // Finalize after the validation result has committed. Adaptive calibration
+  // switches straight into validation, so both stages stay in the same video.
+  useEffect(() => {
+    if (!capture && recording.status === "recording") {
+      stopRecording("completed", resultData())
+    }
+  })
   let startLabel = ready ? "Restart camera" : "Start camera"
   if (tracker.status === "loading") {
     startLabel = "Starting camera"
@@ -794,6 +895,59 @@ export function RemoteEyeTrackingPage() {
               />
             </div>
           </div>
+        )}
+        {(recording.status !== "idle" ||
+          recording.error ||
+          recording.message) && (
+          <section
+            aria-label="Calibration recording"
+            className="my-4 rounded-md border border-[var(--line)] bg-[var(--card)] p-4 text-sm"
+          >
+            <p role="status" className="mb-2">
+              {recording.status === "recording" &&
+                `Recording calibration · ${Math.floor(recording.elapsedMs / 1000)}s · ${recording.frameCount} frames`}
+              {recording.status === "finalizing" &&
+                "Finishing calibration recording…"}
+              {recording.status === "ready" &&
+                `Calibration capture ready · ${(recording.byteSize / 1024 / 1024).toFixed(1)} MB`}
+              {recording.status === "idle" && recording.message}
+            </p>
+            {recording.error && (
+              <p role="alert" className={`remote-alert ${RemoteAlertStyles}`}>
+                {recording.error}
+              </p>
+            )}
+            {recording.status === "ready" && (
+              <>
+                <p className={`remote-muted ${RemoteMutedStyles}`}>
+                  One ZIP with video, target timestamps, tracking readings and
+                  results. Download before closing or reloading this tab.
+                  Nothing is uploaded.
+                </p>
+                <div className={`remote-actions ${RemoteActionsStyles}`}>
+                  <button
+                    type="button"
+                    className={`primary ${EyeButtonStyles}`}
+                    disabled={recording.downloading}
+                    onClick={() => void recording.download()}
+                  >
+                    <Download size={16} aria-hidden="true" />
+                    {recording.downloading
+                      ? "Preparing ZIP…"
+                      : "Download & clear"}
+                  </button>
+                  <button
+                    type="button"
+                    className={EyeButtonStyles}
+                    disabled={recording.downloading}
+                    onClick={recording.discard}
+                  >
+                    Discard
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
         )}
         <div
           className={`remote-workspace ${RemoteWorkspaceStyles}`}
@@ -1188,6 +1342,26 @@ export function RemoteEyeTrackingPage() {
                   <Move3D size={18} />
                   <span>Head compensation</span>
                 </label>
+                <label className={`remote-checkbox ${RemoteCheckboxStyles}`}>
+                  <input
+                    type="checkbox"
+                    aria-label="Record calibration for download"
+                    checked={recordCalibration}
+                    disabled={
+                      recording.status !== "idle" || recording.downloading
+                    }
+                    onChange={(event) =>
+                      setRecordCalibration(event.target.checked)
+                    }
+                  />
+                  <FileVideo size={18} aria-hidden="true" />
+                  <span>Record calibration for download</span>
+                </label>
+                <p className={`remote-muted ${RemoteMutedStyles}`}>
+                  Camera video, target labels and results in one ZIP. Temporary
+                  in this tab until downloaded or discarded. Includes the
+                  validation test.
+                </p>
                 <div className={`remote-actions ${RemoteActionsStyles}`}>
                   <Hint label="9 setup dots covering the center, corners and edges">
                     <Crosshair size={16} />
@@ -1197,11 +1371,11 @@ export function RemoteEyeTrackingPage() {
                     label="Start calibration"
                     icon={Play}
                     primary
-                    disabled={!calibrationSignalReady}
-                    onClick={() => {
-                      setCapture("calibrate")
-                      setShowGaze(false)
-                    }}
+                    disabled={
+                      !calibrationSignalReady ||
+                      (recordCalibration && recording.status !== "idle")
+                    }
+                    onClick={startCalibration}
                   />
                 </div>
               </>
@@ -1320,7 +1494,7 @@ export function RemoteEyeTrackingPage() {
                     onClick={exportResults}
                   />
                   <IconButton
-                    label="Learn head correction · center dot only"
+                    label="Learn head correction"
                     icon={Move3D}
                     disabled={!calibrationSignalReady}
                     onClick={() => setCapture("head")}
@@ -1346,14 +1520,26 @@ export function RemoteEyeTrackingPage() {
           </section>
         </div>
       </div>
+      {capture && recording.status === "recording" && (
+        <div
+          role="status"
+          className="pointer-events-none fixed bottom-2 left-1/2 z-[110] -translate-x-1/2 rounded bg-black/80 px-3 py-1 text-xs text-white"
+        >
+          Recording calibration · {Math.floor(recording.elapsedMs / 1000)}s
+        </div>
+      )}
       {adaptiveCapture && ready && !replaying && mode && (
         <AdaptiveCalibrationOverlay
           mode={mode}
           latest={latest}
           headMovement={headMovementEnabled}
           headCalibration={headCalibration}
+          onTargetEvent={
+            recording.status === "recording" ? recording.target : undefined
+          }
           onComplete={finishAdaptiveCalibration}
           onCancel={() => {
+            stopRecording("canceled", partialRecordingResults())
             setCapture(null)
             setNotice("Capture canceled. Your previous calibration is kept.")
           }}
@@ -1370,8 +1556,13 @@ export function RemoteEyeTrackingPage() {
           }
           comfortableHold={capture === "check" || capture === "repair"}
           calibration={activeCalibration}
+          onTargetEvent={
+            recording.status === "recording" ? recording.target : undefined
+          }
+          capturePhase={CAPTURE_PHASES[capture]}
           onComplete={finishCapture}
           onCancel={() => {
+            stopRecording("canceled", partialRecordingResults())
             setCapture(null)
             setNotice("Capture canceled.")
           }}
@@ -1385,7 +1576,8 @@ export function RemoteEyeTrackingPage() {
               : undefined
           }
           stabilize={false}
-          profile={mode === "ir" ? undefined : "remote-adaptive"}
+          profile="remote-stable"
+          maxAgeMs={mode === "ir" ? GAZE_BUBBLE_MAX_AGE_MS : undefined}
           point={point}
           timestamp={observation?.timestamp ?? null}
           errorRadiusPx={

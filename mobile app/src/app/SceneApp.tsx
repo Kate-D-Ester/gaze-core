@@ -51,7 +51,9 @@ import {
   createSession,
   MAX_HAND_OBSERVATIONS,
   MAX_SESSION_DURATION_MS,
+  type CaptureGap,
   type CalibrationSample,
+  type GazeRecord,
   type LocalSession,
 } from "../domain/scene/session"
 import { colors, spacing } from "../theme/tokens"
@@ -188,6 +190,12 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
   const [sessionElapsedSeconds, setSessionElapsedSeconds] = useState(0)
   const recordingRef = useRef(false)
   const sessionRef = useRef<LocalSession | null>(null)
+  const pendingGazeRowsRef = useRef<GazeRecord[]>([])
+  const pendingHandRowsRef = useRef<LocalSession["handObservations"]>([])
+  const pendingCaptureGapsRef = useRef<CaptureGap[]>([])
+  const recordingWriteQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const persistRecordingBatchRef = useRef<() => Promise<void>>(async () => undefined)
+  const stopRecordingRef = useRef<() => Promise<void>>(async () => undefined)
   const sceneObservationRef = useRef<ReceivedScene | null>(null)
   const calibrationRef = useRef<CalibrationModel | null>(null)
   const offsetRef = useRef<Point>([0, 0])
@@ -248,6 +256,30 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
   const resetPreviewTransform = () => transformPreview(() => ({ ...initialCameraTransform }))
 
   const acceptEyeObservationRef = useRef<(observation: EyeObservation) => void>(() => undefined)
+  persistRecordingBatchRef.current = async () => {
+    const session = sessionRef.current
+    if (!session) return
+    const records = pendingGazeRowsRef.current.splice(0)
+    const handObservations = pendingHandRowsRef.current.splice(0)
+    const captureGaps = pendingCaptureGapsRef.current.splice(0)
+    if (!records.length && !handObservations.length && !captureGaps.length) {
+      await recordingWriteQueueRef.current
+      return
+    }
+    const batchJson = JSON.stringify({ records, handObservations, captureGaps })
+    const write = recordingWriteQueueRef.current.then(() => cameraRuntime.appendRecordingBatch(session.id, batchJson))
+    recordingWriteQueueRef.current = write.catch((error) => {
+      const message = error instanceof Error ? error.message : "Could not save gaze data to this device."
+      setRuntimeError(message)
+      if (recordingRef.current) {
+        recordingRef.current = false
+        setIsRecording(false)
+        void cameraRuntime.stopRecording("storage-error")
+      }
+    })
+    await recordingWriteQueueRef.current
+  }
+
   acceptEyeObservationRef.current = (observation) => {
     const now = Date.now()
     const received = { value: observation, receivedAt: now }
@@ -262,14 +294,21 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
     if (!recordingRef.current || !session) return
     const next = appendObservedFrame(session, received, sceneObservationRef.current, calibrationRef.current, offsetRef.current, cameraDelayRef.current, sceneTransform)
     if (next === session) return
+    pendingGazeRowsRef.current.push(...next.records.slice(session.records.length))
+    pendingHandRowsRef.current.push(...next.handObservations.slice(session.handObservations.length))
     sessionRef.current = next
     if (publishToWorkspace) setActiveSession(next)
+    if (pendingGazeRowsRef.current.length >= 24 || pendingHandRowsRef.current.length >= 24) {
+      void persistRecordingBatchRef.current()
+    }
     if (!next.stoppedAt || session.stoppedAt) return
     recordingRef.current = false
     setIsRecording(false)
     setNotice("The gaze-data limit was reached. Finalizing camera video files.")
-    void cameraRuntime.stopRecording("session-limit").then((videos) => {
-      const final = { ...(sessionRef.current ?? next), videos: mergeVideos((sessionRef.current ?? next).videos, videos) }
+    void persistRecordingBatchRef.current().then(() => cameraRuntime.stopRecording("session-limit")).then(async (videos) => {
+      const savedJson = await cameraRuntime.loadRecordingSession(next.id)
+      const saved = savedJson ? JSON.parse(savedJson) as LocalSession : sessionRef.current ?? next
+      const final = { ...saved, videos: mergeVideos(saved.videos, videos) }
       sessionRef.current = final
       setActiveSession(final)
     }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not finalize camera videos."))
@@ -319,6 +358,28 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
       }
     }
     void refresh()
+    void cameraRuntime.getCaptureJob().then(async (job) => {
+      if (!active || job.mode !== "eye-tracking" || !job.recording || !job.sessionId) return
+      const savedJson = await cameraRuntime.loadRecordingSession(job.sessionId)
+      if (!active || !savedJson) return
+      const restored = JSON.parse(savedJson) as LocalSession
+      if (restored.cameraSources) {
+        setEyeSource(restored.cameraSources.eye as CameraSource)
+        setSceneSource(restored.cameraSources.scene as CameraSource)
+      }
+      setCalibration(restored.calibration)
+      setCalibrationSamples(restored.calibrationSamples)
+      setValidationSamples(restored.validationSamples)
+      setOffset(restored.gazeOffset)
+      setStageIndex(5)
+      setStatuses({ eye: "live", scene: "live" })
+      sessionRef.current = restored
+      recordingRef.current = true
+      setActiveSession(restored)
+      setIsRecording(true)
+      setSessionElapsedSeconds(Math.max(0, Math.floor((Date.now() - restored.startedAt) / 1_000)))
+      setNotice("The active eye recording was restored.")
+    }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not restore the active recording."))
     void loadProfiles().then((saved) => { if (active) setProfiles(saved) })
     return () => { active = false }
   }, [])
@@ -362,19 +423,85 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
         setIsRecording(false)
         const current = sessionRef.current
         if (current) {
-          const finished = {
-          ...current,
-          stoppedAt: current.stoppedAt ?? Date.now(),
-          videos: mergeVideos(current.videos, event.videos),
-          }
-          sessionRef.current = finished
-          setActiveSession(finished)
+          void persistRecordingBatchRef.current().then(async () => {
+            const savedJson = await cameraRuntime.loadRecordingSession(current.id)
+            const saved = savedJson ? JSON.parse(savedJson) as LocalSession : current
+            const finished = {
+              ...saved,
+              stoppedAt: saved.stoppedAt ?? Date.now(),
+              videos: mergeVideos(saved.videos, event.videos),
+            }
+            sessionRef.current = finished
+            setActiveSession(finished)
+          }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not recover the saved recording."))
         }
         setNotice(event.reason === "limit" ? "Recording reached a local time or file-size limit and was saved." : "Camera video recording was finalized.")
         if (event.message) setRuntimeError(event.message)
         return
       }
       if (event.type === "mjpeg-clients") return
+      if (event.type === "capture-job") {
+        if (event.state.mode === "idle" && recordingRef.current) {
+          recordingRef.current = false
+          setIsRecording(false)
+          const current = sessionRef.current
+          if (current) {
+            void persistRecordingBatchRef.current().then(async () => {
+              const savedJson = await cameraRuntime.loadRecordingSession(current.id)
+              if (!savedJson) return
+              const saved = JSON.parse(savedJson) as LocalSession
+              const finished = { ...saved, stoppedAt: saved.stoppedAt ?? Date.now() }
+              sessionRef.current = finished
+              setActiveSession(finished)
+              setNotice("The background recording was finalized and saved on this device.")
+            }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not recover the saved recording."))
+          }
+        }
+        return
+      }
+      if (event.type === "capture-gap") {
+        if (event.mode !== "eye-tracking" || !recordingRef.current) return
+        const current = sessionRef.current
+        if (!current) return
+        const timestamp = event.timestamp * 1_000
+        if (event.phase === "paused") {
+          const gap: CaptureGap = {
+            id: `gap-${Math.round(timestamp)}-${Math.random().toString(36).slice(2, 6)}`,
+            mode: event.mode,
+            startedAt: timestamp,
+            resumedAt: null,
+            durationMs: null,
+          }
+          const next = { ...current, captureGaps: [...current.captureGaps, gap] }
+          sessionRef.current = next
+          setActiveSession(next)
+        } else {
+          const lastOpen = [...current.captureGaps].reverse().find((gap) => gap.resumedAt === null)
+          const durationMs = event.durationMs ?? 0
+          const gap: CaptureGap = lastOpen
+            ? { ...lastOpen, resumedAt: timestamp, durationMs }
+            : {
+                id: `gap-${Math.round(timestamp)}-${Math.random().toString(36).slice(2, 6)}`,
+                mode: event.mode,
+                startedAt: timestamp - durationMs,
+                resumedAt: timestamp,
+                durationMs,
+              }
+          const next = {
+            ...current,
+            captureGaps: lastOpen
+              ? current.captureGaps.map((item) => item.id === lastOpen.id ? gap : item)
+              : [...current.captureGaps, gap],
+          }
+          sessionRef.current = next
+          setActiveSession(next)
+          pendingCaptureGapsRef.current.push(gap)
+          void persistRecordingBatchRef.current()
+          const seconds = Math.max(1, Math.round(durationMs / 1_000))
+          setNotice(`Recording resumed after a ${seconds}s background pause.`)
+        }
+        return
+      }
       setRuntimeError(event.message)
       if (event.code === "SOURCE_LIST_CHANGED") {
         void cameraRuntime.discoverSources().then((found) => {
@@ -384,7 +511,7 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
     })
     return () => {
       unsubscribe()
-      void cameraRuntime.close()
+      if (!recordingRef.current) void cameraRuntime.close()
     }
   }, [])
 
@@ -411,6 +538,10 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
         acceptEyeObservationRef.current(message as EyeObservation)
       } else if (message.type === "error") {
         setTrackerMessage(message.message ?? "Eye tracking failed.")
+        if (recordingRef.current) {
+          setNotice("The eye-tracking worker stopped. Finalizing the partial recording.")
+          void stopRecordingRef.current()
+        }
       }
     } catch (error) {
       setTrackerMessage(error instanceof Error ? error.message : "Could not read an eye tracker result.")
@@ -423,6 +554,7 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
       setSessionElapsedSeconds(Math.floor((Date.now() - (activeSession?.startedAt ?? Date.now())) / 1000))
       const latestSession = sessionRef.current
       if (latestSession) setActiveSession(latestSession)
+      void persistRecordingBatchRef.current()
     }, 1000)
     return () => clearInterval(timer)
   }, [activeSession?.startedAt, isRecording])
@@ -651,7 +783,13 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
       validationSamples: validationSamples.slice(),
     }
     try {
-      const recording = await cameraRuntime.startRecording(session.id)
+      const notificationPermission = await cameraRuntime.requestBackgroundPermission()
+      if (!notificationPermission) throw new Error("Allow notifications before starting a background recording.")
+      pendingGazeRowsRef.current = []
+      pendingHandRowsRef.current = []
+      pendingCaptureGapsRef.current = []
+      recordingWriteQueueRef.current = Promise.resolve()
+      const recording = await cameraRuntime.startRecording(session.id, JSON.stringify(session))
       const sceneSnapshotUri = await cameraRuntime.captureSceneSnapshot(session.id).catch(() => null)
       const started = {
         ...session,
@@ -673,15 +811,19 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
     recordingRef.current = false
     setIsRecording(false)
     try {
+      await persistRecordingBatchRef.current()
+      await recordingWriteQueueRef.current
       const videos = await cameraRuntime.stopRecording("user")
       const current = sessionRef.current
       if (current) {
+        const savedJson = await cameraRuntime.loadRecordingSession(current.id)
+        const saved = savedJson ? JSON.parse(savedJson) as LocalSession : current
         const finished = {
-        ...current,
-        stoppedAt: Date.now(),
-        videos: mergeVideos(current.videos, videos),
-        calibrationSamples: calibrationSamples.slice(),
-        validationSamples: validationSamples.slice(),
+          ...saved,
+          stoppedAt: saved.stoppedAt ?? Date.now(),
+          videos: mergeVideos(saved.videos, videos),
+          calibrationSamples: calibrationSamples.slice(),
+          validationSamples: validationSamples.slice(),
         }
         sessionRef.current = finished
         setActiveSession(finished)
@@ -691,6 +833,7 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
       setRuntimeError(error instanceof Error ? error.message : "Could not finalize camera videos.")
     }
   }
+  stopRecordingRef.current = stopRecording
 
   const saveCurrentProfile = async () => {
     if (!calibration) return

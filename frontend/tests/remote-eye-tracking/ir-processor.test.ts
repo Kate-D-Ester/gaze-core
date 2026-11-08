@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
+import { IrBinocularPupilRefiner } from "../../apps/web/src/features/remote-eye-tracking/ir-eye-tracker"
 import { createIrProcessor } from "../../apps/web/src/features/remote-eye-tracking/ir-processor"
 import { face } from "./face-fixture"
 import type { RemoteSettings } from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
@@ -158,12 +159,104 @@ const automaticSettings: RemoteSettings = {
   roi: { x: 0, y: 0, width: 1, height: 1 },
   threshold: 0,
 }
+test("a verified IR pupil correction reaches every gaze representation and retains raw evidence", async () => {
+  const refine = spyOn(
+    IrBinocularPupilRefiner.prototype,
+    "refine"
+  ).mockImplementation((eyes) => [
+    eyes[0] ? [eyes[0].center[0] + 3, eyes[0].center[1] + 2] : null,
+    eyes[1]?.center ?? null,
+  ])
+  const detectedFace = face()
+  detectedFace.facialTransformationMatrixes[0]!.data[14] = -45
+  const processor = await createIrProcessor({
+    faceLocator: locator(detectedFace),
+  })
+  try {
+    const result = await processor.process(fullFaceFrame(), 100, {
+      ...automaticSettings,
+      irRollCompensation: true,
+    })
+    const corrected = result.eyes[0].center
+    expect(corrected[0]).toBeCloseTo(752, 0)
+    expect(corrected[1]).toBeCloseTo(607, 0)
+    expect(result.vectors?.rightEye?.center).toEqual(corrected)
+    expect(result.binocularGeometry?.pupils[0]?.center).toEqual(corrected)
+    expect(result.cameraOcularOffsets?.slice(0, 2)).toEqual(
+      result.vectors?.rightEye?.camera
+    )
+    expect(result.feature?.slice(4, 6)).toEqual(
+      result.vectors?.rightEye?.camera
+    )
+    expect(result.irPupilRefinement?.rawCenters[0]?.[0]).toBeCloseTo(749, 0)
+    expect(result.irPupilRefinement?.corrected).toEqual([true, false])
+    expect(result.reason).toBeNull()
+    const manual = await processor.process(fullFaceFrame(), 200, {
+      ...automaticSettings,
+      threshold: 80,
+    })
+    expect(manual.eyes[0].center[0]).toBeCloseTo(749, 0)
+    expect(manual.irPupilRefinement?.corrected).toEqual([false, false])
+    expect(refine).toHaveBeenCalledTimes(1)
+    refine.mockImplementation((eyes) => [[0, 0], eyes[1]?.center ?? null])
+    const outside = await processor.process(
+      fullFaceFrame(),
+      300,
+      automaticSettings
+    )
+    expect(outside.eyes[0].center[0]).toBeCloseTo(749, 0)
+    expect(outside.irPupilRefinement?.corrected).toEqual([false, false])
+  } finally {
+    processor.dispose()
+    refine.mockRestore()
+  }
+})
 function locator(result = face()) {
   return {
     detect: (_frame: ImageBitmap, _timestamp: number) => result,
     dispose: () => {},
   }
 }
+test("an unavailable optional IR refinement crop preserves fresh native measurements", async () => {
+  const originalContext = PixelCanvas.prototype.getContext
+  const canvasContext = spyOn(
+    PixelCanvas.prototype,
+    "getContext"
+  ).mockImplementation(function (this: PixelCanvas) {
+    const context = originalContext.call(this)
+    const drawImage = context.drawImage
+    let reads = 0
+    context.drawImage = (...args) => {
+      if (++reads > 2) {
+        throw new Error("Optional expanded crop unavailable")
+      }
+      drawImage(...args)
+    }
+    return context
+  })
+  const refine = spyOn(
+    IrBinocularPupilRefiner.prototype,
+    "refine"
+  ).mockImplementation((eyes, _timestamp, getPatch) => {
+    expect(getPatch(0, 8)).toBeNull()
+    return [eyes[0]?.center ?? null, eyes[1]?.center ?? null]
+  })
+  const processor = await createIrProcessor({ faceLocator: locator() })
+  try {
+    const result = await processor.process(
+      fullFaceFrame(),
+      100,
+      automaticSettings
+    )
+    expect(result.reason).toBeNull()
+    expect(result.feature).not.toBeNull()
+    expect(result.eyes[0].center[0]).toBeCloseTo(749, 0)
+  } finally {
+    processor.dispose()
+    refine.mockRestore()
+    canvasContext.mockRestore()
+  }
+})
 test("automatic full-face IR finds real small pupils without glints at source resolution", async () => {
   const processor = await createIrProcessor({ faceLocator: locator() })
   try {

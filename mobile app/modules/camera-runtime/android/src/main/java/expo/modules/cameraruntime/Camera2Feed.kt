@@ -8,13 +8,18 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.util.Log
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Range
 import android.view.Surface
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 class Camera2Feed(
@@ -24,6 +29,8 @@ class Camera2Feed(
   private val onFirstFrame: () -> Unit,
   private val onError: (String) -> Unit,
   private val onJpegFrame: ((ByteArray) -> Unit)? = null,
+  private val physicalCameraId: String? = null,
+  private val onNativeFrame: ((ByteArray) -> Unit)? = null,
 ) {
   private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
   private val thread = HandlerThread("GazeCoreCamera-$cameraId").apply { start() }
@@ -34,9 +41,13 @@ class Camera2Feed(
   private var session: CameraCaptureSession? = null
   private var surface: Surface? = null
   private var jpegReader: ImageReader? = null
-  private var sawFrame = false
+  private var frameRateRange: Range<Int>? = null
+  @Volatile private var sawFrame = false
+  @Volatile var lastFrameAtNs: Long = 0L
+    private set
   @Volatile private var closed = false
   @Volatile private var openRequested = false
+  @Volatile private var closeResourcesReleased = false
 
   @SuppressLint("MissingPermission")
   fun start(
@@ -46,9 +57,10 @@ class Camera2Feed(
     previewWidth: Int = width,
     previewHeight: Int = height,
   ) {
+    this.frameRateRange = frameRateRange
     surfaceTexture.setDefaultBufferSize(previewWidth, previewHeight)
     surface = Surface(surfaceTexture)
-    val jpegOutput = onJpegFrame?.let {
+    val jpegOutput = if (onJpegFrame != null || onNativeFrame != null) {
       ImageReader.newInstance(width, height, ImageFormat.JPEG, 2).apply {
         setOnImageAvailableListener({ reader ->
           val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -56,13 +68,15 @@ class Camera2Feed(
             val buffer = image.planes.firstOrNull()?.buffer ?: return@setOnImageAvailableListener
             val bytes = ByteArray(buffer.remaining())
             buffer.get(bytes)
-            it(bytes)
+            noteFrame()
+            onJpegFrame?.invoke(bytes)
+            onNativeFrame?.invoke(bytes)
           } finally {
             image.close()
           }
         }, handler)
       }.also { reader -> jpegReader = reader }
-    }
+    } else null
     openRequested = true
     try {
       manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
@@ -75,7 +89,7 @@ class Camera2Feed(
           camera = device
           val target = surface ?: return
           val surfaces = listOfNotNull(target, jpegOutput?.surface)
-          device.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
+          val callback = object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(value: CameraCaptureSession) {
               if (closed) {
                 value.close()
@@ -103,7 +117,20 @@ class Camera2Feed(
               value.close()
               opened.countDown()
             }
-          }, handler)
+          }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val executor: Executor = Executor { runnable -> handler.post(runnable) }
+            val outputs = surfaces.map { outputSurface ->
+              OutputConfiguration(outputSurface).apply {
+                physicalCameraId?.let { setPhysicalCameraId(it) }
+              }
+            }
+            device.createCaptureSession(
+              SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor, callback),
+            )
+          } else {
+            device.createCaptureSession(surfaces, callback, handler)
+          }
         }
 
         override fun onDisconnected(device: CameraDevice) {
@@ -121,9 +148,11 @@ class Camera2Feed(
 
         override fun onClosed(device: CameraDevice) {
           cameraClosed.countDown()
+          if (closed) handler.post { releaseClosedResources() }
         }
       }, handler)
     } catch (error: Exception) {
+      opened.countDown()
       cameraClosed.countDown()
       throw error
     }
@@ -145,25 +174,119 @@ class Camera2Feed(
 
   fun awaitOpened(timeoutSeconds: Long = 6): Boolean = opened.await(timeoutSeconds, TimeUnit.SECONDS)
 
+  fun detachPreview(): Boolean = reconfigurePreview(null)
+
+  fun attachPreview(texture: SurfaceTexture, width: Int, height: Int): Boolean {
+    texture.setDefaultBufferSize(width, height)
+    return reconfigurePreview(Surface(texture))
+  }
+
+  @Synchronized
+  private fun reconfigurePreview(nextSurface: Surface?): Boolean {
+    if (closed || camera == null || jpegReader == null) {
+      nextSurface?.release()
+      return false
+    }
+    if (surface === nextSurface) return true
+    if (Thread.currentThread() === handler.looper.thread) {
+      nextSurface?.release()
+      return false
+    }
+
+    val configured = CountDownLatch(1)
+    val succeeded = java.util.concurrent.atomic.AtomicBoolean(false)
+    val device = camera ?: return false
+    val readerSurface = jpegReader?.surface ?: return false
+    val outputs = listOfNotNull(nextSurface, readerSurface)
+    val callback = object : CameraCaptureSession.StateCallback() {
+      override fun onConfigured(value: CameraCaptureSession) {
+        if (closed) {
+          value.close()
+          nextSurface?.release()
+          configured.countDown()
+          return
+        }
+        try {
+          val request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+            outputs.forEach(::addTarget)
+            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            frameRateRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+          }
+          value.setRepeatingRequest(request.build(), null, handler)
+          session = value
+          val previousSurface = surface
+          surface = nextSurface
+          if (previousSurface !== nextSurface) previousSurface?.release()
+          succeeded.set(true)
+        } catch (error: Exception) {
+          value.close()
+          nextSurface?.release()
+          onError(error.message ?: "Could not restore the camera preview.")
+        } finally {
+          configured.countDown()
+        }
+      }
+
+      override fun onConfigureFailed(value: CameraCaptureSession) {
+        value.close()
+        nextSurface?.release()
+        configured.countDown()
+      }
+    }
+
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val sessionOutputs = outputs.map { output ->
+          OutputConfiguration(output).apply { physicalCameraId?.let(::setPhysicalCameraId) }
+        }
+        val executor: Executor = Executor { runnable -> handler.post(runnable) }
+        device.createCaptureSession(
+          SessionConfiguration(SessionConfiguration.SESSION_REGULAR, sessionOutputs, executor, callback),
+        )
+      } else {
+        device.createCaptureSession(outputs, callback, handler)
+      }
+    } catch (error: Exception) {
+      nextSurface?.release()
+      onError(error.message ?: "Could not reconfigure the camera preview.")
+      return false
+    }
+    if (!configured.await(7, TimeUnit.SECONDS)) return false
+    return succeeded.get()
+  }
+
   fun noteFrame() {
+    lastFrameAtNs = SystemClock.elapsedRealtimeNanos()
     if (!sawFrame && !closed) {
       sawFrame = true
       onFirstFrame()
     }
   }
 
-  fun close() {
-    if (closed) return
+  @Synchronized
+  fun close(): Boolean {
+    if (closeResourcesReleased) return true
     closed = true
     runCatching { session?.stopRepeating() }
     runCatching { session?.close() }
     runCatching { camera?.close() }
-    if (openRequested && Thread.currentThread() !== handler.looper.thread) {
-      val closedInTime = runCatching { cameraClosed.await(2, TimeUnit.SECONDS) }.getOrDefault(false)
-      if (!closedInTime) {
+    if (!openRequested) cameraClosed.countDown()
+    if (cameraClosed.count > 0L) {
+      if (Thread.currentThread() === handler.looper.thread) return false
+      val confirmed = runCatching { cameraClosed.await(5, TimeUnit.SECONDS) }.getOrDefault(false)
+      if (!confirmed) {
         Log.w("GazeCoreCamera", "Timed out waiting for camera $cameraId to finish closing")
+        return false
       }
     }
+    releaseClosedResources()
+    return closeResourcesReleased
+  }
+
+  @Synchronized
+  private fun releaseClosedResources() {
+    if (closeResourcesReleased || cameraClosed.count > 0L) return
     runCatching { surface?.release() }
     runCatching { jpegReader?.close() }
     session = null
@@ -171,5 +294,6 @@ class Camera2Feed(
     surface = null
     jpegReader = null
     thread.quitSafely()
+    closeResourcesReleased = true
   }
 }

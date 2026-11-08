@@ -13,6 +13,9 @@ public final class CameraRuntimeModule: Module {
       self.cameraRuntime = AppleCameraRuntime { [weak self] event in
         self?.sendEvent("onRuntimeEvent", event)
       }
+      AppleCaptureHost.shared.setStateListener { [weak self] state in
+        self?.sendEvent("onRuntimeEvent", ["type": "capture-job", "state": state])
+      }
     }
 
     AsyncFunction("discoverSources") { () -> [[String: Any]] in
@@ -21,6 +24,32 @@ public final class CameraRuntimeModule: Module {
 
     AsyncFunction("getCameraModes") { (sourceId: String) throws -> [[String: Any]] in
       try self.cameraRuntime?.getCameraModes(sourceId: sourceId) ?? []
+    }
+
+    AsyncFunction("getCaptureJob") { () -> [String: Any] in
+      AppleCaptureHost.shared.snapshot()
+    }
+
+    AsyncFunction("startMjpegBatch") { (selections: [[String: Any]], promise: Promise) in
+      guard let runtime = self.cameraRuntime else {
+        promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready.")
+        return
+      }
+      runtime.startMjpegBatch(selections: selections, promise: promise)
+    }
+
+    AsyncFunction("stopMjpegBatch") { (promise: Promise) in
+      guard let runtime = self.cameraRuntime else { promise.resolve(nil); return }
+      runtime.stopMjpegBatch { promise.resolve(nil) }
+    }
+
+    AsyncFunction("appendRecordingBatch") { (sessionId: String, batchJson: String) throws in
+      guard let runtime = self.cameraRuntime else { throw CameraRuntimeError("Camera runtime is not ready.") }
+      try runtime.appendRecordingBatch(sessionId: sessionId, batchJson: batchJson)
+    }
+
+    AsyncFunction("loadRecordingSession") { (sessionId: String) throws -> String? in
+      try self.cameraRuntime?.loadRecordingSession(sessionId: sessionId)
     }
 
     AsyncFunction("requestPermission") { (sourceId: String, promise: Promise) in
@@ -54,8 +83,8 @@ public final class CameraRuntimeModule: Module {
       runtime.openPair(input: input, promise: promise)
     }
 
-    AsyncFunction("close") {
-      self.cameraRuntime?.close()
+    AsyncFunction("close") { (reason: String?) in
+      self.cameraRuntime?.close(reason: reason ?? "camera-disconnected")
     }
 
     AsyncFunction("startMjpegServer") { (promise: Promise) in
@@ -81,11 +110,11 @@ public final class CameraRuntimeModule: Module {
       return try runtime.captureSceneSnapshot(sessionId: sessionId)
     }
 
-    AsyncFunction("startRecording") { (sessionId: String) throws -> [String: Any] in
+    AsyncFunction("startRecording") { (sessionId: String, metadataJson: String) throws -> [String: Any] in
       guard let runtime = self.cameraRuntime else {
         throw CameraRuntimeError("Camera runtime is not ready.")
       }
-      return try runtime.startRecording(sessionId: sessionId)
+      return try runtime.startRecording(sessionId: sessionId, metadataJson: metadataJson)
     }
 
     AsyncFunction("stopRecording") { (reason: String?, promise: Promise) in
@@ -108,12 +137,17 @@ public final class CameraRuntimeModule: Module {
     }
 
     OnAppEntersBackground {
-      self.cameraRuntime?.close()
+      self.cameraRuntime?.pauseForBackground()
+    }
+
+    OnAppEntersForeground {
+      self.cameraRuntime?.resumeFromBackground()
     }
 
     OnDestroy {
       self.cameraRuntime?.close()
       self.cameraRuntime = nil
+      AppleCaptureHost.shared.setStateListener(nil)
     }
   }
 }

@@ -10,6 +10,7 @@ final class AppleCameraRuntime: NSObject {
   private let sessionQueue = DispatchQueue(label: "com.gazecore.scene-camera.session")
   private let frameQueue = DispatchQueue(label: "com.gazecore.scene-camera.frames", qos: .userInitiated)
   private let recordingLock = NSLock()
+  private let recordingSessionStore = RecordingSessionStore()
   private let snapshotLock = NSLock()
   private let mjpegLock = NSLock()
   private let imageContext = CIContext(options: [.cacheIntermediates: false])
@@ -39,6 +40,8 @@ final class AppleCameraRuntime: NSObject {
   private var latestScenePixelBuffer: CVPixelBuffer?
   private var mjpegServer: MjpegServer?
   private var mjpegCaptureEnabled = false
+  private lazy var streamManager = AppleMultiCameraStreamManager { [weak self] event in self?.emit(event) }
+  private var backgroundPauseStartedAt: TimeInterval?
 
   init(emit: @escaping ([String: Any]) -> Void) {
     self.emit = emit
@@ -120,6 +123,13 @@ final class AppleCameraRuntime: NSObject {
       promise.reject("MJPEG_ALREADY_RUNNING", "The MJPEG stream is already running.")
       return
     }
+    do {
+      try AppleCaptureHost.shared.claimMjpeg()
+    } catch {
+      mjpegLock.unlock()
+      promise.reject("CAMERA_CAPTURE_BUSY", error.localizedDescription)
+      return
+    }
     let server = MjpegServer { [weak self] count in
       self?.emit(["type": "mjpeg-clients", "count": count])
     }
@@ -135,6 +145,7 @@ final class AppleCameraRuntime: NSObject {
           if self.mjpegServer === server { self.mjpegServer = nil }
           self.mjpegLock.unlock()
         }
+        AppleCaptureHost.shared.releaseMjpeg()
         promise.reject("MJPEG_SERVER_START_FAILED", error.localizedDescription)
       }
     }
@@ -145,7 +156,52 @@ final class AppleCameraRuntime: NSObject {
     let server = mjpegServer
     mjpegServer = nil
     mjpegLock.unlock()
-    server?.stop()
+    server?.stop { AppleCaptureHost.shared.releaseMjpeg() }
+  }
+
+  func startMjpegBatch(selections: [[String: Any]], promise: Promise) {
+    streamManager.start(selections: selections) { result in
+      switch result {
+      case .success(let statuses): promise.resolve(statuses)
+      case .failure(let error): promise.reject("MJPEG_BATCH_START_FAILED", error.localizedDescription)
+      }
+    }
+  }
+
+  func stopMjpegBatch(completion: @escaping () -> Void) {
+    streamManager.stop(completion: completion)
+  }
+
+  func pauseForBackground() {
+    if AppleCaptureHost.shared.snapshot()["mode"] as? String == "mjpeg" {
+      streamManager.pauseForBackground()
+      return
+    }
+    sessionQueue.async { [weak self] in
+      guard let self, self.session?.isRunning == true else { return }
+      self.backgroundPauseStartedAt = ProcessInfo.processInfo.systemUptime
+      self.session?.stopRunning()
+      self.emit(["type": "capture-gap", "phase": "paused", "mode": "eye-tracking", "timestamp": Date().timeIntervalSince1970])
+    }
+  }
+
+  func resumeFromBackground() {
+    if AppleCaptureHost.shared.snapshot()["mode"] as? String == "mjpeg" {
+      streamManager.resumeFromBackground()
+      return
+    }
+    sessionQueue.async { [weak self] in
+      guard let self, let startedAt = self.backgroundPauseStartedAt, let session = self.session else { return }
+      session.startRunning()
+      self.backgroundPauseStartedAt = nil
+      self.emit([
+        "type": "capture-gap",
+        "phase": "resumed",
+        "mode": "eye-tracking",
+        "durationMs": Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1_000),
+        "timestamp": Date().timeIntervalSince1970,
+      ])
+    }
   }
 
   func captureSceneSnapshot(sessionId: String) throws -> String {
@@ -241,6 +297,7 @@ final class AppleCameraRuntime: NSObject {
         return
       }
       do {
+        try AppleCaptureHost.shared.claimEyeTracking()
         self.sourceIds = [role: sourceId]
         self.emitState(role: role, sourceId: sourceId, status: "connecting")
         if kind == "stream" {
@@ -302,6 +359,7 @@ final class AppleCameraRuntime: NSObject {
       }
       do {
         self.closeSessionSynchronously()
+        try AppleCaptureHost.shared.claimEyeTracking()
         var cameraSources: [(String, AVCaptureDevice)] = []
         for (role, source) in [("eye", eye), ("scene", scene)] {
           if source["kind"] as? String == "stream" {
@@ -340,36 +398,48 @@ final class AppleCameraRuntime: NSObject {
     }
   }
 
-  func close() {
+  func close(reason: String = "camera-disconnected") {
+    streamManager.stop()
     stopMjpegServer()
-    stopRecording(reason: "camera-disconnected") { [weak self] artifacts in
-      guard let self, !artifacts.isEmpty else { return }
-      self.emit(["type": "recording-stopped", "sessionId": self.recordingSessionId ?? "", "reason": "camera-disconnected", "videos": artifacts])
-    }
-    sessionQueue.async { [weak self] in
+    recordingLock.lock()
+    let sessionId = recordingSessionId
+    recordingLock.unlock()
+    stopRecording(reason: reason) { [weak self] artifacts in
       guard let self else { return }
-      self.session?.stopRunning()
-      self.session = nil
-      self.mjpegLock.lock()
-      self.mjpegCaptureEnabled = false
-      self.mjpegLock.unlock()
-      self.outputs.removeAll()
-      self.frameDelegates.removeAll()
-      self.streamSessions.values.forEach { $0.invalidateAndCancel() }
-      self.streamSessions.removeAll()
-      self.streamDelegates.removeAll()
-      self.players.values.forEach { $0.pause() }
-      self.players.removeAll()
-      self.playerOutputs.removeAll()
-      self.streamURLs.removeAll()
-      self.streamAttempts.removeAll()
-      self.streamGeneration = self.streamGeneration.mapValues { $0 + 1 }
-      self.previewViews.values.forEach { $0.clear() }
-      let previous = self.sourceIds
-      self.sourceIds.removeAll()
-      self.liveRoles.removeAll()
-      previous.forEach { role, id in
-        self.emitState(role: role, sourceId: id, status: "disconnected")
+      self.sessionQueue.async {
+        self.session?.stopRunning()
+        self.session = nil
+        self.mjpegLock.lock()
+        self.mjpegCaptureEnabled = false
+        self.mjpegLock.unlock()
+        self.outputs.removeAll()
+        self.frameDelegates.removeAll()
+        self.streamSessions.values.forEach { $0.invalidateAndCancel() }
+        self.streamSessions.removeAll()
+        self.streamDelegates.removeAll()
+        self.players.values.forEach { $0.pause() }
+        self.players.removeAll()
+        self.playerOutputs.removeAll()
+        self.streamURLs.removeAll()
+        self.streamAttempts.removeAll()
+        self.streamGeneration = self.streamGeneration.mapValues { $0 + 1 }
+        self.previewViews.values.forEach { $0.clear() }
+        let previous = self.sourceIds
+        self.sourceIds.removeAll()
+        self.liveRoles.removeAll()
+        self.backgroundPauseStartedAt = nil
+        previous.forEach { role, id in
+          self.emitState(role: role, sourceId: id, status: "disconnected")
+        }
+        AppleCaptureHost.shared.releaseEyeTracking()
+        if let sessionId {
+          self.emit([
+            "type": "recording-stopped",
+            "sessionId": sessionId,
+            "reason": reason,
+            "videos": artifacts,
+          ])
+        }
       }
     }
   }
@@ -789,7 +859,7 @@ final class AppleCameraRuntime: NSObject {
     ])
   }
 
-  func startRecording(sessionId: String) throws -> [String: Any] {
+  func startRecording(sessionId: String, metadataJson: String) throws -> [String: Any] {
     guard sourceIds.count == 2 else { throw CameraRuntimeError("Connect both camera sources before recording.") }
     recordingLock.lock()
     defer { recordingLock.unlock() }
@@ -797,8 +867,10 @@ final class AppleCameraRuntime: NSObject {
     let safeId = String(sessionId.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression).prefix(80))
     let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("recordings", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try AppleCaptureHost.shared.beginEyeRecording(sessionId: safeId)
     var created: [String: AppleVideoRecorder] = [:]
     do {
+      try recordingSessionStore.begin(sessionId: safeId, metadataJson: metadataJson)
       for role in ["eye", "scene"] {
         let captureSize = sourceDimensions[role] ?? (width: 640, height: 480)
         let size = role == "scene" ? captureSize : (width: 640, height: 480)
@@ -812,22 +884,42 @@ final class AppleCameraRuntime: NSObject {
           bitRate: bitRate
         )
       }
+      recordingStartedAtNs = Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
+      try recordingSessionStore.updateMetadata(
+        sessionId: safeId,
+        metadataJson: try encodeMetadataJson(["recordingStartedAtNs": recordingStartedAtNs])
+      )
     } catch {
       created.values.forEach { recorder in recorder.finish { _ in } }
+      AppleCaptureHost.shared.finishEyeRecording()
+      try? recordingSessionStore.finish(
+        sessionId: safeId,
+        finalMetadataJson: try encodeMetadataJson(["stoppedAt": Date().timeIntervalSince1970 * 1_000, "truncated": true])
+      )
       throw error
     }
     videoRecorders = created
     recordingSessionId = safeId
-    recordingStartedAtNs = Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
     return ["sessionId": safeId, "startedAtNs": recordingStartedAtNs, "mimeType": "video/mp4"]
+  }
+
+  func appendRecordingBatch(sessionId: String, batchJson: String) throws {
+    try recordingSessionStore.append(sessionId: sessionId, batchJson: batchJson)
+  }
+
+  func loadRecordingSession(sessionId: String) throws -> String? {
+    try recordingSessionStore.load(sessionId: sessionId)
   }
 
   func stopRecording(reason: String, completion: @escaping ([[String: Any]]) -> Void) {
     recordingLock.lock()
     let recorders = videoRecorders
     videoRecorders.removeAll()
+    let sessionId = recordingSessionId
+    recordingSessionId = nil
     recordingLock.unlock()
     guard !recorders.isEmpty else { completion([]); return }
+    AppleCaptureHost.shared.finishEyeRecording()
     let group = DispatchGroup()
     let resultLock = NSLock()
     var artifacts: [[String: Any]] = []
@@ -844,7 +936,24 @@ final class AppleCameraRuntime: NSObject {
         group.leave()
       }
     }
-    group.notify(queue: sessionQueue) { completion(artifacts) }
+    group.notify(queue: sessionQueue) {
+      if let sessionId {
+        if let metadata = try? self.encodeMetadataJson([
+          "stoppedAt": Date().timeIntervalSince1970 * 1_000,
+          "videos": artifacts,
+          "truncated": reason != "user",
+        ]) {
+          try? self.recordingSessionStore.finish(sessionId: sessionId, finalMetadataJson: metadata)
+        }
+      }
+      completion(artifacts)
+    }
+  }
+
+  private func encodeMetadataJson(_ value: [String: Any]) throws -> String {
+    let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+    guard let text = String(data: data, encoding: .utf8) else { throw CameraRuntimeError("Could not encode recording metadata.") }
+    return text
   }
 
   private func appendVideoFrame(_ buffer: CVPixelBuffer, role: String, timestampNs: Int64) {

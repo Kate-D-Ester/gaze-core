@@ -113,8 +113,10 @@ test("correction is opt-in, updates actual offsets, cancels with Escape and reje
     ).toBeNull()
     request++
     await sampleHold([1.1, 0.5])
-    // Correction remains possible when the display bubble is off-screen.
-    expect(host.querySelector(".gaze-bubble")).toBeNull()
+    // The edge cursor is presentation only; correction still uses the actual 1.1 gaze coordinate.
+    expect(
+      host.querySelector<HTMLElement>(".gaze-bubble")?.dataset.placement
+    ).toBe("edge")
     await clickTarget(420, 280)
     expect(changes).toBe(2)
     expect(offset[0]).toBeCloseTo(-0.5)

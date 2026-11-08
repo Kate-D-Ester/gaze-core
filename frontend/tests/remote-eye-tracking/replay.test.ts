@@ -13,7 +13,10 @@ function replayFixture(overrides: Partial<SessionEnvironment> = {}) {
   const states: SessionState[] = []
   const revoked: string[] = []
   const workers: TestWorker[] = []
-  const callbacks = new Map<number, FrameRequestCallback>()
+  const callbacks = new Map<
+    number,
+    Parameters<SessionEnvironment["requestFrame"]>[0]
+  >()
   let nextId = 0,
     permissions = 0,
     closed = 0,
@@ -119,10 +122,10 @@ function replayFixture(overrides: Partial<SessionEnvironment> = {}) {
     currentWorker,
     result,
     ready: () => currentWorker().emit({ type: "ready", method: "inspection" }),
-    tick: () => {
+    tick: (metadata?: VideoFrameCallbackMetadata) => {
       const queued = [...callbacks.values()]
       callbacks.clear()
-      queued.forEach((callback) => callback(performance.now()))
+      queued.forEach((callback) => callback(performance.now(), metadata))
     },
     event: (name: string) => video.dispatchEvent(new Event(name)),
     permissions: () => permissions,
@@ -381,6 +384,18 @@ test("a paused seek measures its selected frame without waiting for playback to 
       .currentWorker()
       .requests.find((request) => request.type === "frame")
     expect(frame?.type === "frame" && frame.mediaTimestamp).toBe(2500)
+    f.result()
+    // The decoded frame PTS can precede the requested seek position. A late
+    // callback must not send the same pixels again with a backwards timestamp.
+    f.tick({
+      presentationTime: performance.now(),
+      mediaTime: 2.467,
+      presentedFrames: 30,
+    } as VideoFrameCallbackMetadata)
+    await flush()
+    expect(
+      f.currentWorker().requests.filter((request) => request.type === "frame")
+    ).toHaveLength(1)
   } finally {
     f.session.dispose()
   }

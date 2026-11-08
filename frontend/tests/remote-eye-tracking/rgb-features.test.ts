@@ -184,6 +184,42 @@ describe("RGB observations", () => {
     })
   })
 
+  test("retains narrow open eyes when both blink estimates indicate open eyes", () => {
+    const downward = face()
+    for (const index of [158, 160, 144, 153, 385, 387, 373, 380]) {
+      const landmark = downward.faceLandmarks[0][index]
+      landmark.y = 0.42 + (landmark.y - 0.42) * (0.16 / 0.28125)
+    }
+    downward.faceBlendshapes = [
+      {
+        categories: [
+          { categoryName: "eyeBlinkRight", score: 0.38 },
+          { categoryName: "eyeBlinkLeft", score: 0.38 },
+        ],
+      },
+    ]
+    const geometry = inspectRgbFace(downward, 640, 480)
+    expect(geometry.valid).toBe(true)
+    if (geometry.valid) {
+      expect(geometry.quality).toBeGreaterThan(0.45)
+    }
+
+    const missingEstimate = structuredClone(downward)
+    missingEstimate.faceBlendshapes[0].categories.pop()
+    expect(inspectRgbFace(missingEstimate, 640, 480)).toMatchObject({
+      valid: false,
+      reason: "blink",
+    })
+    const closed = structuredClone(downward)
+    for (const index of [158, 160, 144, 153]) {
+      closed.faceLandmarks[0][index].y = 0.42
+    }
+    expect(inspectRgbFace(closed, 640, 480)).toMatchObject({
+      valid: false,
+      reason: "blink",
+    })
+  })
+
   test("rejects eyes too small to feed the appearance model", () => {
     expect(inspectRgbFace(face(), 80, 60)).toMatchObject({
       valid: false,

@@ -7,6 +7,7 @@ import type { FrameSettings } from "../../../frontend/apps/web/src/features/eye-
 
 type FrameRequest = {
   type: "frame"
+  generation: number
   data: Uint8ClampedArray
   width: number
   height: number
@@ -44,6 +45,7 @@ function observationFor(request: FrameRequest) {
 
   return {
     type: "frame",
+    generation: request.generation,
     frameId: request.frameId,
     timestampNs: request.timestampNs,
     width: request.width,
@@ -115,6 +117,7 @@ worker.onmessage = (event: MessageEvent<WorkerRequest>) => {
   } catch (error) {
     worker.postMessage({
       type: "error",
+      generation: request.generation,
       message: error instanceof Error ? error.message : "Eye tracking failed.",
     })
   }

@@ -24,6 +24,7 @@ type TrackerRequest =
 
 type WorkerRequest = {
   type: "frame"
+  generation: number
   data: Uint8ClampedArray
   width: number
   height: number
@@ -34,8 +35,8 @@ type WorkerRequest = {
 
 type WorkerMessage =
   | { type: "ready" }
-  | { type: "error"; message: string }
-  | (Record<string, unknown> & { type: "frame"; frameId: number })
+  | { type: "error"; message: string; generation?: number }
+  | (Record<string, unknown> & { type: "frame"; frameId: number; generation: number })
 
 const MAX_TRACKING_FPS = 24
 const FRAME_INTERVAL_MS = 1000 / MAX_TRACKING_FPS
@@ -60,6 +61,7 @@ let workerSourceUrl: string | null = null
 let engineConfiguration = ""
 let previousFrameId = 0
 let processedFrameId = 0
+let generation = 0
 const canvas = document.createElement("canvas")
 
 function post(value: Record<string, unknown>) {
@@ -88,13 +90,17 @@ function startWorker() {
     }
     if (message.type === "error") {
       workerBusy = false
-      post({ type: "error", message: message.message })
+      if (message.generation === undefined || message.generation === generation) {
+        post({ type: "error", message: message.message })
+      }
       scheduleLatestFrame()
       return
     }
     workerBusy = false
-    processedFrameId = message.frameId
-    post(message)
+    if (message.generation === generation) {
+      processedFrameId = message.frameId
+      post(message)
+    }
     scheduleLatestFrame()
   }
   instance.onerror = (event) => {
@@ -130,11 +136,17 @@ function processLatestFrame() {
     roi: { ...settings.roi },
   }
   const activeTransform = { ...transform }
+  const activeGeneration = generation
   workerBusy = true
   lastSubmittedAt = performance.now()
 
   const image = new Image()
   image.onload = () => {
+    if (activeGeneration !== generation) {
+      workerBusy = false
+      scheduleLatestFrame()
+      return
+    }
     try {
       const width = image.naturalWidth
       const height = image.naturalHeight
@@ -165,6 +177,7 @@ function processLatestFrame() {
       const pixels = context.getImageData(0, 0, outputWidth, outputHeight).data
       const workerRequest: WorkerRequest = {
         type: "frame",
+        generation: activeGeneration,
         data: pixels,
         width: outputWidth,
         height: outputHeight,
@@ -184,17 +197,32 @@ function processLatestFrame() {
   }
   image.onerror = () => {
     workerBusy = false
-    post({ type: "error", message: "Could not decode an eye camera frame." })
+    if (activeGeneration === generation) {
+      post({ type: "error", message: "Could not decode an eye camera frame." })
+    }
     scheduleLatestFrame()
   }
   image.src = `data:image/jpeg;base64,${request.jpegBase64}`
 }
 
+function resetTracking() {
+  generation++
+  latestFrame = null
+  previousFrameId = processedFrameId = 0
+  lastSubmittedAt = -Infinity
+  if (pendingTimer !== null) {
+    window.clearTimeout(pendingTimer)
+    pendingTimer = null
+  }
+  // Keep the in-flight slot occupied until the old decode/result finishes.
+  // Its generation prevents it from entering the new model or publishing gaze.
+  worker?.postMessage({ type: "reset" })
+}
+
 window.gazeCoreTracker = {
   message(request) {
     if (request.type === "reset") {
-      latestFrame = null
-      worker?.postMessage({ type: "reset" })
+      resetTracking()
     } else if (request.type === "configure") {
       const nextConfiguration = JSON.stringify([
         request.settings.format,
@@ -207,8 +235,11 @@ window.gazeCoreTracker = {
         request.transform,
       ])
       if (engineConfiguration && engineConfiguration !== nextConfiguration) {
-        latestFrame = null
-        worker?.postMessage({ type: "reset" })
+        resetTracking()
+      } else if (settings.locked !== request.settings.locked) {
+        // Invalidate old decode/results without erasing the fitted eye model.
+        // The queued latest frame will use the new lock state.
+        generation++
       }
       engineConfiguration = nextConfiguration
       Object.assign(settings, request.settings)

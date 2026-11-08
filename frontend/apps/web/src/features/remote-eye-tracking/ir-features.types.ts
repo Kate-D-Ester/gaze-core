@@ -42,6 +42,7 @@ export type IrEyeDetection = {
   reference: IrReference | null
   /** Fresh full-rim evidence, independent of whether a usable glint exists. */
   strongEvidence?: boolean
+  polarity?: "dark" | "bright"
 }
 
 export type Glint = { center: Point; quality: number; radius: number }

@@ -10,7 +10,7 @@ import java.util.Locale
  * (`PixelFormatCode` in `core/stream_mode.h`); `UvcCameraTest` and `stream_mode_test.cpp` both pin
  * them so the two sides cannot drift apart silently.
  */
-enum class StreamFormat(internal val code: Int) {
+enum class StreamFormat(val code: Int) {
     MJPEG(0),
     YUYV(1),
 
@@ -125,7 +125,7 @@ class UvcCamera internal constructor(private val native: UvcNative, private var 
      */
     @Synchronized
     fun start(
-        surface: Surface,
+        surface: Surface?,
         width: Int = 640,
         height: Int = 480,
         fps: Int = 30,
@@ -134,12 +134,12 @@ class UvcCamera internal constructor(private val native: UvcNative, private var 
     ): StreamMode {
         check(handle != 0L) { "Camera is closed" }
         require(preferredFormat?.isRenderable != false) { "$preferredFormat streams cannot be displayed" }
-        Log.i(TAG, "start(valid=${surface.isValid}, ${width}x$height@$fps, $preferredFormat)")
+        Log.i(TAG, "start(valid=${surface?.isValid == true}, ${width}x$height@$fps, $preferredFormat)")
         return StreamMode.fromInts(native.start(handle, surface, width, height, fps, preferredFormat?.code ?: -1, frameCallback))
     }
 
     /** Streams the given [mode] (see [supportedModes]); returns the mode actually negotiated. */
-    fun start(surface: Surface, mode: StreamMode, frameCallback: UvcFrameCallback? = null): StreamMode =
+    fun start(surface: Surface?, mode: StreamMode, frameCallback: UvcFrameCallback? = null): StreamMode =
         start(surface, mode.width, mode.height, mode.fps, mode.format, frameCallback)
 
     /** Stops streaming. Safe to call at any time, including before [start] or after [close]. */

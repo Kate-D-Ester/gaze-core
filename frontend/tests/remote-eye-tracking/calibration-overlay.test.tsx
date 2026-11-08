@@ -6,7 +6,10 @@ import { RemoteCalibrationOverlay } from "../../apps/web/src/features/remote-eye
 import { AdaptiveCalibrationOverlay } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration-overlay"
 import type { AdaptiveCalibrationOverlayProps } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration-overlay.types"
 import type { RemoteObservation } from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
-import type { RemoteCalibrationOverlayProps } from "../../apps/web/src/features/remote-eye-tracking/calibration-overlay.types"
+import type {
+  RemoteCalibrationOverlayProps,
+  RemoteTargetEvent,
+} from "../../apps/web/src/features/remote-eye-tracking/calibration-overlay.types"
 
 if (typeof document === "undefined") GlobalRegistrator.register()
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -20,6 +23,23 @@ const cancel = mock(() => {})
 const host = document.createElement("div")
 let root: ReturnType<typeof createRoot>
 let restoreClock = () => {}
+
+function recordTargets() {
+  // Happy DOM has no layout engine. Give the actual rendered dot a measurable
+  // center, including a known offset from its CSS position.
+  const rect = spyOn(
+    HTMLElement.prototype,
+    "getBoundingClientRect"
+  ).mockImplementation(function (this: HTMLElement) {
+    if (!this.classList.contains("remote-target")) return new DOMRect()
+    const x = (parseFloat(this.style.left) / 100) * window.innerWidth
+    const y = (parseFloat(this.style.top) / 100) * window.innerHeight
+    return new DOMRect(x + 10 - 14, y + 5 - 14, 28, 28)
+  })
+  const events: RemoteTargetEvent[] = []
+  const onTargetEvent = (event: RemoteTargetEvent) => events.push(event)
+  return { events, onTargetEvent, restore: () => rect.mockRestore() }
+}
 
 beforeEach(() => {
   now = 0
@@ -55,7 +75,7 @@ afterEach(async () => {
   restoreClock()
 })
 
-async function render() {
+async function render(props: Partial<RemoteCalibrationOverlayProps> = {}) {
   await act(async () =>
     root.render(
       createElement(RemoteCalibrationOverlay, {
@@ -63,10 +83,158 @@ async function render() {
         calibration: null,
         onComplete: complete,
         onCancel: cancel,
+        ...props,
       })
     )
   )
 }
+
+test("target events follow the committed dot, its pop, the next dot and cleanup", async () => {
+  const capture = recordTargets()
+  try {
+    const rendered: string[] = []
+    await render({
+      onTargetEvent: (event) => {
+        capture.onTargetEvent(event)
+        rendered.push(
+          host.querySelector<HTMLElement>(".remote-target")?.style.left ?? ""
+        )
+      },
+    })
+    expect(capture.events.at(-1)).toMatchObject({
+      phase: "calibration",
+      stageId: "calibration",
+      status: "hidden",
+      targetId: null,
+      target: null,
+    })
+    expect(rendered.at(-1)).toBe("")
+    now = 25
+    await start()
+    expect(capture.events.at(-1)).toEqual({
+      atMs: 25,
+      phase: "calibration",
+      stageId: "calibration",
+      status: "visible",
+      targetId: 0,
+      target: [0.5 + 10 / window.innerWidth, 0.5 + 5 / window.innerHeight],
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+    })
+    expect(rendered.at(-1)).toBe("50%")
+    for (
+      let i = 0;
+      i < 40 && capture.events.at(-1)?.status !== "transition";
+      i++
+    ) {
+      await tick(100)
+    }
+    expect(capture.events.at(-1)).toMatchObject({
+      status: "transition",
+      targetId: 0,
+    })
+    await tick(300)
+    expect(capture.events.at(-1)).toMatchObject({
+      status: "visible",
+      targetId: 1,
+      atMs: now,
+    })
+    expect(rendered.at(-1)).toBe("4%")
+    await act(async () => root.render(null))
+    expect(capture.events.at(-1)).toMatchObject({
+      status: "hidden",
+      targetId: null,
+      target: null,
+    })
+  } finally {
+    capture.restore()
+  }
+})
+
+test("target events mark timeout, identify retries and report the resized viewport", async () => {
+  const capture = recordTargets()
+  const height = window.innerHeight
+  const descriptor = Object.getOwnPropertyDescriptor(window, "innerHeight")
+  try {
+    await render({
+      autoStart: true,
+      captureViewport: { width: window.innerWidth, height },
+      onTargetEvent: capture.onTargetEvent,
+    })
+    await tick(21000, "face-not-found")
+    expect(capture.events.at(-1)).toMatchObject({
+      status: "paused",
+      targetId: 0,
+    })
+    const firstStage = capture.events.at(-1)!.stageId
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="Retry capture"]')!
+        .click()
+    )
+    expect(capture.events.at(-1)).toMatchObject({
+      status: "visible",
+      targetId: 0,
+    })
+    expect(capture.events.at(-1)?.stageId).not.toBe(firstStage)
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      value: height - 60,
+    })
+    await act(async () => window.dispatchEvent(new Event("resize")))
+    expect(capture.events.at(-1)).toMatchObject({
+      status: "paused",
+      targetId: 0,
+      viewport: { height: height - 60 },
+    })
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      value: height,
+    })
+    await act(async () => window.dispatchEvent(new Event("resize")))
+    expect(capture.events.at(-1)).toMatchObject({
+      status: "visible",
+      targetId: 0,
+      viewport: { height },
+    })
+  } finally {
+    capture.restore()
+    if (descriptor) Object.defineProperty(window, "innerHeight", descriptor)
+    else Reflect.deleteProperty(window, "innerHeight")
+  }
+})
+
+test("a new target event callback receives transitions without restarting the current hold", async () => {
+  const capture = recordTargets()
+  const targets: [number, number][] = [[0.5, 0.5]]
+  try {
+    await render({
+      autoStart: true,
+      trainingTargets: targets,
+      onTargetEvent: capture.onTargetEvent,
+    })
+    await tick(700)
+    for (let frame = 0; frame < 9; frame++) await tick(50)
+    const firstReadingAt = latest.current!.timestamp
+    const nextEvents: RemoteTargetEvent[] = []
+    await render({
+      autoStart: true,
+      trainingTargets: targets,
+      onTargetEvent: (event) => nextEvents.push(event),
+    })
+    for (let frame = 0; frame < 30 && !complete.mock.calls.length; frame++) {
+      await tick(100)
+    }
+    expect(capture.events).toHaveLength(1)
+    expect(nextEvents).toMatchObject([{ status: "transition", targetId: 0 }])
+    const readings = complete.mock.calls[0]![0]
+    expect(readings).toHaveLength(18)
+    expect(readings[0]!.observation.timestamp).toBeLessThan(firstReadingAt)
+    await act(async () => root.render(null))
+    expect(nextEvents.at(-1)).toMatchObject({ status: "hidden" })
+  } finally {
+    capture.restore()
+  }
+})
 
 async function start() {
   const button = host.querySelector<HTMLButtonElement>(".eye-calibration-start")
@@ -80,7 +248,7 @@ async function tick(
   networkReadings = false,
   moving = false,
   errorX = 0,
-  spatialFeature = false,
+  spatialFeature: boolean | "full-face-ir" = false,
   missingBasePoint = false
 ) {
   now += elapsed
@@ -132,6 +300,21 @@ async function tick(
     },
     method: "Synthetic eye frames",
     processingMs: 1,
+  }
+  if (spatialFeature === "full-face-ir") {
+    const observation = latest.current
+    const offsets = observation.cameraOcularOffsets!
+    const pose = observation.pose!
+    observation.feature = [
+      ...offsets,
+      ...offsets,
+      pose.yaw ?? 0,
+      pose.pitch ?? 0,
+      pose.roll ?? 0,
+      pose.x - 0.5,
+      pose.y - 0.5,
+      Math.log(pose.scale),
+    ]
   }
   const queued = [...frames.values()]
   frames.clear()
@@ -465,7 +648,8 @@ test("restarting at a new size explicitly clears old-coordinate holds", async ()
 async function renderUnified(
   onComplete: AdaptiveCalibrationOverlayProps["onComplete"],
   headMovement = false,
-  mode: AdaptiveCalibrationOverlayProps["mode"] = "webcam"
+  mode: AdaptiveCalibrationOverlayProps["mode"] = "webcam",
+  onTargetEvent?: AdaptiveCalibrationOverlayProps["onTargetEvent"]
 ) {
   await act(async () =>
     root.render(
@@ -475,10 +659,59 @@ async function renderUnified(
         headMovement,
         onComplete,
         onCancel: cancel,
+        onTargetEvent,
       })
     )
   )
 }
+
+test("target labels distinguish adaptive setup, head hold and independent validation", async () => {
+  const capture = recordTargets()
+  const accepted = mock<AdaptiveCalibrationOverlayProps["onComplete"]>(() => {})
+  try {
+    await renderUnified(accepted, true, "webcam", capture.onTargetEvent)
+    await start()
+    for (let i = 0; i < 350 && capture.events.at(-1)?.phase !== "head"; i++) {
+      await tick(100, null, true)
+    }
+    const visible = capture.events.filter(({ status }) => status === "visible")
+    expect(
+      visible
+        .filter(({ phase }) => phase === "calibration")
+        .map(({ targetId }) => targetId)
+    ).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8])
+    const head = visible.at(-1)!
+    expect(head).toMatchObject({
+      phase: "head",
+      status: "visible",
+      targetId: 0,
+    })
+    expect(head.stageId).not.toBe(visible[0]!.stageId)
+    for (let i = 0; i < 250 && !accepted.mock.calls.length; i++) {
+      await tick(100, null, true, true)
+    }
+    await render({
+      calibration: accepted.mock.calls[0]![0].model,
+      targets: [[0.5, 0.15]],
+      autoStart: true,
+      onTargetEvent: capture.onTargetEvent,
+    })
+    expect(capture.events.slice(-2)).toMatchObject([
+      { phase: "head", status: "hidden", target: null },
+      {
+        phase: "validation",
+        stageId: "validation",
+        status: "visible",
+        targetId: 0,
+      },
+    ])
+    expect(capture.events.at(-1)?.target?.[1]).toBeCloseTo(
+      0.15 + 5 / window.innerHeight
+    )
+  } finally {
+    capture.restore()
+  }
+})
 
 test.each(["webcam", "mobile", "ir"] as const)(
   "unified %s capture fits all nine spatial targets before optional validation",
@@ -638,6 +871,67 @@ test("remote IR follows the same optional center hold and retains the grid when 
   expect(result.headSamples.length).toBeGreaterThanOrEqual(48)
   expect(result.headMovementLearned).toBe(false)
   expect(result.validation).toBeNull()
+})
+
+test("full-face IR captures five post-head refinement dots before completing setup", async () => {
+  const accepted = mock<AdaptiveCalibrationOverlayProps["onComplete"]>(() => {})
+  const capture = recordTargets()
+  const refine = () =>
+    capture.events.filter(
+      (event) =>
+        event.stageId.startsWith("refinement:") && event.status === "visible"
+    )
+  try {
+    await renderUnified(accepted, true, "ir", capture.onTargetEvent)
+    await start()
+    for (
+      let frame = 0;
+      frame < 350 && !host.textContent?.includes("Head compensation");
+      frame++
+    ) {
+      await tick(100, null, false, false, 0, "full-face-ir")
+    }
+    expect(host.textContent).toContain("Head compensation")
+    for (let frame = 0; frame < 240 && !refine().length; frame++) {
+      await tick(100, null, false, true, 0, "full-face-ir")
+    }
+    expect(host.textContent).toContain("Refine gaze")
+    expect(host.textContent).toContain(
+      "Follow these dots once more after moving your head."
+    )
+    expect(accepted).not.toHaveBeenCalled()
+    for (let frame = 0; frame < 200 && refine().length < 5; frame++) {
+      await tick(100, null, false, false, 0, "full-face-ir")
+    }
+    const dots = refine()
+    expect(dots.map((event) => event.targetId)).toEqual([0, 1, 2, 3, 4])
+    expect(dots.every((event) => event.phase === "calibration")).toBe(true)
+    expect(new Set(dots.map((event) => event.stageId)).size).toBe(1)
+    expect(accepted).not.toHaveBeenCalled()
+    for (let frame = 0; frame < 35 && !accepted.mock.calls.length; frame++) {
+      await tick(100, null, false, false, 0, "full-face-ir")
+    }
+    expect(accepted).toHaveBeenCalledTimes(1)
+    const result = accepted.mock.calls[0]![0]
+    expect(result).toMatchObject({
+      model: { inputKind: "binocular-perspective" },
+      validation: null,
+      accuracyVerified: false,
+    })
+    await render({
+      calibration: result.model,
+      autoStart: true,
+      onTargetEvent: capture.onTargetEvent,
+    })
+    expect(capture.events.at(-1)).toMatchObject({
+      phase: "validation",
+      stageId: "validation",
+      status: "visible",
+      targetId: 0,
+    })
+  } finally {
+    capture.restore()
+  }
 })
 
 test.each([null, "face-not-found"])(

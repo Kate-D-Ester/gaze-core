@@ -13,22 +13,20 @@ import { IR_HEAD_FRAME_MAX_GAP_MS } from "./head-motion-calibration"
 import type { AdaptiveCalibrationState } from "./adaptive-calibration.types"
 import type { AdaptiveCalibrationOverlayProps } from "./adaptive-calibration-overlay.types"
 import type { TargetCollectorOptions } from "./sample-collector.types"
-import type {
-  CaptureViewport,
-  RemoteCalibrationOverlayProps,
-} from "./calibration-overlay.types"
+import type { RemoteCalibrationOverlayProps } from "./calibration-overlay.types"
 import {
   SCREEN_FIXATION_HOLD,
   SCREEN_HEAD_HOLD,
   screenCalibrationIntroduction,
 } from "../tracking-calibration/screen-calibration-protocol"
 
-/** One screen-wide setup, with an optional learned motion correction at the center. */
+/** Screen-wide setup with optional head compensation and refinement. */
 export function AdaptiveCalibrationOverlay({
   mode,
   latest,
   headMovement,
   headCalibration,
+  onTargetEvent,
   onComplete,
   onCancel,
 }: AdaptiveCalibrationOverlayProps) {
@@ -36,10 +34,11 @@ export function AdaptiveCalibrationOverlay({
     if (headCalibration) {
       return createHeadCalibration(
         headCalibration.model,
-        headCalibration.samples
+        headCalibration.samples,
+        true
       )
     }
-    return createAdaptiveCalibration(mode, headMovement)
+    return createAdaptiveCalibration(mode, headMovement, true)
   }
   const [state, setState] = useState(initialState)
   const [stageId, setStageId] = useState(0)
@@ -49,7 +48,7 @@ export function AdaptiveCalibrationOverlay({
     [mode, state.training]
   )
   const completed = useRef(false)
-  const captureViewport = useRef<CaptureViewport | undefined>(
+  const [captureViewport, setCaptureViewport] = useState(
     headCalibration?.viewport
   )
 
@@ -70,7 +69,7 @@ export function AdaptiveCalibrationOverlay({
     viewport,
     attempts
   ) => {
-    captureViewport.current ??= viewport
+    setCaptureViewport((current) => current ?? viewport)
     applyCaptureResult(
       finishAdaptiveCapture(state, samples, viewport, attempts)
     )
@@ -83,6 +82,9 @@ export function AdaptiveCalibrationOverlay({
   if (state.phase === "head") {
     label = "Head compensation"
     instruction = "Keep watching. Repeat gentle turns, nods and tilts."
+  } else if (state.phase === "refinement") {
+    label = "Refine gaze"
+    instruction = "Follow these dots once more after moving your head."
   }
   if (state.failure) {
     label = "Paused"
@@ -116,14 +118,18 @@ export function AdaptiveCalibrationOverlay({
     }
     return SCREEN_FIXATION_HOLD
   }, [mode, state.phase])
+  const capturePhase = state.phase === "head" ? "head" : "calibration"
   return (
     <RemoteCalibrationOverlay
       key={`${state.phase}:${stageId}`}
       latest={latest}
+      onTargetEvent={onTargetEvent}
+      capturePhase={capturePhase}
+      captureStageId={`${state.phase === "refinement" ? "refinement" : capturePhase}:${stageId}`}
       trainingTargets={targets}
-      captureViewport={captureViewport.current}
+      captureViewport={captureViewport}
       onRestartCapture={() => {
-        captureViewport.current = headCalibration?.viewport
+        setCaptureViewport(headCalibration?.viewport)
         completed.current = false
         setState(initialState())
         setStageId((value) => value + 1)
@@ -137,6 +143,7 @@ export function AdaptiveCalibrationOverlay({
       fixationGuide={state.phase === "personal" ? fixationGuide : undefined}
       autoStart={
         state.phase === "head" ||
+        state.phase === "refinement" ||
         (state.phase === "personal" && state.training.length > 0)
       }
       stageLabel={label}

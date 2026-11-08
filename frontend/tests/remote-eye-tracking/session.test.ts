@@ -12,7 +12,8 @@ function fixture(overrides: Partial<SessionEnvironment> = {}) {
   let stopped = 0,
     terminated = 0,
     closed = 0
-  let frame: FrameRequestCallback | null = null
+  let frame:
+    ((now: number, metadata?: VideoFrameCallbackMetadata) => void) | null = null
   let captured = 0
   const requests: RemoteRequest[] = []
   const track = {
@@ -74,7 +75,8 @@ function fixture(overrides: Partial<SessionEnvironment> = {}) {
     requests,
     ready,
     resolve: () => resolveStream(stream),
-    tick: () => frame?.(10),
+    tick: (metadata?: VideoFrameCallbackMetadata) =>
+      frame?.(performance.now(), metadata),
     ended: () => ended?.(),
     stopped: () => stopped,
     terminated: () => terminated,
@@ -88,6 +90,181 @@ const flush = async () => {
   await Promise.resolve()
   await Promise.resolve()
 }
+
+test.each(["ir", "webcam", "mobile"] as const)(
+  "%s preserves the camera exposure time instead of making delayed pixels look fresh",
+  async (mode) => {
+    const originalNow = performance.now
+    let clock = 1000
+    performance.now = () => clock
+    const f = fixture({
+      capture: async () => {
+        clock = 1020
+        return { close: () => {} } as ImageBitmap
+      },
+    })
+    try {
+      const start = f.session.start(mode)
+      f.resolve()
+      await start
+      f.ready()
+      f.tick({
+        captureTime: 800,
+        presentationTime: 990,
+        mediaTime: 1,
+      } as VideoFrameCallbackMetadata)
+      await flush()
+      const request = f.requests.at(-1)
+      expect(request?.type).toBe("frame")
+      if (request?.type !== "frame") throw new Error("Expected a camera frame")
+      expect(request.timestamp).toBe(800)
+      clock = 1080
+      f.worker.onmessage?.({
+        data: {
+          type: "result",
+          observation: { timestamp: request.timestamp, feature: [0.5] },
+        },
+      } as MessageEvent)
+      expect(f.states.at(-1)?.observation?.timing?.captureMs).toBe(20)
+      expect(f.states.at(-1)?.observation?.timing?.endToEndMs).toBe(280)
+    } finally {
+      f.session.stop()
+      performance.now = originalNow
+    }
+  }
+)
+
+test("a low-FPS camera frame is not resampled when only the playback clock advances", async () => {
+  const f = fixture()
+  let decodedFrames = 1
+  f.video.getVideoPlaybackQuality = () =>
+    ({
+      totalVideoFrames: decodedFrames,
+      droppedVideoFrames: 0,
+    }) as VideoPlaybackQuality
+  try {
+    const start = f.session.start("webcam")
+    f.resolve()
+    await start
+    f.ready()
+    for (let repaint = 0; repaint < 8; repaint++) {
+      f.video.currentTime += 1 / 60
+      f.tick()
+      await flush()
+      f.worker.onmessage?.({
+        data: {
+          type: "result",
+          observation: { timestamp: performance.now(), feature: null },
+        },
+      } as MessageEvent)
+    }
+    expect(f.captured()).toBe(1)
+    decodedFrames++
+    f.video.currentTime += 1 / 60
+    f.tick()
+    await flush()
+    expect(f.captured()).toBe(2)
+  } finally {
+    f.session.stop()
+  }
+})
+
+test("camera metadata, not an advancing playback clock, identifies a fresh frame", async () => {
+  const f = fixture()
+  try {
+    const start = f.session.start("ir")
+    f.resolve()
+    await start
+    f.ready()
+    const metadata = {
+      presentationTime: performance.now(),
+      mediaTime: 1,
+    } as VideoFrameCallbackMetadata
+    f.tick(metadata)
+    await flush()
+    f.worker.onmessage?.({
+      data: {
+        type: "result",
+        observation: { timestamp: performance.now(), feature: null },
+      },
+    } as MessageEvent)
+    f.video.currentTime += 0.1
+    f.tick(metadata)
+    await flush()
+    expect(f.captured()).toBe(1)
+    f.tick({
+      ...metadata,
+      presentationTime: performance.now(),
+      mediaTime: 1.133,
+    })
+    await flush()
+    expect(f.captured()).toBe(2)
+  } finally {
+    f.session.stop()
+  }
+})
+
+test("dropped decoder frames cannot refresh the displayed camera pixels", async () => {
+  const f = fixture()
+  let totalVideoFrames = 1
+  let droppedVideoFrames = 0
+  f.video.getVideoPlaybackQuality = () =>
+    ({ totalVideoFrames, droppedVideoFrames }) as VideoPlaybackQuality
+  try {
+    const start = f.session.start("webcam")
+    f.resolve()
+    await start
+    f.ready()
+    f.tick()
+    await flush()
+    f.worker.onmessage?.({
+      data: {
+        type: "result",
+        observation: { timestamp: performance.now(), feature: null },
+      },
+    } as MessageEvent)
+    totalVideoFrames++
+    droppedVideoFrames++
+    f.video.currentTime += 1 / 30
+    f.tick()
+    await flush()
+    expect(f.captured()).toBe(1)
+    totalVideoFrames++
+    f.video.currentTime += 1 / 30
+    f.tick()
+    await flush()
+    expect(f.captured()).toBe(2)
+  } finally {
+    f.session.stop()
+  }
+})
+
+test("live frames with constant media time still advance with their presented-frame count", async () => {
+  const f = fixture()
+  try {
+    const start = f.session.start("ir")
+    f.resolve()
+    await start
+    f.ready()
+    for (const presentedFrames of [1, 2, 2, 3]) {
+      f.tick({
+        presentationTime: performance.now(),
+        mediaTime: 0,
+        presentedFrames,
+      } as VideoFrameCallbackMetadata)
+      await flush()
+      f.worker.onmessage?.({
+        data: {
+          type: "result",
+          observation: { timestamp: performance.now(), feature: null },
+        },
+      } as MessageEvent)
+    }
+    expect(f.captured()).toBe(3)
+  } finally {
+    f.session.stop()
+  }
+})
 
 test("changing only IR roll compensation reaches the next source frame", async () => {
   const f = fixture()

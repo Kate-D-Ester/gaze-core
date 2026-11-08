@@ -22,7 +22,9 @@ export type SessionEnvironment = {
   onDeviceChange?: (refresh: () => void) => () => void
   worker: () => Worker
   capture: (video: HTMLVideoElement) => Promise<ImageBitmap>
-  requestFrame: (callback: FrameRequestCallback) => number
+  requestFrame: (
+    callback: (now: number, metadata?: VideoFrameCallbackMetadata) => void
+  ) => number
   cancelFrame: (id: number) => void
   createObjectURL?: (file: File) => string
   revokeObjectURL?: (url: string) => void

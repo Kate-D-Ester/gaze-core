@@ -746,9 +746,9 @@ export function detectIrEye(
     return reject("Pupil obscured or eye closed")
   }
   const { intensity: pupilIntensity, bright } = observed
+  const polarity = bright ? "bright" : "dark"
   let pupil = observed.pupil
   if (tracking) {
-    const polarity = bright ? "bright" : "dark"
     if (tracking.polarity !== polarity) {
       tracking.pupils.reset()
     }
@@ -780,11 +780,13 @@ export function detectIrEye(
   if (!glint) {
     return {
       ...reject("Corneal reflection missing or ambiguous", pupil),
+      polarity,
       strongEvidence: observed.detection.strongEvidence === true,
     }
   }
   return {
     pupil,
+    polarity,
     strongEvidence: observed.detection.strongEvidence === true,
     glint: glint.center,
     quality: Math.min(pupil.confidence, glint.quality),
@@ -793,7 +795,7 @@ export function detectIrEye(
       pupil,
       glint: glint.center,
       timestamp,
-      polarity: bright ? "bright" : "dark",
+      polarity,
     },
   }
 }

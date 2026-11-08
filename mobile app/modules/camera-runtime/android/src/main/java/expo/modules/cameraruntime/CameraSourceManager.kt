@@ -10,6 +10,7 @@ import android.util.Range
 import android.util.Size
 import com.mikimn.droiduvc.uvcDevices
 import com.mikimn.droiduvc.isUvc
+import java.util.Locale
 
 class CameraSourceManager(private val context: Context, private val usbManager: UsbManager) {
   private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -22,23 +23,33 @@ class CameraSourceManager(private val context: Context, private val usbManager: 
   )
 
   fun discoverSources(): List<Map<String, Any>> {
-    val builtIns = cameraManager.cameraIdList.mapNotNull { id ->
+    val logicalIds = cameraManager.cameraIdList.toList()
+    val physicalOwners = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+      logicalIds.flatMap { id ->
+        runCatching { cameraManager.getCameraCharacteristics(id).physicalCameraIds }.getOrDefault(emptySet())
+      }.toSet()
+    } else emptySet()
+
+    val builtIns = logicalIds.filterNot(physicalOwners::contains).flatMap { id ->
       runCatching {
         val characteristics = cameraManager.getCameraCharacteristics(id)
-        val facing = when (characteristics.get(CameraCharacteristics.LENS_FACING)) {
-          CameraCharacteristics.LENS_FACING_FRONT -> "front"
-          CameraCharacteristics.LENS_FACING_BACK -> "back"
-          else -> return@mapNotNull null
+        val physicalIds = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+          characteristics.physicalCameraIds.toList()
+        } else emptyList()
+        if (physicalIds.isEmpty()) {
+          listOfNotNull(sourceInfo("camera:$id", id, null, characteristics))
+        } else {
+          physicalIds.mapNotNull { physicalId ->
+            val physicalCharacteristics = runCatching { cameraManager.getCameraCharacteristics(physicalId) }.getOrNull()
+              ?: characteristics
+            val facing = facing(physicalCharacteristics) ?: facing(characteristics)
+            val focalLength = physicalCharacteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+              ?.firstOrNull()
+            val lensLabel = focalLength?.let { String.format(Locale.ROOT, "%.1f mm", it) } ?: "Lens ${physicalIds.indexOf(physicalId) + 1}"
+            sourceInfo("camera:$id@$physicalId", id, physicalId, physicalCharacteristics, facing, lensLabel)
+          }
         }
-        val modes = supportedMjpegModes(id)
-        mapOf(
-          "id" to "camera:$id",
-          "kind" to "builtin",
-          "label" to if (facing == "front") "Front camera" else "Back camera",
-          "facing" to facing,
-          "modes" to modes,
-        )
-      }.getOrNull()
+      }.getOrDefault(emptyList())
     }
 
     val usbCameras = usbManager.uvcDevices().map { device ->
@@ -56,22 +67,87 @@ class CameraSourceManager(private val context: Context, private val usbManager: 
     return builtIns + usbCameras
   }
 
-  fun cameraId(sourceId: String): String? =
-    sourceId.takeIf { it.startsWith("camera:") }?.removePrefix("camera:")
+  private fun sourceInfo(
+    sourceId: String,
+    logicalId: String,
+    physicalId: String?,
+    characteristics: CameraCharacteristics,
+    facingOverride: String? = null,
+    lensLabel: String? = null,
+  ): Map<String, Any>? {
+    val facing = facingOverride ?: facing(characteristics) ?: return null
+    val baseLabel = if (facing == "front") "Front camera" else "Back camera"
+    return mapOf(
+      "id" to sourceId,
+      "kind" to "builtin",
+      "label" to if (lensLabel == null) baseLabel else "$baseLabel · $lensLabel",
+      "facing" to facing,
+      "modes" to supportedMjpegModes(logicalId, physicalId),
+    )
+  }
 
-  fun supportedMjpegModes(cameraId: String): List<Map<String, Any>> =
-    previewCandidates(cameraId, ImageFormat.JPEG).map {
-      mapOf("width" to it.size.width, "height" to it.size.height, "fps" to it.framesPerSecond, "format" to "camera")
-    }.distinctBy { listOf(it["width"], it["height"], it["fps"]) }
+  private fun facing(characteristics: CameraCharacteristics): String? = when (characteristics.get(CameraCharacteristics.LENS_FACING)) {
+    CameraCharacteristics.LENS_FACING_FRONT -> "front"
+    CameraCharacteristics.LENS_FACING_BACK -> "back"
+    else -> null
+  }
+
+  fun cameraId(sourceId: String): String? = sourceId.takeIf { it.startsWith("camera:") }
+    ?.removePrefix("camera:")?.substringBefore('@')
+
+  fun physicalCameraId(sourceId: String): String? = sourceId.takeIf { it.startsWith("camera:") }
+    ?.removePrefix("camera:")?.substringAfter('@', "").takeIf { !it.isNullOrBlank() }
+
+  fun supportedMjpegModes(cameraId: String, physicalCameraId: String? = null): List<Map<String, Any>> {
+    val outputFormats = streamCharacteristics(cameraId, physicalCameraId)
+      .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+      ?.outputFormats
+      ?: intArrayOf()
+    return supportedCameraStreamFormats(outputFormats)
+      .flatMap { captureFormat ->
+        previewCandidates(cameraId, captureFormat.imageFormat, physicalCameraId).map {
+          mapOf(
+            "width" to it.size.width,
+            "height" to it.size.height,
+            "fps" to it.framesPerSecond,
+            "format" to captureFormat.modeFormat,
+          )
+        }
+      }
+      .distinctBy { listOf(it["width"], it["height"], it["fps"], it["format"]) }
+  }
+
+  fun streamCharacteristics(cameraId: String, physicalCameraId: String?): CameraCharacteristics =
+    physicalCameraId?.let { cameraManager.getCameraCharacteristics(it) } ?: cameraManager.getCameraCharacteristics(cameraId)
+
+  fun concurrentCameraIds(): Set<Set<String>> = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+    cameraManager.concurrentCameraIds
+  } else emptySet()
+
+  fun supportsConcurrentCameraIds(cameraIds: Set<String>): Boolean {
+    if (cameraIds.size <= 1) return true
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return false
+    return cameraManager.concurrentCameraIds.any { supported -> cameraIds.all(supported::contains) }
+  }
+
+  fun frameRateRange(cameraId: String, fps: Int): Range<Int> {
+    val ranges = cameraManager.getCameraCharacteristics(cameraId)
+      .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
+    return ranges.filter { it.lower <= fps && it.upper >= fps }
+      .minByOrNull { it.upper - fps }
+      ?: ranges.minByOrNull { kotlin.math.abs(it.upper - fps) }
+      ?: Range(fps, fps)
+  }
 
   fun previewConfiguration(
     cameraId: String,
     role: String,
     selectedMode: Map<String, Any?>? = null,
     forMjpeg: Boolean = false,
+    physicalCameraId: String? = null,
   ): PreviewConfiguration {
-    val format = if (forMjpeg) ImageFormat.JPEG else SurfaceTexture::class.java
-    val candidates = previewCandidates(cameraId, format)
+    val format = if (forMjpeg) ImageFormat.YUV_420_888 else SurfaceTexture::class.java
+    val candidates = previewCandidates(cameraId, format, physicalCameraId)
     val requestedWidth = (selectedMode?.get("width") as? Number)?.toInt()
     val requestedHeight = (selectedMode?.get("height") as? Number)?.toInt()
     val requestedFps = (selectedMode?.get("fps") as? Number)?.toInt()
@@ -82,11 +158,12 @@ class CameraSourceManager(private val context: Context, private val usbManager: 
     return chooseConfiguration(candidates, role)
   }
 
-  private fun previewCandidates(cameraId: String, outputFormat: Any): List<PreviewConfiguration> {
-    val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+  private fun previewCandidates(cameraId: String, outputFormat: Any, physicalCameraId: String? = null): List<PreviewConfiguration> {
+    val characteristics = streamCharacteristics(cameraId, physicalCameraId)
     val configurationMap = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
     val sizes = when (outputFormat) {
       ImageFormat.JPEG -> configurationMap?.getOutputSizes(ImageFormat.JPEG).orEmpty()
+      ImageFormat.YUV_420_888 -> configurationMap?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
       else -> configurationMap?.getOutputSizes(SurfaceTexture::class.java).orEmpty()
     }
     if (sizes.isEmpty()) return emptyList()
@@ -95,6 +172,7 @@ class CameraSourceManager(private val context: Context, private val usbManager: 
     return sizes.flatMap { size ->
       val frameDurationNs = when (outputFormat) {
         ImageFormat.JPEG -> configurationMap?.getOutputMinFrameDuration(ImageFormat.JPEG, size) ?: 0L
+        ImageFormat.YUV_420_888 -> configurationMap?.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size) ?: 0L
         else -> configurationMap?.getOutputMinFrameDuration(SurfaceTexture::class.java, size) ?: 0L
       }
       val outputFrameRateLimit = if (frameDurationNs > 0L) (1_000_000_000L / frameDurationNs).toInt() else Int.MAX_VALUE

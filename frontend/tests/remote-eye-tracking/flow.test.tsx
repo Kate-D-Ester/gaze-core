@@ -4,6 +4,8 @@ import {
   inspectRgbFace,
 } from "../../apps/web/src/features/remote-eye-tracking/rgb-features"
 import { face } from "./face-fixture"
+import { RemoteCaptureRecorder } from "../../apps/web/src/features/remote-eye-tracking/live-trace"
+import type { RemoteCaptureSnapshot } from "../../apps/web/src/features/remote-eye-tracking/live-trace.types"
 import { saveCalibrationProfile } from "../../apps/web/src/features/tracking-calibration/calibration-profiles"
 import { GlobalRegistrator } from "../../apps/web/node_modules/@happy-dom/global-registrator"
 import type {
@@ -19,6 +21,66 @@ const { createRoot } =
 const { RemoteEyeTrackingPage } =
   await import("../../apps/web/src/screens/remote-eye-tracking-page")
 
+function captureBoundary() {
+  // The browser recorder and archive have separate tests. Drive the same
+  // subscription API here without a real camera encoder in Happy DOM.
+  function publish(
+    recorder: RemoteCaptureRecorder,
+    patch: Partial<RemoteCaptureSnapshot>
+  ) {
+    Reflect.apply(Reflect.get(recorder, "publish"), recorder, [patch])
+  }
+  const prototype = RemoteCaptureRecorder.prototype
+  const stops: Parameters<RemoteCaptureRecorder["stop"]>[] = []
+  const targets: Parameters<RemoteCaptureRecorder["target"]>[0][] = []
+  let observations = 0
+  const start = spyOn(prototype, "start").mockImplementation(function (
+    this: RemoteCaptureRecorder
+  ) {
+    publish(this, { status: "recording" })
+  })
+  const stop = spyOn(prototype, "stop").mockImplementation(async function (
+    this: RemoteCaptureRecorder,
+    ...args
+  ) {
+    if (this.getSnapshot().status !== "recording") return
+    stops.push(args)
+    publish(this, { status: "finalizing" })
+    await Promise.resolve()
+    publish(this, { status: "ready", frameCount: 123, byteSize: 456 })
+  })
+  const target = spyOn(prototype, "target").mockImplementation(function (
+    this: RemoteCaptureRecorder,
+    event
+  ) {
+    if (this.getSnapshot().status === "recording") targets.push(event)
+  })
+  const observe = spyOn(prototype, "observe").mockImplementation(function (
+    this: RemoteCaptureRecorder
+  ) {
+    if (this.getSnapshot().status === "recording") observations++
+  })
+  const archive = spyOn(prototype, "archive").mockResolvedValue(
+    new Blob(["test bundle"], { type: "application/zip" })
+  )
+  const clear = spyOn(prototype, "clear")
+  return {
+    start,
+    stops,
+    targets,
+    get observationCount() {
+      return observations
+    },
+    archive,
+    clear,
+    restore: () => {
+      for (const method of [start, stop, target, observe, archive, clear]) {
+        method.mockRestore()
+      }
+    },
+  }
+}
+
 test.each([
   [false, "fixture-webcam", "Webcam-based eye tracker"],
   [true, "fixture-webcam", "Webcam-based eye tracker"],
@@ -28,6 +90,7 @@ test.each([
   [true, "fixture-mobile", "Mobile eye tracker"],
   [true, "fixture-webcam-head", "Webcam-based eye tracker", true],
   [false, "fixture-ir-partial", "IR webcam-based eye tracker", false, true],
+  [false, "fixture-ir-refinement", "IR webcam-based eye tracker", true],
 ] as const)(
   "unified capture, independent accuracy, and resize recovery (network readings: %p, camera identity: %p)",
   async (
@@ -39,6 +102,30 @@ test.each([
   ) => {
     const reloadProfile = networkReadings && cameraId === "fixture-webcam"
     const cancelValidationPrompt = cameraId === "fixture-ir"
+    const irRefinement = cameraId === "fixture-ir-refinement"
+    const recordingMode =
+      cameraId === "fixture-ir"
+        ? "ir"
+        : cameraId === "fixture-mobile"
+          ? "mobile"
+          : cameraId === "fixture-webcam-head"
+            ? "webcam"
+            : null
+    const recorder = captureBoundary()
+    const originalBounds = HTMLElement.prototype.getBoundingClientRect
+    const targetBounds = recordingMode
+      ? spyOn(
+          HTMLElement.prototype,
+          "getBoundingClientRect"
+        ).mockImplementation(function (this: HTMLElement) {
+          if (!this.classList.contains("remote-target")) {
+            return originalBounds.call(this)
+          }
+          const x = (parseFloat(this.style.left) / 100) * window.innerWidth
+          const y = (parseFloat(this.style.top) / 100) * window.innerHeight
+          return new DOMRect(x - 14, y - 14, 28, 28)
+        })
+      : null
     window.localStorage.clear()
     let clock = 100,
       id = 0,
@@ -51,6 +138,7 @@ test.each([
     let collectHeadMotion = true
     let observedFrames = 0
     let injectPartialPupils = partialIrPupils
+    let irPosture = 0
     const frames = new Map<number, FrameRequestCallback>()
     const originalNow = performance.now
     const originalRequest = globalThis.requestAnimationFrame,
@@ -120,6 +208,38 @@ test.each([
         anchorClick.mockRestore()
       }
     }
+    const correctGazeAt = async (clientX: number) => {
+      const rectangle = spyOn(
+        HTMLElement.prototype,
+        "getBoundingClientRect"
+      ).mockReturnValue({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        bottom: window.innerHeight,
+        right: window.innerWidth,
+        width: window.innerWidth,
+        height: window.innerHeight,
+        toJSON() {},
+      })
+      try {
+        await act(async () =>
+          host
+            .querySelector('[aria-label="Click the target to correct gaze"]')!
+            .dispatchEvent(
+              new PointerEvent("pointerdown", {
+                bubbles: true,
+                button: 0,
+                clientX,
+                clientY: window.innerHeight / 2,
+              })
+            )
+        )
+      } finally {
+        rectangle.mockRestore()
+      }
+    }
     try {
       performance.now = () => clock
       globalThis.requestAnimationFrame = (callback) => {
@@ -180,6 +300,7 @@ test.each([
           : [0.5, 0.5]
         let head = 0
         if (
+          !irRefinement &&
           collectHeadMotion &&
           host
             .querySelector(".remote-calibration")
@@ -251,6 +372,34 @@ test.each([
           baseModelVersion: networkReadings ? "blazegaze-v1" : undefined,
           method: "Simulated processor boundary",
           processingMs: 1,
+        }
+        if (irRefinement) {
+          if (irPosture === 0 && host.textContent?.includes("Refine gaze")) {
+            irPosture = 1
+          }
+          const poseX = irPosture === 1 ? 0.04 : 0
+          const poseY = irPosture === 2 ? 0.04 : 0
+          const x = (target[0]! + gazeError - 0.5) * 0.2 + poseX
+          const y = (target[1]! - 0.5) * 0.2 + poseY
+          observation.pose = { ...pose, x: 0.5 + poseX, y: 0.5 + poseY }
+          observation.cameraOcularOffsets = [x, y, x, y]
+          observation.featureVersion = "ir-camera-axes-v2"
+          observation.feature = [
+            x,
+            y,
+            x,
+            y,
+            x,
+            y,
+            x,
+            y,
+            0,
+            0,
+            0,
+            poseX,
+            poseY,
+            Math.log(pose.scale),
+          ]
         }
         if (injectPartialPupils && dot && observedFrames % 5 === 0) {
           observation.feature = null
@@ -348,6 +497,15 @@ test.each([
         'input[aria-label="Include head movement"]'
       )!
       expect(headMovementOption.checked).toBe(true)
+      const recordingOption = host.querySelector<HTMLInputElement>(
+        'input[aria-label="Record calibration for download"]'
+      )
+      expect(recordingOption?.checked).toBe(false)
+      if (recordingMode) {
+        await act(async () => recordingOption!.click())
+        expect(recordingOption?.checked).toBe(true)
+        expect(recorder.start).not.toHaveBeenCalled()
+      }
       expect(
         host.querySelector('input[aria-label="Adaptive calibration"]')
       ).toBeNull()
@@ -365,6 +523,17 @@ test.each([
         await tick()
       }
       await click("Start calibration")
+      if (recordingMode) {
+        expect(recorder.start).toHaveBeenCalledTimes(1)
+        expect(recorder.start.mock.calls[0]![0]).toBeInstanceOf(
+          HTMLVideoElement
+        )
+        expect(recorder.start.mock.calls[0]![1]).toMatchObject({
+          mode: recordingMode,
+        })
+      } else {
+        expect(recorder.start).not.toHaveBeenCalled()
+      }
       await click("Start calibration")
       await act(async () => window.dispatchEvent(new Event("resize")))
       expect(host.querySelector(".remote-calibration")).not.toBeNull()
@@ -383,6 +552,7 @@ test.each([
           )
         ) {
           validationPromptShown = true
+          expect(recorder.stops).toHaveLength(0)
           // The fault-injection case covers initial IR setup. Later assertions
           // exercise live actions that intentionally require a clear reading.
           injectPartialPupils = false
@@ -405,9 +575,63 @@ test.each([
         }
       }
       expect(validationPromptShown).toBe(true)
+      targetBounds?.mockRestore()
       expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
         "Results"
       )
+      if (recordingMode) {
+        expect(recorder.start).toHaveBeenCalledTimes(1)
+        expect(recorder.stops).toHaveLength(1)
+        expect(recorder.stops[0]![0]).toBe(
+          cancelValidationPrompt ? "canceled" : "completed"
+        )
+        if (!cancelValidationPrompt) {
+          expect(recorder.stops[0]![1]).toBeDefined()
+        }
+        expect(recorder.observationCount).toBeGreaterThan(0)
+        const visiblePhases = new Set(
+          recorder.targets
+            .filter(({ status }) => status === "visible")
+            .map(({ phase }) => phase)
+        )
+        expect([...visiblePhases]).toEqual([
+          "calibration",
+          ...(includeHeadMovement ? ["head"] : []),
+          ...(cancelValidationPrompt ? [] : ["validation"]),
+        ])
+        if (cancelValidationPrompt) {
+          await click("Discard")
+          expect(recorder.archive).not.toHaveBeenCalled()
+        } else {
+          recorder.archive.mockRejectedValueOnce(
+            new Error("test archive unavailable")
+          )
+          const link = spyOn(
+            HTMLAnchorElement.prototype,
+            "click"
+          ).mockImplementation(() => {})
+          try {
+            await click("Download & clear")
+            expect(recorder.archive).toHaveBeenCalledTimes(1)
+            expect(recorder.clear).not.toHaveBeenCalled()
+            expect(link).not.toHaveBeenCalled()
+            await click("Download & clear")
+            expect(recorder.archive).toHaveBeenCalledTimes(2)
+            expect(link).toHaveBeenCalledTimes(1)
+          } finally {
+            link.mockRestore()
+          }
+        }
+        expect(recorder.clear).toHaveBeenCalledTimes(1)
+        expect(
+          buttons().some((button) =>
+            button.textContent?.includes("Download & clear")
+          )
+        ).toBe(false)
+      } else {
+        expect(recorder.stops).toHaveLength(0)
+        expect(recorder.archive).not.toHaveBeenCalled()
+      }
       if (cancelValidationPrompt) {
         expect(canceledValidationPrompt).toBe(true)
         const kept = await exportResult()
@@ -426,6 +650,88 @@ test.each([
       await tick()
       await tick()
       const initialResult = await exportResult()
+      if (irRefinement) {
+        const finishCapture = async (selector = ".remote-calibration") => {
+          for (
+            let frame = 0;
+            frame < 350 && host.querySelector(selector);
+            frame++
+          ) {
+            await tick()
+          }
+          expect(host.querySelector(selector)).toBeNull()
+        }
+        expect(initialResult.refinement).toMatchObject({ accepted: true })
+        expect(initialResult.refinement.samples).toHaveLength(90)
+        expect(initialResult.samples).toHaveLength(252)
+        expect(initialResult.accuracyVerified).toBe(true)
+
+        // The same posture adds no evidence that improves this map.
+        await click("Learn head correction")
+        await finishCapture()
+        expect(host.textContent).toContain("Existing calibration kept")
+        const kept = await exportResult()
+        for (const key of [
+          "calibration",
+          "samples",
+          "refinement",
+          "validation",
+          "validationSamples",
+        ]) {
+          expect(kept[key]).toEqual(initialResult[key])
+        }
+        expect(kept.accuracyVerified).toBe(true)
+
+        gazeError = 0.006
+        await click("Trial grid repair")
+        await click("Continue")
+        await finishCapture()
+        gazeError = 0
+        await click("Validate gaze")
+        await click("Continue")
+        await finishCapture()
+        await click("Show live gaze")
+        for (let frame = 0; frame < 20; frame++) await tick()
+        const left = parseFloat(
+          host.querySelector<HTMLElement>(".remote-live-dot")!.style.left
+        )
+        await click("Correct gaze with a click")
+        for (let frame = 0; frame < 10; frame++) await tick()
+        await correctGazeAt((left / 100) * window.innerWidth + 20)
+        const adjusted = await exportResult()
+        expect(adjusted.sessionAlignment).not.toBeNull()
+        expect(adjusted.gazeOffset[0]).not.toBe(0)
+
+        // A new posture varies the other camera axis while preserving the first.
+        irPosture = 2
+        await click("Learn head correction")
+        await finishCapture(
+          '.remote-calibration[aria-label="Gaze calibration"]'
+        )
+        expect(
+          host.querySelector(
+            '.remote-calibration[aria-label="Gaze validation"]'
+          )
+        ).not.toBeNull()
+        // Cancel the pending check to inspect the just-installed model before
+        // any validation samples can be collected.
+        await click("Cancel capture")
+        const refined = await exportResult()
+        expect(refined.refinement).toMatchObject({ accepted: true })
+        expect(refined.refinement.samples).not.toEqual(kept.refinement.samples)
+        expect(refined.calibration).not.toEqual(kept.calibration)
+        expect(refined.samples.length).toBeGreaterThan(kept.samples.length)
+        expect(refined.gazeOffset).toEqual([0, 0])
+        expect(refined.sessionAlignment).toBeNull()
+        expect(refined.validation).toBeNull()
+        expect(refined.validationSamples).toEqual([])
+        expect(refined.accuracyVerified).toBe(false)
+        await click("Validate adjustment")
+        await click("Continue")
+        await finishCapture()
+        expect((await exportResult()).accuracyVerified).toBe(true)
+        return
+      }
       expect(initialResult.samples).toHaveLength(162)
       expect(initialResult.validationSamples.length).toBeGreaterThan(0)
       expect(initialResult.liveTrace.length).toBeGreaterThan(0)
@@ -435,6 +741,27 @@ test.each([
       expect(liveReading.screenPoint).toEqual(initialResult.screenPosition)
       expect(host.textContent).toContain("Mean target error")
       expect(host.textContent).toContain("5 targets")
+      if (cameraId === "fixture-webcam-head") {
+        await click("3. Calibrate")
+        await act(async () =>
+          host
+            .querySelector<HTMLInputElement>(
+              'input[aria-label="Record calibration for download"]'
+            )!
+            .click()
+        )
+        await click("Start calibration")
+        await click("Cancel capture")
+        expect(recorder.start).toHaveBeenCalledTimes(2)
+        expect(recorder.stops).toHaveLength(2)
+        expect(recorder.stops[1]![0]).toBe("canceled")
+        expect(recorder.stops[1]![1]).toBeUndefined()
+        await click("Discard")
+        await click("5. Results")
+        expect((await exportResult()).calibration).toEqual(
+          initialResult.calibration
+        )
+      }
       await click("Validate adjustment")
       await click("Continue")
       for (let i = 0; i < 250 && host.querySelector(".remote-calibration"); i++)
@@ -589,36 +916,7 @@ test.each([
       for (let i = 0; i < 10; i++) {
         await tick()
       }
-      const rectangle = spyOn(
-        HTMLElement.prototype,
-        "getBoundingClientRect"
-      ).mockReturnValue({
-        x: 0,
-        y: 0,
-        left: 0,
-        top: 0,
-        bottom: window.innerHeight,
-        right: window.innerWidth,
-        width: window.innerWidth,
-        height: window.innerHeight,
-        toJSON() {},
-      })
-      try {
-        await act(async () =>
-          host
-            .querySelector('[aria-label="Click the target to correct gaze"]')!
-            .dispatchEvent(
-              new PointerEvent("pointerdown", {
-                bubbles: true,
-                button: 0,
-                clientX: (originalLeft / 100) * window.innerWidth + 20,
-                clientY: window.innerHeight / 2,
-              })
-            )
-        )
-      } finally {
-        rectangle.mockRestore()
-      }
+      await correctGazeAt((originalLeft / 100) * window.innerWidth + 20)
       const adjustedLeft = parseFloat(
         host.querySelector<HTMLElement>(".remote-live-dot")!.style.left
       )
@@ -827,12 +1125,19 @@ test.each([
           (button) => button.getAttribute("aria-label") === "Start calibration"
         )
       ).toBe(true)
+      expect(
+        host.querySelector<HTMLInputElement>(
+          'input[aria-label="Record calibration for download"]'
+        )?.checked
+      ).toBe(false)
       await act(async () => ended?.())
       expect(host.textContent).toContain("Camera disconnected")
       expect(buttons().some((b) => b.textContent === "Start camera")).toBe(true)
       expect(stopped).toBe(3 + Number(reloadProfile))
     } finally {
       await act(async () => root.unmount())
+      targetBounds?.mockRestore()
+      recorder.restore()
       host.remove()
       performance.now = originalNow
       globalThis.requestAnimationFrame = originalRequest
