@@ -43,6 +43,46 @@ public final class CameraRuntimeModule: Module {
       runtime.stopMjpegBatch { promise.resolve(nil) }
     }
 
+    AsyncFunction("setMjpegTransform") { (sourceId: String, rotation: Int, flipX: Bool, flipY: Bool, promise: Promise) in
+      guard let runtime = self.cameraRuntime else { promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready."); return }
+      runtime.setMjpegTransform(sourceId: sourceId, rotation: rotation, flipX: flipX, flipY: flipY) { result in
+        switch result {
+        case .success: promise.resolve(nil)
+        case .failure(let error): promise.reject("MJPEG_TRANSFORM_FAILED", error.localizedDescription)
+        }
+      }
+    }
+
+    AsyncFunction("startMjpegRecording") { (sourceId: String, promise: Promise) in
+      guard let runtime = self.cameraRuntime else { promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready."); return }
+      runtime.startMjpegRecording(sourceId: sourceId) { result in
+        switch result {
+        case .success: promise.resolve(nil)
+        case .failure(let error): promise.reject("MJPEG_RECORDING_START_FAILED", error.localizedDescription)
+        }
+      }
+    }
+
+    AsyncFunction("stopMjpegRecording") { (sourceId: String, promise: Promise) in
+      guard let runtime = self.cameraRuntime else { promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready."); return }
+      runtime.stopMjpegRecording(sourceId: sourceId) { result in
+        switch result {
+        case .success(let video): promise.resolve(video)
+        case .failure(let error): promise.reject("MJPEG_RECORDING_STOP_FAILED", error.localizedDescription)
+        }
+      }
+    }
+
+    AsyncFunction("listMjpegRecordings") { (promise: Promise) in
+      guard let runtime = self.cameraRuntime else { promise.reject("CAMERA_RUNTIME_NOT_READY", "Camera runtime is not ready."); return }
+      runtime.listMjpegRecordings { result in
+        switch result {
+        case .success(let state): promise.resolve(state)
+        case .failure(let error): promise.reject("MJPEG_RECORDING_LIST_FAILED", error.localizedDescription)
+        }
+      }
+    }
+
     AsyncFunction("appendRecordingBatch") { (sessionId: String, batchJson: String) throws in
       guard let runtime = self.cameraRuntime else { throw CameraRuntimeError("Camera runtime is not ready.") }
       try runtime.appendRecordingBatch(sessionId: sessionId, batchJson: batchJson)

@@ -87,29 +87,39 @@ final class AppleCameraRuntime: NSObject {
       throw CameraRuntimeError("The selected camera is no longer available.")
     }
     var modes: [[String: Any]] = []
+    var seen = Set<String>()
     for format in device.formats {
       let size = dimensions(of: format)
       for range in format.videoSupportedFrameRateRanges {
-        let fps = Int(range.maxFrameRate.rounded())
-        guard fps > 0 else { continue }
-        modes.append(["width": size.width, "height": size.height, "fps": fps, "format": "camera"])
-      }
-    }
-    return modes
-      .sorted { left, right in
-        let leftFps = left["fps"] as? Int ?? 0
-        let rightFps = right["fps"] as? Int ?? 0
-        if leftFps != rightFps { return leftFps > rightFps }
-        let leftArea = (left["width"] as? Int ?? 0) * (left["height"] as? Int ?? 0)
-        let rightArea = (right["width"] as? Int ?? 0) * (right["height"] as? Int ?? 0)
-        return leftArea > rightArea
-      }
-      .reduce(into: [[String: Any]]()) { result, mode in
-        let key = "\(mode["width"] ?? 0)x\(mode["height"] ?? 0)@\(mode["fps"] ?? 0)"
-        if !result.contains(where: { "\($0["width"] ?? 0)x\($0["height"] ?? 0)@\($0["fps"] ?? 0)" == key }) {
-          result.append(mode)
+        guard range.minFrameRate.isFinite, range.maxFrameRate.isFinite,
+          range.maxFrameRate > 0, range.maxFrameRate >= range.minFrameRate else { continue }
+        var rates = Set<Double>()
+        if range.minFrameRate > 0 { rates.insert(range.minFrameRate) }
+        rates.insert(range.maxFrameRate)
+        let lower = max(1, Int(ceil(range.minFrameRate)))
+        let upper = Int(floor(range.maxFrameRate))
+        if lower <= upper {
+          for rate in lower...upper { rates.insert(Double(rate)) }
+        }
+        for fps in rates {
+          let key = "\(size.width)x\(size.height)@\(fps):\(range.minFrameRate)-\(range.maxFrameRate)"
+          if seen.insert(key).inserted {
+            modes.append([
+              "width": size.width, "height": size.height, "fps": fps, "format": "camera",
+              "fpsRange": ["min": range.minFrameRate, "max": range.maxFrameRate],
+            ])
+          }
         }
       }
+    }
+    return modes.sorted { left, right in
+      let leftFps = (left["fps"] as? NSNumber)?.doubleValue ?? 0
+      let rightFps = (right["fps"] as? NSNumber)?.doubleValue ?? 0
+      if leftFps != rightFps { return leftFps > rightFps }
+      let leftArea = (left["width"] as? Int ?? 0) * (left["height"] as? Int ?? 0)
+      let rightArea = (right["width"] as? Int ?? 0) * (right["height"] as? Int ?? 0)
+      return leftArea > rightArea
+    }
   }
 
   func startMjpegServer(promise: Promise) {
@@ -170,6 +180,22 @@ final class AppleCameraRuntime: NSObject {
 
   func stopMjpegBatch(completion: @escaping () -> Void) {
     streamManager.stop(completion: completion)
+  }
+
+  func setMjpegTransform(sourceId: String, rotation: Int, flipX: Bool, flipY: Bool, completion: @escaping (Result<Void, Error>) -> Void) {
+    streamManager.setTransform(sourceId: sourceId, rotation: rotation, flipX: flipX, flipY: flipY, completion: completion)
+  }
+
+  func startMjpegRecording(sourceId: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    streamManager.startRecording(sourceId: sourceId, completion: completion)
+  }
+
+  func stopMjpegRecording(sourceId: String, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    streamManager.stopRecording(sourceId: sourceId, completion: completion)
+  }
+
+  func listMjpegRecordings(completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    streamManager.listRecordings(completion: completion)
   }
 
   func pauseForBackground() {
@@ -360,7 +386,7 @@ final class AppleCameraRuntime: NSObject {
       do {
         self.closeSessionSynchronously()
         try AppleCaptureHost.shared.claimEyeTracking()
-        var cameraSources: [(String, AVCaptureDevice)] = []
+        var cameraSources: [(role: String, device: AVCaptureDevice, mode: [String: Any]?)] = []
         for (role, source) in [("eye", eye), ("scene", scene)] {
           if source["kind"] as? String == "stream" {
             guard let url = self.validStreamURL(source["url"] as? String) else {
@@ -371,13 +397,15 @@ final class AppleCameraRuntime: NSObject {
             guard let sourceId = source["id"] as? String, let device = self.device(for: sourceId) else {
               throw CameraRuntimeError("One of the selected cameras is no longer attached.")
             }
-            cameraSources.append((role, device))
+            cameraSources.append((role, device, source["selectedMode"] as? [String: Any]))
           }
         }
         if cameraSources.count == 2 {
-          try self.startMultiCam(eye: cameraSources[0].1, scene: cameraSources[1].1)
+          let eyeCamera = cameraSources[0]
+          let sceneCamera = cameraSources[1]
+          try self.startMultiCam(eye: eyeCamera.device, scene: sceneCamera.device, eyeMode: eyeCamera.mode, sceneMode: sceneCamera.mode)
         } else if let camera = cameraSources.first {
-          try self.startSingleCamera(role: camera.0, device: camera.1)
+          try self.startSingleCamera(role: camera.role, device: camera.device, selectedMode: camera.mode)
         }
         promise.resolve(nil)
       } catch {
@@ -444,16 +472,20 @@ final class AppleCameraRuntime: NSObject {
     }
   }
 
-  private func startMultiCam(eye: AVCaptureDevice, scene: AVCaptureDevice) throws {
+  private func startMultiCam(eye: AVCaptureDevice, scene: AVCaptureDevice, eyeMode: [String: Any]?, sceneMode: [String: Any]?) throws {
     closeSessionSynchronously()
     let nextSession = AVCaptureMultiCamSession()
-    let eyeFormat = try captureFormat(for: eye, role: "eye", multiCam: true)
-    let sceneFormats = try captureFormats(for: scene, multiCam: true)
+    let eyeFormat = try captureFormat(for: eye, role: "eye", multiCam: true, selectedMode: eyeMode)
+    let sceneFormats = try sceneMode.map {
+      [try captureFormat(for: scene, role: "scene", multiCam: true, selectedMode: $0)]
+    } ?? captureFormats(for: scene, multiCam: true)
     guard let initialSceneFormat = sceneFormats.first else {
       throw CameraRuntimeError("The selected scene camera has no format that supports multi-camera capture.")
     }
-    try setCaptureFormat(eyeFormat, on: eye)
-    try setCaptureFormat(initialSceneFormat, on: scene)
+    let eyeFps = (eyeMode?["fps"] as? NSNumber)?.doubleValue
+    let sceneFps = (sceneMode?["fps"] as? NSNumber)?.doubleValue
+    try setCaptureFormat(eyeFormat, on: eye, requestedFrameRate: eyeFps)
+    try setCaptureFormat(initialSceneFormat, on: scene, requestedFrameRate: sceneFps)
     nextSession.beginConfiguration()
 
     let sourceDevices = [("eye", eye), ("scene", scene)]
@@ -499,11 +531,11 @@ final class AppleCameraRuntime: NSObject {
         if nextSession.hardwareCost <= 1 { break }
       }
       guard nextSession.hardwareCost <= 1 else {
-        throw CameraRuntimeError("The selected camera pair cannot run at a supported scene-camera resolution.")
+        throw CameraRuntimeError("The selected camera resolutions cannot run together. Choose a lower resolution or Automatic.")
       }
     }
-    setPlannedSourceDimensions("eye", format: eyeFormat)
-    setPlannedSourceDimensions("scene", format: scene.activeFormat)
+    setPlannedSourceDimensions("eye", format: eyeFormat, framesPerSecond: eyeFps)
+    setPlannedSourceDimensions("scene", format: scene.activeFormat, framesPerSecond: sceneFps)
     session = nextSession
     outputs = sourceOutputs
     nextSession.startRunning()
@@ -523,7 +555,7 @@ final class AppleCameraRuntime: NSObject {
     nextSession.beginConfiguration()
     nextSession.sessionPreset = .inputPriority
     let selectedFormat = try captureFormat(for: device, role: role, multiCam: false, selectedMode: selectedMode)
-    try setCaptureFormat(selectedFormat, on: device, requestedFrameRate: selectedMode?["fps"] as? Int)
+    try setCaptureFormat(selectedFormat, on: device, requestedFrameRate: (selectedMode?["fps"] as? NSNumber)?.doubleValue)
     let input = try AVCaptureDeviceInput(device: device)
     guard nextSession.canAddInput(input) else {
       throw CameraRuntimeError("The selected camera could not be added to the capture session.")
@@ -546,7 +578,7 @@ final class AppleCameraRuntime: NSObject {
     session = nextSession
     outputs = [role: output]
     frameDelegates = [role: frameDelegate]
-    setPlannedSourceDimensions(role, format: selectedFormat, framesPerSecond: selectedMode?["fps"] as? Int)
+    setPlannedSourceDimensions(role, format: selectedFormat, framesPerSecond: (selectedMode?["fps"] as? NSNumber)?.doubleValue)
     nextSession.startRunning()
   }
 
@@ -578,14 +610,17 @@ final class AppleCameraRuntime: NSObject {
     if let selectedMode,
       let width = selectedMode["width"] as? Int,
       let height = selectedMode["height"] as? Int,
-      let fps = selectedMode["fps"] as? Int,
+      let fps = (selectedMode["fps"] as? NSNumber)?.doubleValue,
       let match = formats.first(where: { format in
         let size = dimensions(of: format)
         return size.width == width && size.height == height && format.videoSupportedFrameRateRanges.contains {
-          Double(fps) >= $0.minFrameRate && Double(fps) <= $0.maxFrameRate
+          fps >= $0.minFrameRate && fps <= $0.maxFrameRate
         }
       }) {
       return match
+    }
+    if selectedMode != nil {
+      throw CameraRuntimeError("The selected \(role) camera resolution is unavailable in this configuration. Choose another resolution or Automatic.")
     }
     if role == "scene" { return formats[0] }
     return formats.min { left, right in
@@ -598,21 +633,21 @@ final class AppleCameraRuntime: NSObject {
     } ?? formats[0]
   }
 
-  private func setCaptureFormat(_ format: AVCaptureDevice.Format, on device: AVCaptureDevice, requestedFrameRate: Int? = nil) throws {
+  private func setCaptureFormat(_ format: AVCaptureDevice.Format, on device: AVCaptureDevice, requestedFrameRate: Double? = nil) throws {
     try device.lockForConfiguration()
     defer { device.unlockForConfiguration() }
     device.activeFormat = format
     let ranges = format.videoSupportedFrameRateRanges
-    let requested = requestedFrameRate.map(Double.init)
+    let requested = requestedFrameRate
     let range = ranges.first { range in
       guard let requested else { return false }
       return requested >= range.minFrameRate && requested <= range.maxFrameRate
     } ?? ranges.max { $0.maxFrameRate < $1.maxFrameRate }
     let frameRate = requested.flatMap { rate in
       guard let range, rate >= range.minFrameRate && rate <= range.maxFrameRate else { return nil }
-      return rate
+      return min(max(rate, range.minFrameRate), range.maxFrameRate)
     } ?? range?.maxFrameRate ?? 30
-    let duration = CMTimeMakeWithSeconds(1.0 / max(1, frameRate), preferredTimescale: 1_000_000)
+    let duration = CMTimeMakeWithSeconds(1.0 / max(0.000001, frameRate), preferredTimescale: 1_000_000)
     device.activeVideoMinFrameDuration = duration
     device.activeVideoMaxFrameDuration = duration
   }
@@ -626,11 +661,11 @@ final class AppleCameraRuntime: NSObject {
     return (Int(dimensions.width), Int(dimensions.height))
   }
 
-  private func setPlannedSourceDimensions(_ role: String, format: AVCaptureDevice.Format, framesPerSecond: Int? = nil) {
+  private func setPlannedSourceDimensions(_ role: String, format: AVCaptureDevice.Format, framesPerSecond: Double? = nil) {
     let size = dimensions(of: format)
     recordingLock.lock()
     sourceDimensions[role] = size
-    sourceFrameRates[role] = framesPerSecond ?? Int(maximumFrameRate(of: format).rounded())
+    sourceFrameRates[role] = max(1, Int((framesPerSecond ?? maximumFrameRate(of: format)).rounded()))
     recordingLock.unlock()
   }
 

@@ -1,3 +1,5 @@
+import type { MjpegTransform } from "./mjpeg-transform"
+
 export type CameraRole = "eye" | "scene"
 export type CameraSourceKind = "builtin" | "uvc" | "stream"
 export type CameraFacing = "front" | "back" | "external"
@@ -6,6 +8,9 @@ export type CameraMode = {
   width: number
   height: number
   fps: number
+  interval100ns?: number
+  intervalRange100ns?: { min: number; max: number; step: number; default: number }
+  fpsRange?: { min: number; max: number }
   format?: "mjpeg" | "yuyv" | "camera" | "camera-yuv" | "camera-jpeg"
 }
 
@@ -37,6 +42,20 @@ export type MjpegStreamStatus = {
   status: CameraSourceStatus
   url: string | null
   error?: string
+  transform?: MjpegTransform
+  availableModes?: CameraMode[]
+}
+
+export type MjpegRecording = {
+  sourceId: string
+  uri: string
+  mimeType: string
+  sizeBytes: number
+}
+
+export type MjpegRecordingState = {
+  activeSourceIds: string[]
+  videos: MjpegRecording[]
 }
 
 export type CaptureJobState =
@@ -131,6 +150,7 @@ export type CameraRuntimeEvent =
     }
   | { type: "scene-observation"; observation: SceneObservation }
   | { type: "mjpeg-clients"; count: number }
+  | { type: "mjpeg-recording-error"; sourceId: string; message: string }
   | {
       type: "capture-gap"
       phase: "paused" | "resumed"
@@ -160,6 +180,10 @@ export type CameraRuntime = {
   getCaptureJob(): Promise<CaptureJobState>
   startMjpegBatch(selections: MjpegStreamSelection[]): Promise<MjpegStreamStatus[]>
   stopMjpegBatch(): Promise<void>
+  setMjpegTransform(sourceId: string, rotation: number, flipX: boolean, flipY: boolean): Promise<void>
+  startMjpegRecording(sourceId: string): Promise<void>
+  stopMjpegRecording(sourceId: string): Promise<MjpegRecording>
+  listMjpegRecordings(): Promise<MjpegRecordingState>
   appendRecordingBatch(sessionId: string, batchJson: string): Promise<void>
   loadRecordingSession(sessionId: string): Promise<string | null>
   requestBackgroundPermission(): Promise<boolean>

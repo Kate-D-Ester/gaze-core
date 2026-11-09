@@ -3,13 +3,13 @@
     "name": "GazeCore Scene",
     "slug": "gazecore-scene-mobile",
     "scheme": "gazecore-scene",
-    "version": "1.0.6",
+    "version": "1.0.7",
     "icon": "./assets/gazecore-app-icon.png",
     "orientation": "default",
     "userInterfaceStyle": "dark",
     "ios": {
       "bundleIdentifier": "com.gazecore.scenemobile",
-      "buildNumber": "7",
+      "buildNumber": "8",
       "supportsTablet": true,
       "infoPlist": {
         "NSCameraUsageDescription": "GazeCore uses the eye and scene cameras to calibrate and record scene gaze.",
@@ -22,7 +22,7 @@
     },
     "android": {
       "package": "com.gazecore.scenemobile",
-      "versionCode": 7,
+      "versionCode": 8,
       "adaptiveIcon": {
         "foregroundImage": "./assets/gazecore-adaptive-icon.png",
         "backgroundColor": "#0B1512"

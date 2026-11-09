@@ -114,6 +114,15 @@ final class MjpegServer {
     }
   }
 
+  func removeSource(_ sourceId: String) {
+    queue.async { [weak self] in
+      guard let self else { return }
+      self.channels.removeValue(forKey: sourceId)
+      let affected = self.clients.values.filter { $0.sourceId == sourceId }
+      affected.forEach(self.remove)
+    }
+  }
+
   func pause() {
     queue.async { [weak self] in
       guard let self else { return }

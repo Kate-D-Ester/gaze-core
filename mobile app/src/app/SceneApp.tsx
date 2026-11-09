@@ -12,6 +12,7 @@ import {
   View,
 } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
+import AsyncStorage from "@react-native-async-storage/async-storage"
 import { Asset } from "expo-asset"
 import { WebView } from "@expo/dom-webview"
 import type { DomWebViewRef } from "@expo/dom-webview"
@@ -21,6 +22,7 @@ import {
   cameraRuntimeAvailable,
 } from "../../modules/camera-runtime/src"
 import type {
+  CameraMode,
   CameraRole,
   CameraRuntimeEvent,
   CameraSource,
@@ -30,7 +32,10 @@ import type {
   SceneObservation,
   VideoArtifact,
 } from "../cameras/types"
+import { orderCameraModes } from "../cameras/modes"
+import { matchSavedCamera, savedCameraKey } from "../cameras/camera-preferences"
 import { createStreamSource } from "../cameras/network/stream-url"
+import { CameraModeSelector } from "./CameraModeSelector"
 import { EyeRegionEditor } from "./EyeRegionEditor"
 import { LiveEyeTrackingOverlay } from "./EyeTrackingOverlay"
 import { EyeObservationStore } from "./eye-observation-store"
@@ -76,6 +81,17 @@ type ReceivedEye = { value: EyeObservation; receivedAt: number }
 type ReceivedScene = { value: SceneObservation; receivedAt: number }
 type CalibrationMethod = "fingertip" | "marker" | "one-point"
 const initialCameraTransform: CameraTransform = { rotation: 0, mirrorX: false, mirrorY: false }
+const resolutionPreferencesKey = "gazecore.scene-camera.modes.v1"
+const scenePreferencesKey = "gazecore.scene-camera.preferences.v1"
+type ScenePreferences = {
+  eyeKey?: string; sceneKey?: string
+  sourceKinds?: Record<CameraRole, CameraSourceKind>
+  streamUrls?: Record<CameraRole, string>
+  eyeRegion?: { x: number; y: number; width: number; height: number }
+  eyeTransform?: CameraTransform; sceneTransform?: CameraTransform
+  thresholdMode?: "auto" | "manual"; threshold?: number
+  cameraFov?: number; eyeRadiusMm?: number; cameraDelayMs?: number; method?: CalibrationMethod
+}
 
 export function SceneApp({ onBack }: { onBack?: () => void }) {
   if (!cameraRuntimeAvailable) {
@@ -136,9 +152,13 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
   const [stageIndex, setStageIndex] = useState(0)
   const [previewRole, setPreviewRole] = useState<CameraRole>("eye")
   const [cameraPickerRole, setCameraPickerRole] = useState<CameraRole | null>(null)
+  const scenePreferencesRef = useRef<ScenePreferences>({})
+  const scenePreferenceWritesRef = useRef<Promise<void>>(Promise.resolve())
+  const [preferencesReady, setPreferencesReady] = useState(false)
   const [sources, setSources] = useState<CameraSource[]>([])
   const [eyeSource, setEyeSource] = useState<CameraSource | null>(null)
   const [sceneSource, setSceneSource] = useState<CameraSource | null>(null)
+  const [preferredModes, setPreferredModes] = useState<Record<string, CameraMode>>({})
   const [sourceKinds, setSourceKinds] = useState<Record<CameraRole, CameraSourceKind>>({ eye: "builtin", scene: "builtin" })
   const [streamUrls, setStreamUrls] = useState<Record<CameraRole, string>>({ eye: "", scene: "" })
   const [streamErrors, setStreamErrors] = useState<Record<CameraRole, string>>({ eye: "", scene: "" })
@@ -326,6 +346,23 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
   }, [])
 
   useEffect(() => {
+    let active = true
+    void AsyncStorage.getItem(resolutionPreferencesKey).then((stored) => {
+      if (!active || !stored) return
+      const decoded: unknown = JSON.parse(stored)
+      if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) return
+      const modes = Object.entries(decoded).filter(([, mode]: [string, unknown]) =>
+        mode && typeof mode === "object" &&
+        "width" in mode && Number.isInteger(mode.width) &&
+        "height" in mode && Number.isInteger(mode.height) &&
+        "fps" in mode && typeof mode.fps === "number" && Number.isFinite(mode.fps) && mode.fps > 0,
+      )
+      setPreferredModes(Object.fromEntries(modes))
+    }).catch(() => undefined)
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
     if (trackerReadyRef.current) configureTracker()
   }, [eyeRegion, eyeTransform, modelLocked, thresholdMode, threshold, cameraFov, eyeRadiusMm])
 
@@ -341,8 +378,33 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
     let active = true
     const refresh = async () => {
       try {
-        const found = await cameraRuntime.discoverSources()
+        const [found, savedJson, job] = await Promise.all([
+          cameraRuntime.discoverSources(),
+          AsyncStorage.getItem(scenePreferencesKey).catch(() => null),
+          cameraRuntime.getCaptureJob(),
+        ])
         if (!active) return
+        let saved: ScenePreferences = {}
+        if (savedJson) {
+          try { saved = JSON.parse(savedJson) as ScenePreferences } catch { /* Ignore malformed preferences. */ }
+          if (!saved || typeof saved !== "object") saved = {}
+        }
+        scenePreferencesRef.current = saved
+        const kinds = saved.sourceKinds
+        const validKind = (kind: unknown): kind is CameraSourceKind => kind === "builtin" || kind === "uvc" || kind === "stream"
+        if (kinds && validKind(kinds.eye) && validKind(kinds.scene)) setSourceKinds(kinds)
+        if (saved.streamUrls && typeof saved.streamUrls.eye === "string" && typeof saved.streamUrls.scene === "string") setStreamUrls(saved.streamUrls)
+        const region = saved.eyeRegion
+        if (region && [region.x, region.y, region.width, region.height].every(Number.isFinite) && region.width > 0 && region.height > 0) setEyeRegion(region)
+        const validTransform = (value: CameraTransform | undefined): value is CameraTransform => !!value && [0, 90, 180, 270].includes(value.rotation) && typeof value.mirrorX === "boolean" && typeof value.mirrorY === "boolean"
+        if (validTransform(saved.eyeTransform)) setEyeTransform(saved.eyeTransform)
+        if (validTransform(saved.sceneTransform)) setSceneTransform(saved.sceneTransform)
+        if (saved.thresholdMode === "auto" || saved.thresholdMode === "manual") setThresholdMode(saved.thresholdMode)
+        if (typeof saved.threshold === "number" && Number.isFinite(saved.threshold)) setThreshold(saved.threshold)
+        if (typeof saved.cameraFov === "number" && Number.isFinite(saved.cameraFov)) { setCameraFov(saved.cameraFov); setCameraFovText(String(saved.cameraFov)) }
+        if (typeof saved.eyeRadiusMm === "number" && Number.isFinite(saved.eyeRadiusMm)) { setEyeRadiusMm(saved.eyeRadiusMm); setEyeRadiusText(String(saved.eyeRadiusMm)) }
+        if (typeof saved.cameraDelayMs === "number" && Number.isFinite(saved.cameraDelayMs)) setCameraDelayMs(Math.max(-500, Math.min(500, saved.cameraDelayMs)))
+        if (saved.method === "fingertip" || saved.method === "marker" || saved.method === "one-point") setMethod(saved.method)
         let merged = found
         setSources((previous) => {
           const manualStreams = previous.filter((source) => source.kind === "stream")
@@ -351,13 +413,16 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
         })
         const preferredEye = found.find((item) => item.facing === "front") ?? found[0] ?? null
         const preferredScene = found.find((item) => item.facing === "back") ?? found.find((item) => item.id !== preferredEye?.id) ?? null
-        setEyeSource((current) => current ? merged.find((item) => item.id === current.id) ?? preferredEye : preferredEye)
-        setSceneSource((current) => current ? merged.find((item) => item.id === current.id) ?? preferredScene : preferredScene)
+        if (!(job.mode === "eye-tracking" && job.recording)) {
+          setEyeSource(saved.eyeKey ? matchSavedCamera(saved.eyeKey, found) ?? null : preferredEye)
+          setSceneSource(saved.sceneKey ? matchSavedCamera(saved.sceneKey, found) ?? null : preferredScene)
+        }
+        setPreferencesReady(true)
       } catch (error) {
         if (active) setRuntimeError(error instanceof Error ? error.message : "Could not discover camera sources.")
       }
     }
-    void refresh()
+    void refresh().catch(() => { if (active) setPreferencesReady(true) })
     void cameraRuntime.getCaptureJob().then(async (job) => {
       if (!active || job.mode !== "eye-tracking" || !job.recording || !job.sessionId) return
       const savedJson = await cameraRuntime.loadRecordingSession(job.sessionId)
@@ -383,6 +448,19 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
     void loadProfiles().then((saved) => { if (active) setProfiles(saved) })
     return () => { active = false }
   }, [])
+
+  useEffect(() => {
+    if (!preferencesReady) return
+    const saved: ScenePreferences = {
+      ...scenePreferencesRef.current,
+      eyeKey: eyeSource ? savedCameraKey(eyeSource) : scenePreferencesRef.current.eyeKey,
+      sceneKey: sceneSource ? savedCameraKey(sceneSource) : scenePreferencesRef.current.sceneKey,
+      sourceKinds, streamUrls, eyeRegion, eyeTransform, sceneTransform,
+      thresholdMode, threshold, cameraFov, eyeRadiusMm, cameraDelayMs, method,
+    }
+    scenePreferencesRef.current = saved
+    scenePreferenceWritesRef.current = scenePreferenceWritesRef.current.catch(() => undefined).then(() => AsyncStorage.setItem(scenePreferencesKey, JSON.stringify(saved)))
+  }, [preferencesReady, eyeSource, sceneSource, sourceKinds, streamUrls, eyeRegion, eyeTransform, sceneTransform, thresholdMode, threshold, cameraFov, eyeRadiusMm, cameraDelayMs, method])
 
   useEffect(() => {
     const unsubscribe = cameraRuntime.subscribe((event: CameraRuntimeEvent) => {
@@ -502,6 +580,7 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
         }
         return
       }
+      if (event.type === "mjpeg-recording-error") return
       setRuntimeError(event.message)
       if (event.code === "SOURCE_LIST_CHANGED") {
         void cameraRuntime.discoverSources().then((found) => {
@@ -569,7 +648,34 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
     else setSceneSource(source)
   }
 
-  const selectedSource = (role: CameraRole) => role === "eye" ? eyeSource : sceneSource
+  const selectedSource = (role: CameraRole) => {
+    const source = role === "eye" ? eyeSource : sceneSource
+    return source && source.kind !== "stream"
+      ? { ...source, selectedMode: preferredModes[savedCameraKey(source)] ?? preferredModes[source.id] }
+      : source
+  }
+
+  const selectResolution = (role: CameraRole, source: CameraSource, selectedMode?: CameraMode) => {
+    const modes = { ...preferredModes }
+    if (selectedMode) modes[savedCameraKey(source)] = selectedMode
+    else { delete modes[savedCameraKey(source)]; delete modes[source.id] }
+    setPreferredModes(modes)
+    void AsyncStorage.setItem(resolutionPreferencesKey, JSON.stringify(modes)).catch(() => undefined)
+    selectSource(role, source)
+    setCalibration(null)
+    setCalibrationSamples([])
+    setValidationSamples([])
+    setValidationMode(false)
+    setValidationSummary("")
+    setOffset([0, 0])
+    if (role === "eye") {
+      setModelLocked(false)
+      setStageIndex(0)
+    } else {
+      setStageIndex(3)
+    }
+    setNotice("Connect the camera at the new resolution and calibrate again.")
+  }
 
   const setSelectedSource = (role: CameraRole, source: CameraSource | null) => {
     if (role === "eye") setEyeSource(source)
@@ -582,6 +688,7 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
     setRuntimeError("")
     setStreamErrors((current) => ({ ...current, [role]: "" }))
     setSourceKinds((current) => ({ ...current, [role]: kind }))
+    if (kind === "stream") scenePreferencesRef.current = { ...scenePreferencesRef.current, [role === "eye" ? "eyeKey" : "sceneKey"]: undefined }
     const currentSource = selectedSource(role)
     const nextSource = kind === "stream"
       ? null
@@ -634,7 +741,8 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
   }
 
   const connectPair = async () => {
-    if (!eyeSource) {
+    const eye = selectedSource("eye")
+    if (!eye) {
       setRuntimeError("Connect the eye camera first.")
       return
     }
@@ -648,14 +756,14 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
     setIsConnecting(true)
     setRuntimeError("")
     try {
-      const capability = await cameraRuntime.canOpenPair(eyeSource, scene)
+      const capability = await cameraRuntime.canOpenPair(eye, scene)
       if (!capability.supported) throw new Error(capability.reason ?? "This camera pair is not supported.")
-      for (const source of [eyeSource, scene]) {
+      for (const source of [eye, scene]) {
         if (!(await cameraRuntime.requestPermission(source.id))) {
           throw new Error("Camera access was not granted for " + source.label + ".")
         }
       }
-      await cameraRuntime.openPair({ eye: eyeSource, scene })
+      await cameraRuntime.openPair({ eye, scene })
       setNotice("Waiting for fresh frames from both cameras.")
     } catch (error) {
       setRuntimeError(error instanceof Error ? error.message : "Could not connect both camera sources.")
@@ -1257,6 +1365,7 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
                   : selectedSource(cameraPickerRole)?.kind === sourceKinds[cameraPickerRole]}
                 onKindChange={(kind) => changeSourceKind(cameraPickerRole, kind)}
                 onSourceSelect={selectSource}
+                onResolutionSelect={selectResolution}
                 onStreamUrlChange={(value) => setStreamUrl(cameraPickerRole, value)}
                 onRefresh={() => void cameraRuntime.discoverSources().then((found) => {
                   setSources((current) => [...found, ...current.filter((item) => item.kind === "stream")])
@@ -1324,6 +1433,7 @@ type SourceControlsProps = {
   canConnect: boolean
   onKindChange: (kind: CameraSourceKind) => void
   onSourceSelect: (role: CameraRole, source: CameraSource) => void
+  onResolutionSelect: (role: CameraRole, source: CameraSource, mode?: CameraMode) => void
   onStreamUrlChange: (value: string) => void
   onRefresh: () => void
   onConnect: () => void
@@ -1416,6 +1526,14 @@ function SourceControls(props: SourceControlsProps) {
         </>
       )}
       {props.kind === "stream" ? <Text style={styles.finePrint}>Paste an HTTP(S) MJPEG stream URL that your device can play.</Text> : null}
+      {props.selectedSource?.kind === props.kind && props.kind !== "stream" ? (
+        <SourceResolution
+          key={props.selectedSource.id}
+          source={props.selectedSource}
+          disabled={props.isConnecting || ["live", "connecting", "reconnecting"].includes(props.status)}
+          onSelect={(source, mode) => props.onResolutionSelect(props.role, source, mode)}
+        />
+      ) : null}
       <View style={styles.sourceActions}>
         <Pressable
           accessibilityRole="button"
@@ -1432,6 +1550,61 @@ function SourceControls(props: SourceControlsProps) {
         ) : null}
       </View>
 
+    </View>
+  )
+}
+
+function modeKey(mode?: CameraMode) {
+  return mode ? `${mode.width}x${mode.height}-${mode.fps}-${mode.format ?? ""}-${mode.interval100ns ?? ""}` : ""
+}
+
+function SourceResolution({ source, disabled, onSelect }: {
+  source: CameraSource
+  disabled: boolean
+  onSelect: (source: CameraSource, mode?: CameraMode) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [modes, setModes] = useState<CameraMode[] | null>(null)
+  const [error, setError] = useState("")
+  useEffect(() => {
+    if (!open || modes) return
+    let cancelled = false
+    void (async () => {
+      try {
+        if (!(await cameraRuntime.requestPermission(source.id))) throw new Error("Camera access was not granted.")
+        const found = orderCameraModes(await cameraRuntime.getCameraModes(source.id))
+        if (!cancelled) setModes(found.filter((mode) => mode.format !== "camera-jpeg"))
+      } catch (cause) {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not read camera modes.")
+      }
+    })()
+    return () => { cancelled = true }
+  }, [open, source.id, modes])
+  const selected = modeKey(source.selectedMode)
+  const choose = (mode?: CameraMode) => {
+    if (modeKey(mode) !== selected) onSelect(source, mode)
+    setOpen(false)
+  }
+  return (
+    <View>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open, disabled }} disabled={disabled} onPress={() => {
+        setError("")
+        setOpen(!open)
+      }} style={styles.linkButton}>
+        <Text style={styles.linkText}>Resolution & FPS {open ? "⌃" : "⌄"}</Text>
+      </Pressable>
+      <Text style={styles.finePrint}>{source.selectedMode
+        ? `${source.selectedMode.width} × ${source.selectedMode.height} · ${Number(source.selectedMode.fps.toFixed(3))} FPS`
+        : "Automatic"}</Text>
+      {disabled ? <Text style={styles.finePrint}>Disconnect the camera to change its mode.</Text> : null}
+      {open && !disabled ? (
+        <ScrollView style={styles.cameraPickerList} nestedScrollEnabled>
+          {error ? <Text style={styles.errorText}>{error}</Text> : !modes ? <ActivityIndicator color={colors.muted} /> : null}
+          {modes?.length ? <CameraModeSelector modes={modes} selected={source.selectedMode}
+            onApply={(mode) => choose(mode)} onAutomatic={() => choose()} /> : null}
+          {modes && !modes.length ? <Text style={styles.placeholderText}>No supported modes reported.</Text> : null}
+        </ScrollView>
+      ) : null}
     </View>
   )
 }

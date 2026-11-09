@@ -7,13 +7,13 @@ import android.view.Surface
  * lifecycle logic can be unit tested on the JVM with a fake.
  *
  * Every function throws [java.io.IOException] on failure. Modes are exchanged as `IntArray`s of
- * `{format, width, height, fps}` (format codes are those of [StreamFormat]); [listModes] returns
+ * `{format, width, height, fps, interval100ns, min, max, step, default}` (format codes are those of [StreamFormat]); [listModes] returns
  * several concatenated, [start] returns the one negotiated.
  */
 internal interface UvcNative {
     fun open(fileDescriptor: Int): Long
     fun listModes(handle: Long): IntArray
-    fun start(handle: Long, surface: Surface?, width: Int, height: Int, fps: Int, preferredFormat: Int, frameCallback: UvcFrameCallback?): IntArray
+    fun start(handle: Long, surface: Surface?, width: Int, height: Int, fps: Int, interval100ns: Long, preferredFormat: Int, frameCallback: UvcFrameCallback?, optimizeBandwidth: Boolean): IntArray
     fun stop(handle: Long)
     fun close(handle: Long)
 
@@ -45,7 +45,7 @@ internal object NativeUvc : UvcNative {
 
     external override fun open(fileDescriptor: Int): Long
     external override fun listModes(handle: Long): IntArray
-    external override fun start(handle: Long, surface: Surface?, width: Int, height: Int, fps: Int, preferredFormat: Int, frameCallback: UvcFrameCallback?): IntArray
+    external override fun start(handle: Long, surface: Surface?, width: Int, height: Int, fps: Int, interval100ns: Long, preferredFormat: Int, frameCallback: UvcFrameCallback?, optimizeBandwidth: Boolean): IntArray
     external override fun stop(handle: Long)
     external override fun close(handle: Long)
     external override fun deviceInfo(handle: Long): IntArray

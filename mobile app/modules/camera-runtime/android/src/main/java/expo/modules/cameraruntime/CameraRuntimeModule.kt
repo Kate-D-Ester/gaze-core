@@ -51,6 +51,22 @@ class CameraRuntimeModule : Module() {
       coordinator?.stopMjpegBatch()
     }
 
+    AsyncFunction("setMjpegTransform") { sourceId: String, rotation: Int, flipX: Boolean, flipY: Boolean ->
+      (coordinator ?: throw IllegalStateException("Camera runtime is not ready.")).setMjpegTransform(sourceId, rotation, flipX, flipY)
+    }
+
+    AsyncFunction("startMjpegRecording") { sourceId: String ->
+      (coordinator ?: throw IllegalStateException("Camera runtime is not ready.")).startMjpegRecording(sourceId)
+    }
+
+    AsyncFunction("stopMjpegRecording") { sourceId: String ->
+      (coordinator ?: throw IllegalStateException("Camera runtime is not ready.")).stopMjpegRecording(sourceId)
+    }
+
+    AsyncFunction("listMjpegRecordings") {
+      (coordinator ?: throw IllegalStateException("Camera runtime is not ready.")).listMjpegRecordings()
+    }
+
     AsyncFunction("appendRecordingBatch") { sessionId: String, batchJson: String ->
       coordinator?.appendRecordingBatch(sessionId, batchJson)
         ?: throw IllegalStateException("Camera runtime is not ready.")

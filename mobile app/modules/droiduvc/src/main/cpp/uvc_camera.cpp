@@ -7,7 +7,9 @@
 #include <libuvc/libuvc_internal.h>
 
 #include "blit.h"
+#include "uvc_bandwidth.h"
 #include "stream_mode.h"
+#include "third_party/libuvc/src/uvc_frame_intervals.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +24,7 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 extern "C" uvc_frame_desc_t *uvc_find_frame_desc(uvc_device_handle_t *devh, uint16_t format_id, uint16_t frame_id);
+extern "C" uvc_error_t uvc_get_stream_ctrl_format_size_interval(uvc_device_handle_t *, uvc_stream_ctrl_t *, enum uvc_frame_format, int, int, uint32_t);
 
 namespace {
 
@@ -79,7 +82,12 @@ void throwIOException(JNIEnv *env, const char *what, uvc_error_t err) {
 }
 
 uvc_error_t getStreamCtrl(uvc_device_handle_t *devh, uvc_stream_ctrl_t *ctrl,
-                          int width, int height, int fps, int preferredFormat) {
+                          int width, int height, int fps, int preferredFormat, uint32_t interval) {
+    if (interval) {
+        const auto format = preferredFormat == droiduvc::kMjpeg ? UVC_FRAME_FORMAT_MJPEG
+            : preferredFormat == droiduvc::kYuyv ? UVC_FRAME_FORMAT_YUYV : UVC_FRAME_FORMAT_ANY;
+        return uvc_get_stream_ctrl_format_size_interval(devh, ctrl, format, width, height, interval);
+    }
     // The preferred format (if any) is tried first, then the default order MJPEG, YUYV, any.
     std::vector<enum uvc_frame_format> formats;
     if (preferredFormat == droiduvc::kMjpeg) formats.push_back(UVC_FRAME_FORMAT_MJPEG);
@@ -227,6 +235,7 @@ JNIEXPORT jlong JNICALL
 Java_com_mikimn_droiduvc_NativeUvc_open(JNIEnv *env, jobject, jint fd) {
     // Android forbids enumerating /dev/bus/usb; we only wrap the fd from UsbManager.
     libusb_set_option(nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
+    libusb_set_option(nullptr, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_ERROR);
 
     auto *cam = new Camera();
     env->GetJavaVM(&cam->jvm);
@@ -241,16 +250,21 @@ Java_com_mikimn_droiduvc_NativeUvc_open(JNIEnv *env, jobject, jint fd) {
     return reinterpret_cast<jlong>(cam);
 }
 
-// Returns {format, width, height, fps} for every mode the camera advertises. A frame size with a
-// continuous interval range is reported at its default and its fastest rate.
+// Returns {format, width, height, rounded fps, exact interval, range min, max, step, default}.
 JNIEXPORT jintArray JNICALL
 Java_com_mikimn_droiduvc_NativeUvc_listModes(JNIEnv *env, jobject, jlong handle) {
     auto *cam = reinterpret_cast<Camera *>(handle);
     std::vector<jint> modes;
     auto add = [&](int format, const uvc_frame_desc_t *frame, uint32_t interval) {
+        if (!interval) return;
         const int fps = droiduvc::intervalToFps(interval);
-        if (fps <= 0) return;
-        modes.insert(modes.end(), {format, frame->wWidth, frame->wHeight, fps});
+        const bool ranged = frame->intervals == nullptr && frame->dwMinFrameInterval &&
+            frame->dwMinFrameInterval <= frame->dwMaxFrameInterval;
+        modes.insert(modes.end(), {format, frame->wWidth, frame->wHeight, fps, static_cast<jint>(interval),
+            static_cast<jint>(ranged ? frame->dwMinFrameInterval : 0),
+            static_cast<jint>(ranged ? frame->dwMaxFrameInterval : 0),
+            static_cast<jint>(ranged ? frame->dwFrameIntervalStep : 0),
+            static_cast<jint>(ranged ? frame->dwDefaultFrameInterval : 0)});
     };
     uvc_streaming_interface_t *stream_if = nullptr;
     uvc_format_desc_t *format = nullptr;
@@ -261,10 +275,28 @@ Java_com_mikimn_droiduvc_NativeUvc_listModes(JNIEnv *env, jobject, jlong handle)
             DL_FOREACH(format->frame_descs, frame) {
                 if (frame->intervals != nullptr) {
                     for (const uint32_t *i = frame->intervals; *i != 0; i++) add(code, frame, *i);
-                } else {
-                    add(code, frame, frame->dwDefaultFrameInterval);
-                    if (frame->dwMinFrameInterval != frame->dwDefaultFrameInterval) {
-                        add(code, frame, frame->dwMinFrameInterval);
+                } else if (frame->dwMinFrameInterval && frame->dwMinFrameInterval <= frame->dwMaxFrameInterval) {
+                    const uint32_t minInterval = frame->dwMinFrameInterval;
+                    const uint32_t maxInterval = frame->dwMaxFrameInterval;
+                    const uint32_t step = frame->dwFrameIntervalStep;
+                    const uint64_t count = step ? ((uint64_t)maxInterval - minInterval) / step + 1 : UINT64_MAX;
+                    if (step && count <= 10000U) {
+                        for (uint64_t i = 0; i < count; ++i) add(code, frame, (uint32_t)(minInterval + i * step));
+                    } else {
+                        // A continuous range may contain millions of intervals: retain the exact
+                        // endpoints/default and representative supported whole-FPS values.
+                        add(code, frame, minInterval);
+                        if (uvc_frame_interval_valid(frame->dwDefaultFrameInterval, minInterval, maxInterval, step))
+                            add(code, frame, frame->dwDefaultFrameInterval);
+                        add(code, frame, step ? minInterval + ((maxInterval - minInterval) / step) * step : maxInterval);
+                        const uint32_t minFps = std::max(1U, uvc_frame_interval_fps(maxInterval));
+                        const uint32_t maxFps = uvc_frame_interval_fps(minInterval);
+                        if (maxFps >= minFps && maxFps - minFps <= 10000U) {
+                            for (uint32_t fps = minFps; fps <= maxFps; ++fps) {
+                                const uint32_t interval = uvc_frame_interval_for_fps(minInterval, maxInterval, step, fps);
+                                if (interval) add(code, frame, interval);
+                            }
+                        }
                     }
                 }
             }
@@ -280,7 +312,7 @@ Java_com_mikimn_droiduvc_NativeUvc_listModes(JNIEnv *env, jobject, jlong handle)
 JNIEXPORT jintArray JNICALL
 Java_com_mikimn_droiduvc_NativeUvc_start(JNIEnv *env, jobject, jlong handle,
                                                   jobject surface, jint width, jint height,
-                                                  jint fps, jint preferredFormat, jobject frameCallback) {
+                                                  jint fps, jlong interval100ns, jint preferredFormat, jobject frameCallback, jboolean optimizeBandwidth) {
     auto *cam = reinterpret_cast<Camera *>(handle);
     uvc_stop_streaming(cam->devh);
     releaseWindow(cam);
@@ -293,12 +325,28 @@ Java_com_mikimn_droiduvc_NativeUvc_start(JNIEnv *env, jobject, jlong handle,
         if (!cam->frameCallback) return nullptr;
     }
 
+    if (interval100ns < 0 || static_cast<uint64_t>(interval100ns) > UINT32_MAX) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid UVC frame interval");
+        return nullptr;
+    }
     uvc_stream_ctrl_t ctrl;
-    uvc_error_t err = getStreamCtrl(cam->devh, &ctrl, width, height, fps, preferredFormat);
+    uvc_error_t err = getStreamCtrl(cam->devh, &ctrl, width, height, fps, preferredFormat, static_cast<uint32_t>(interval100ns));
     if (err != UVC_SUCCESS) {
         LOGE("No usable stream mode for %dx%d@%d", width, height, fps);
         throwIOException(env, "Unsupported stream mode", err);
         return nullptr;
+    }
+
+    if (optimizeBandwidth && preferredFormat == droiduvc::kYuyv && cam->devh->info->config &&
+        ctrl.bInterfaceNumber < cam->devh->info->config->bNumInterfaces &&
+        cam->devh->info->config->interface[ctrl.bInterfaceNumber].num_altsetting > 1) {
+        auto *usbHandle = uvc_get_libusb_handle(cam->devh);
+        const int speed = usbHandle ? libusb_get_device_speed(libusb_get_device(usbHandle)) : LIBUSB_SPEED_UNKNOWN;
+        if (speed >= LIBUSB_SPEED_HIGH) {
+            const uint32_t requested = ctrl.dwMaxPayloadTransferSize;
+            ctrl.dwMaxPayloadTransferSize = droiduvc::yuyvPayloadSize(width, height, ctrl.dwFrameInterval, requested);
+            LOGI("USB YUYV payload: reported=%u estimated=%u", requested, ctrl.dwMaxPayloadTransferSize);
+        }
     }
 
     uvc_frame_desc_t *frame_desc = uvc_find_frame_desc(cam->devh, ctrl.bFormatIndex, ctrl.bFrameIndex);
@@ -325,15 +373,26 @@ Java_com_mikimn_droiduvc_NativeUvc_start(JNIEnv *env, jobject, jlong handle,
     if (err != UVC_SUCCESS) {
         releaseWindow(cam);
         LOGE("uvc_start_streaming failed: %s", uvc_strerror(err));
-        throwIOException(env, "Failed to start streaming", err);
+        if (err == UVC_ERROR_OTHER) {
+            env->ThrowNew(env->FindClass("java/io/IOException"),
+                "USB camera could not start (error -99). USB bandwidth may be exhausted; try a lower resolution or frame rate, or fewer cameras.");
+        } else {
+            throwIOException(env, "Failed to start streaming", err);
+        }
         return nullptr;
     }
     const uvc_format_desc_t *negotiated = findFormat(cam->devh, ctrl.bFormatIndex);
-    const jint mode[4] = {negotiated ? classifyFormat(negotiated) : droiduvc::kOtherFormat, width, height,
-                          droiduvc::intervalToFps(ctrl.dwFrameInterval)};
-    jintArray result = env->NewIntArray(4);
+    const bool ranged = frame_desc && frame_desc->intervals == nullptr && frame_desc->dwMinFrameInterval &&
+        frame_desc->dwMinFrameInterval <= frame_desc->dwMaxFrameInterval;
+    const jint mode[9] = {negotiated ? classifyFormat(negotiated) : droiduvc::kOtherFormat, width, height,
+        droiduvc::intervalToFps(ctrl.dwFrameInterval), static_cast<jint>(ctrl.dwFrameInterval),
+        static_cast<jint>(ranged ? frame_desc->dwMinFrameInterval : 0),
+        static_cast<jint>(ranged ? frame_desc->dwMaxFrameInterval : 0),
+        static_cast<jint>(ranged ? frame_desc->dwFrameIntervalStep : 0),
+        static_cast<jint>(ranged ? frame_desc->dwDefaultFrameInterval : 0)};
+    jintArray result = env->NewIntArray(9);
     if (result == nullptr) return nullptr;  // OutOfMemoryError is already pending
-    env->SetIntArrayRegion(result, 0, 4, mode);
+    env->SetIntArrayRegion(result, 0, 9, mode);
     return result;
 }
 

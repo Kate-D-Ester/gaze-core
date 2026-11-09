@@ -2,6 +2,7 @@ package expo.modules.cameraruntime
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Rect
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -25,6 +26,7 @@ internal class SurfaceFrameRecorder(
   private var trackIndex = -1
   private var muxerStarted = false
   private var finished = false
+  private var finishFailure: Throwable? = null
 
   init {
     file.parentFile?.mkdirs()
@@ -35,11 +37,25 @@ internal class SurfaceFrameRecorder(
       setInteger(MediaFormat.KEY_FRAME_RATE, framesPerSecond)
       setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
     }
-    codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-    inputSurface = codec.createInputSurface()
-    muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-    codec.start()
+    val createdCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    var createdSurface: Surface? = null
+    var createdMuxer: MediaMuxer? = null
+    try {
+      createdCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+      createdSurface = createdCodec.createInputSurface()
+      createdMuxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+      createdCodec.start()
+      codec = createdCodec
+      inputSurface = createdSurface
+      muxer = createdMuxer
+    } catch (error: Throwable) {
+      runCatching { createdMuxer?.release() }
+      runCatching { createdSurface?.release() }
+      runCatching { createdCodec.stop() }
+      runCatching { createdCodec.release() }
+      file.delete()
+      throw error
+    }
   }
 
   @Synchronized
@@ -47,7 +63,13 @@ internal class SurfaceFrameRecorder(
     check(!finished) { "The video encoder has stopped." }
     val canvas = inputSurface.lockCanvas(null)
     try {
-      canvas.drawBitmap(bitmap, null, Rect(0, 0, width, height), null)
+      canvas.drawColor(Color.BLACK)
+      val scale = minOf(width.toFloat() / bitmap.width, height.toFloat() / bitmap.height)
+      val drawnWidth = (bitmap.width * scale).toInt().coerceAtLeast(1)
+      val drawnHeight = (bitmap.height * scale).toInt().coerceAtLeast(1)
+      val left = (width - drawnWidth) / 2
+      val top = (height - drawnHeight) / 2
+      canvas.drawBitmap(bitmap, null, Rect(left, top, left + drawnWidth, top + drawnHeight), null)
     } finally {
       inputSurface.unlockCanvasAndPost(canvas)
     }
@@ -59,17 +81,31 @@ internal class SurfaceFrameRecorder(
 
   @Synchronized
   fun finish(): File {
-    if (finished) return file
-    finished = true
-    runCatching { codec.signalEndOfInputStream() }
-    val deadline = System.currentTimeMillis() + 3_000L
-    while (System.currentTimeMillis() < deadline) {
-      if (drain(endOfStream = true)) break
+    if (finished) {
+      finishFailure?.let { throw IllegalStateException("The video encoder did not finalize successfully.", it) }
+      return file
     }
-    releaseMuxer()
-    runCatching { inputSurface.release() }
-    runCatching { codec.stop() }
-    runCatching { codec.release() }
+    finished = true
+    try {
+      codec.signalEndOfInputStream()
+      val deadline = System.currentTimeMillis() + 3_000L
+      var endOfStream = false
+      while (System.currentTimeMillis() < deadline) {
+        if (drain(endOfStream = true)) { endOfStream = true; break }
+      }
+      check(endOfStream) { "The video encoder did not finish before the timeout." }
+      check(muxerStarted) { "The video encoder produced no video track." }
+      muxer.stop()
+      muxerStarted = false
+    } catch (error: Throwable) {
+      finishFailure = error
+      throw error
+    } finally {
+      releaseMuxer()
+      runCatching { inputSurface.release() }
+      runCatching { codec.stop() }
+      runCatching { codec.release() }
+    }
     return file
   }
 

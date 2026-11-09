@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   ActivityIndicator,
   Modal,
@@ -9,6 +9,8 @@ import {
   View,
 } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
+import * as Sharing from "expo-sharing"
+import AsyncStorage from "@react-native-async-storage/async-storage"
 import { cameraRuntime, cameraRuntimeAvailable } from "../../modules/camera-runtime/src"
 import type {
   CameraMode,
@@ -17,28 +19,72 @@ import type {
   CaptureJobState,
   MjpegStreamSelection,
   MjpegStreamStatus,
+  MjpegRecordingState,
 } from "../cameras/types"
-import { orderCameraModes, preferredCameraMode } from "../cameras/modes"
+import { orderCameraModes, preferredCameraMode, resolveCameraMode } from "../cameras/modes"
 import { appendCameraId, uniqueCameraIds } from "../cameras/selection"
+import { matchSavedCamera, savedCameraKey } from "../cameras/camera-preferences"
 import { colors } from "../theme/tokens"
 import { CameraIcon } from "./HomeScreen"
+import { CameraModeSelector } from "./CameraModeSelector"
+import { MjpegPreview } from "./MjpegPreview"
+import { defaultMjpegTransform, nextMjpegTransform, type MjpegTransformAction } from "../cameras/mjpeg-transform"
 
 const maxCameraCount = 5
 
 type CameraConfig = { modes: CameraMode[]; selectedMode: CameraMode | null }
+type StreamPreferences = { selected: string[]; modes: Record<string, CameraMode>; transforms: Record<string, { rotation: number; flipX: boolean; flipY: boolean }> }
+const streamPreferencesKey = "gazecore.mjpeg.preferences.v1"
+const emptyStreamPreferences = (): StreamPreferences => ({ selected: [], modes: {}, transforms: {} })
 
 export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
+  const preferencesRef = useRef<StreamPreferences>(emptyStreamPreferences())
+  const preferenceWritesRef = useRef<Promise<void>>(Promise.resolve())
+  function savePreferences(update: (current: StreamPreferences) => StreamPreferences) {
+    const next = update(preferencesRef.current)
+    preferencesRef.current = next
+    preferenceWritesRef.current = preferenceWritesRef.current.catch(() => undefined).then(() => AsyncStorage.setItem(streamPreferencesKey, JSON.stringify(next)))
+  }
   const [sources, setSources] = useState<CameraSource[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [configs, setConfigs] = useState<Record<string, CameraConfig>>({})
   const [statuses, setStatuses] = useState<MjpegStreamStatus[]>([])
-  const [clients, setClients] = useState(0)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [modeSource, setModeSource] = useState<CameraSource | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [pausedInBackground, setPausedInBackground] = useState(false)
+  const [recordings, setRecordings] = useState<MjpegRecordingState>({ activeSourceIds: [], videos: [] })
+  const [recordingBusyId, setRecordingBusyId] = useState<string | null>(null)
+  const [transformBusyId, setTransformBusyId] = useState<string | null>(null)
+
+  async function refreshRecordings() {
+    setRecordings(await cameraRuntime.listMjpegRecordings())
+  }
+
+  async function toggleRecording(sourceId: string) {
+    setRecordingBusyId(sourceId)
+    setError("")
+    try {
+      if (recordings.activeSourceIds.includes(sourceId)) await cameraRuntime.stopMjpegRecording(sourceId)
+      else await cameraRuntime.startMjpegRecording(sourceId)
+      await refreshRecordings()
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not change camera recording."))
+    } finally {
+      setRecordingBusyId(null)
+    }
+  }
+
+  async function shareRecording(uri: string, mimeType: string) {
+    try {
+      if (!await Sharing.isAvailableAsync()) throw new Error("File sharing is not available on this device.")
+      await Sharing.shareAsync(uri, { mimeType, dialogTitle: "Share camera recording" })
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not share this recording."))
+    }
+  }
 
   const activeStatuses = statuses.filter((item) => item.status === "live")
   const isLive = activeStatuses.length > 0
@@ -62,19 +108,54 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
     let active = true
     const restore = async () => {
       try {
-        const [found, job] = await Promise.all([
+        const [found, job, savedJson] = await Promise.all([
           cameraRuntime.discoverSources(),
           cameraRuntime.getCaptureJob(),
+          AsyncStorage.getItem(streamPreferencesKey).catch(() => null),
         ])
+        if (savedJson) {
+          try {
+            const saved = JSON.parse(savedJson) as Partial<StreamPreferences>
+            preferencesRef.current = {
+              selected: Array.isArray(saved.selected) ? saved.selected.filter((key): key is string => typeof key === "string") : [],
+              modes: saved.modes && typeof saved.modes === "object" ? saved.modes : {},
+              transforms: saved.transforms && typeof saved.transforms === "object" ? saved.transforms : {},
+            }
+          } catch { /* Ignore malformed saved preferences. */ }
+        }
         if (!active) return
         const available = found.filter((source) => source.kind === "builtin" || source.kind === "uvc")
         setSources(available)
+        try {
+          const saved = await cameraRuntime.listMjpegRecordings()
+          if (active) setRecordings(saved)
+        } catch (reason) {
+          if (active) setError(errorMessage(reason, "Could not load camera recordings."))
+        }
+        if (!active) return
         if (job.mode === "mjpeg") {
           setStatuses(job.streams)
           setSelectedIds(job.streams.map((item) => item.sourceId))
-          setConfigs(await configsFromStatuses(job.streams))
+          setConfigs((current) => configsFromStatuses(job.streams, current))
         } else if (job.mode === "eye-tracking") {
           setError("Stop eye tracking before starting a camera stream.")
+        } else {
+          const restoredIds: string[] = []
+          const restoredConfigs: Record<string, CameraConfig> = {}
+          for (const key of preferencesRef.current.selected.slice(0, maxCameraCount)) {
+            const source = matchSavedCamera(key, available)
+            if (!source) continue
+            try {
+              if (source.kind === "uvc" && !await cameraRuntime.requestPermission(source.id)) continue
+              const modes = orderCameraModes(await cameraRuntime.getCameraModes(source.id))
+              const savedMode = preferencesRef.current.modes[key]
+              const selectedMode = savedMode ? resolveCameraMode(savedMode, modes) ?? preferredCameraMode(modes) : preferredCameraMode(modes)
+              if (!selectedMode) continue
+              restoredIds.push(source.id)
+              restoredConfigs[source.id] = { modes, selectedMode }
+            } catch { /* Keep the saved choice for a future reconnect. */ }
+          }
+          if (active) { setSelectedIds(restoredIds); setConfigs(restoredConfigs) }
         }
       } catch (reason) {
         if (active) setError(errorMessage(reason, "Could not discover cameras."))
@@ -84,15 +165,19 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
     }
     void restore()
     const unsubscribe = cameraRuntime.subscribe((event: CameraRuntimeEvent) => {
-      if (event.type === "mjpeg-clients") setClients(event.count)
+      if (event.type === "mjpeg-recording-error") {
+        setError(event.message)
+        void refreshRecordings().catch(() => undefined)
+      }
       if (event.type === "capture-job") {
+        void refreshRecordings().catch(() => undefined)
         if (event.state.mode === "mjpeg") {
-          setStatuses(event.state.streams)
-          setSelectedIds(event.state.streams.map((item) => item.sourceId))
-          void configsFromStatuses(event.state.streams).then(setConfigs)
+          const streams = event.state.streams
+          setStatuses(streams)
+          setSelectedIds(streams.map((item) => item.sourceId))
+          setConfigs((current) => configsFromStatuses(streams, current))
         } else if (event.state.mode === "idle") {
           setStatuses([])
-          setClients(0)
         }
       }
       if (event.type === "capture-gap" && event.mode === "mjpeg") {
@@ -129,6 +214,7 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
     }
     if (selectedIds.includes(source.id)) {
       setSelectedIds((current) => current.filter((id) => id !== source.id))
+      savePreferences((current) => ({ ...current, selected: current.selected.filter((key) => key !== savedCameraKey(source)) }))
       return
     }
     if (uniqueSelectedIds.length >= maxCameraCount) {
@@ -144,11 +230,12 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
       const modes = await cameraRuntime.getCameraModes(source.id)
       const ordered = orderCameraModes(modes)
       if (!ordered.length) throw new Error(`${source.label} did not report a streamable mode.`)
-      setConfigs((current) => ({
-        ...current,
-        [source.id]: { modes: ordered, selectedMode: preferredCameraMode(ordered) },
-      }))
+      const key = savedCameraKey(source)
+      const savedMode = preferencesRef.current.modes[key]
+      const selectedMode = savedMode ? resolveCameraMode(savedMode, ordered) ?? preferredCameraMode(ordered) : preferredCameraMode(ordered)
+      setConfigs((current) => ({ ...current, [source.id]: { modes: ordered, selectedMode } }))
       setSelectedIds((current) => appendCameraId(current, source.id))
+      savePreferences((current) => ({ ...current, selected: [...current.selected.filter((item) => item !== key), key], modes: selectedMode ? { ...current.modes, [key]: selectedMode } : current.modes }))
     } catch (reason) {
       setError(errorMessage(reason, `Could not read modes for ${source.label}.`))
     } finally {
@@ -156,13 +243,67 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
     }
   }
 
-  function selectMode(sourceId: string, mode: CameraMode) {
-    setConfigs((current) => {
-      const config = current[sourceId]
-      if (!config) return current
-      return { ...current, [sourceId]: { ...config, selectedMode: mode } }
-    })
+  async function selectMode(sourceId: string, mode: CameraMode) {
     setModeSource(null)
+    const previous = configs[sourceId]?.selectedMode
+    const source = sources.find((item) => item.id === sourceId)
+    const saveMode = () => { if (source) savePreferences((current) => ({ ...current, modes: { ...current.modes, [savedCameraKey(source)]: mode } })) }
+    if (!statuses.length) {
+      saveMode()
+      setConfigs((current) => { const config = current[sourceId]; return config ? { ...current, [sourceId]: { ...config, selectedMode: mode } } : current })
+      return
+    }
+    setBusy(true)
+    setError("")
+    try {
+      const activeRecordings = await cameraRuntime.listMjpegRecordings()
+      if (activeRecordings.activeSourceIds.length) throw new Error("Stop recording before changing a live camera mode.")
+      const selections = selectedSources.map((source) => ({
+        source: { ...source, modes: configs[source.id]?.modes },
+        mode: source.id === sourceId ? mode : configs[source.id]?.selectedMode,
+      }))
+      if (selections.some((item) => !item.mode)) throw new Error("A selected camera no longer has a valid mode.")
+      await cameraRuntime.stopMjpegBatch()
+      let restarted = false
+      try {
+        const next = await cameraRuntime.startMjpegBatch(selections as MjpegStreamSelection[])
+        restarted = true
+        for (const status of next) {
+          const saved = statuses.find((item) => item.sourceId === status.sourceId)?.transform
+          if (status.status === "live" && saved) await cameraRuntime.setMjpegTransform(status.sourceId, saved.rotation, saved.flipX, saved.flipY)
+        }
+        setStatuses(next.map((item) => ({ ...item, transform: statuses.find((old) => old.sourceId === item.sourceId)?.transform })))
+        if (next.some((item) => item.status !== "live")) setError("Some cameras could not restart with the selected mode. Check their settings.")
+        if (next.some((item) => item.sourceId === sourceId && item.status === "live")) saveMode()
+      } catch (reason) {
+        if (previous && !restarted) {
+          try {
+            const original = selections.map((item) => ({ ...item, mode: item.source.id === sourceId ? previous : item.mode }))
+            const restored = await cameraRuntime.startMjpegBatch(original as MjpegStreamSelection[])
+            for (const status of restored) {
+              const saved = statuses.find((item) => item.sourceId === status.sourceId)?.transform
+              if (status.status === "live" && saved) await cameraRuntime.setMjpegTransform(status.sourceId, saved.rotation, saved.flipX, saved.flipY)
+            }
+            setStatuses(restored.map((item) => ({ ...item, transform: statuses.find((old) => old.sourceId === item.sourceId)?.transform })))
+          } catch { /* Preserve the original failure below; the user can restart manually. */ }
+        }
+        throw reason
+      }
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not change the camera mode."))
+    } finally { setBusy(false) }
+  }
+
+  async function changeTransform(status: MjpegStreamStatus, action: MjpegTransformAction) {
+    const value = nextMjpegTransform(status.transform ?? defaultMjpegTransform, action)
+    setTransformBusyId(status.sourceId)
+    setError("")
+    try {
+      await cameraRuntime.setMjpegTransform(status.sourceId, value.rotation, value.flipX, value.flipY)
+      const source = sources.find((item) => item.id === status.sourceId)
+      if (source) savePreferences((current) => ({ ...current, transforms: { ...current.transforms, [savedCameraKey(source)]: value } }))
+    } catch (reason) { setError(errorMessage(reason, "Could not update the camera orientation.")) }
+    finally { setTransformBusyId(null) }
   }
 
   async function startBatch() {
@@ -186,11 +327,19 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
         }
         const mode = configs[source.id]?.selectedMode
         if (!mode) throw new Error(`Choose a supported mode for ${source.label}.`)
-        selections.push({ source, mode })
+        selections.push({ source: { ...source, modes: configs[source.id]?.modes }, mode })
       }
       const results = await cameraRuntime.startMjpegBatch(selections)
-      setStatuses(results)
-      setClients(0)
+      for (const result of results) {
+        const source = selectedSources.find((item) => item.id === result.sourceId)
+        const transform = source && preferencesRef.current.transforms[savedCameraKey(source)]
+        if (result.status === "live" && transform) await cameraRuntime.setMjpegTransform(result.sourceId, transform.rotation, transform.flipX, transform.flipY)
+      }
+      setStatuses(results.map((result) => {
+        const source = selectedSources.find((item) => item.id === result.sourceId)
+        const transform = source && preferencesRef.current.transforms[savedCameraKey(source)]
+        return transform && result.status === "live" ? { ...result, transform } : result
+      }))
       setPausedInBackground(false)
       const failed = results.filter((item) => item.status !== "live")
       if (failed.length) setError(`${failed.length} camera${failed.length === 1 ? "" : "s"} could not start. Available streams remain active.`)
@@ -206,9 +355,23 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
     setError("")
     try {
       await cameraRuntime.stopMjpegBatch()
+      await refreshRecordings()
+      const refreshed = await Promise.all(selectedSources.map(async (source) => {
+        try { return [source.id, orderCameraModes(await cameraRuntime.getCameraModes(source.id))] as const }
+        catch { return [source.id, [] as CameraMode[]] as const }
+      }))
+      setConfigs((current) => {
+        const next = { ...current }
+        for (const [id, modes] of refreshed) {
+          if (!modes.length) continue
+          const previous = current[id]?.selectedMode
+          const selectedMode = previous ? resolveCameraMode(previous, modes) ?? preferredCameraMode(modes) : preferredCameraMode(modes)
+          next[id] = { modes, selectedMode }
+        }
+        return next
+      })
       setStatuses([])
       setSelectedIds((current) => current.filter((id) => sources.some((source) => source.id === id)))
-      setClients(0)
       setPausedInBackground(false)
     } catch (reason) {
       setError(errorMessage(reason, "Could not stop the camera streams cleanly."))
@@ -279,20 +442,37 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
                 {selected && config ? (
                   <View style={styles.modeLine}>
                     <Text style={styles.modeText}>{modeLabel(isLive ? status?.actualMode ?? config.selectedMode : config.selectedMode)}</Text>
-                    {isLive ? <Text style={styles.modeLocked}>STOP TO CHANGE</Text> : (
-                      <Pressable accessibilityRole="button" accessibilityLabel={`Change ${source.label} resolution and frame rate`} onPress={() => setModeSource(source)} style={styles.modeButton}>
-                        <Text style={styles.modeButtonText}>CHANGE</Text>
-                      </Pressable>
-                    )}
+                    <Pressable accessibilityRole="button" accessibilityLabel={`Change ${source.label} resolution and frame rate`} disabled={busy || recordingBusyId !== null} onPress={() => setModeSource(source)} style={styles.modeButton}>
+                      <Text style={styles.modeButtonText}>CHANGE</Text>
+                    </Pressable>
                   </View>
                 ) : null}
 
+                {isLive && status?.url ? <>
+                  <MjpegPreview url={status.url} />
+                  <View style={styles.transformBar}>
+                    {([ ["horizontal", "↔", "Flip horizontally"], ["vertical", "↕", "Flip vertically"], ["counterclockwise", "↶", "Rotate counterclockwise"], ["clockwise", "↷", "Rotate clockwise"] ] as const).map(([action, glyph, label]) => <Pressable
+                      key={action} accessibilityRole="button" accessibilityLabel={`${label}: ${source.label}`}
+                      accessibilityState={{ disabled: busy || transformBusyId !== null }}
+                      disabled={busy || transformBusyId !== null}
+                      onPress={() => void changeTransform(status, action)} style={styles.transformButton}>
+                      <Text style={[styles.transformGlyph, ((action === "horizontal" && status.transform?.flipX) || (action === "vertical" && status.transform?.flipY)) && styles.transformGlyphActive]}>{glyph}</Text>
+                    </Pressable>)}
+                  </View>
+                </> : null}
+                {isLive ? <Pressable accessibilityRole="button"
+                  accessibilityLabel={`${recordings.activeSourceIds.includes(source.id) ? "Stop recording" : "Record"} ${source.label}`}
+                  disabled={busy || recordingBusyId !== null}
+                  onPress={() => void toggleRecording(source.id)}
+                  style={[styles.recordButton, recordings.activeSourceIds.includes(source.id) && styles.recordButtonActive]}>
+                  <Text style={styles.recordText}>{recordingBusyId === source.id ? "Please wait" : recordings.activeSourceIds.includes(source.id) ? "■  STOP RECORDING" : "●  RECORD"}</Text>
+                </Pressable> : null}
                 {status?.url ? (
                   <View style={styles.urlBlock}>
                     <View style={styles.urlHeader}>
-                      <Text style={styles.urlLabel}>{clients ? `${clients} VIEWER${clients === 1 ? "" : "S"}` : "STREAM URL"}</Text>
+                      <Text style={styles.urlLabel}>STREAM URL</Text>
                       <Pressable accessibilityRole="button" accessibilityLabel={`Copy ${source.label} stream URL`} onPress={() => void copyUrl(status)} style={styles.copyButton}>
-                        <Text style={styles.copyText}>{copiedId === source.id ? "COPIED" : "COPY"}</Text>
+                        <Text style={styles.copyIcon}>{copiedId === source.id ? "✓" : "⧉"}</Text>
                       </Pressable>
                     </View>
                     <Text selectable style={styles.urlText}>{status.url}</Text>
@@ -303,6 +483,13 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
             )
           })}
 
+          {recordings.videos.length ? <View style={styles.recordingsCard}>
+            <Text style={styles.sectionTitle}>Recordings</Text>
+            {recordings.videos.map((video) => <Pressable key={video.uri} accessibilityRole="button" onPress={() => void shareRecording(video.uri, video.mimeType)} style={styles.recordingRow}>
+              <Text style={styles.recordingName} numberOfLines={1}>{sources.find((source) => source.id === video.sourceId)?.label ?? video.sourceId}</Text>
+              <Text style={styles.recordingMeta}>{(video.sizeBytes / 1048576).toFixed(1)} MB · SHARE</Text>
+            </Pressable>)}
+          </View> : null}
           {!sources.length && !loading ? <View style={styles.emptyState}><CameraIcon size={24} /><Text style={styles.emptyTitle}>No cameras found</Text><Text style={styles.emptyDetail}>Connect a USB camera or check camera permissions.</Text></View> : null}
           {loading ? <ActivityIndicator style={styles.loading} color={colors.accent} /> : null}
           {pausedInBackground ? <Text style={styles.pauseNotice}>Capture paused in the background. It resumes when you return.</Text> : null}
@@ -314,8 +501,8 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
           <Pressable
             accessibilityRole="button"
             onPress={() => statuses.length ? void stopBatch() : void startBatch()}
-            disabled={busy || loading || (!statuses.length && !uniqueSelectedIds.length) || !cameraRuntimeAvailable}
-            style={({ pressed }) => [styles.primaryButton, statuses.length > 0 && styles.stopButton, (busy || loading || (!statuses.length && !uniqueSelectedIds.length) || !cameraRuntimeAvailable) && styles.disabledButton, pressed && styles.buttonPressed]}
+            disabled={busy || recordingBusyId !== null || loading || (!statuses.length && !uniqueSelectedIds.length) || !cameraRuntimeAvailable}
+            style={({ pressed }) => [styles.primaryButton, statuses.length > 0 && styles.stopButton, (busy || recordingBusyId !== null || loading || (!statuses.length && !uniqueSelectedIds.length) || !cameraRuntimeAvailable) && styles.disabledButton, pressed && styles.buttonPressed]}
           >
             {busy ? <ActivityIndicator color={colors.background} /> : <View style={[styles.buttonIcon, statuses.length > 0 && styles.stopIcon]} />}
             <Text style={styles.primaryText}>{busy ? "Please wait" : statuses.length ? `Stop ${activeStatuses.length || "camera"} stream${activeStatuses.length === 1 ? "" : "s"}` : `Start ${uniqueSelectedIds.length || "camera"} stream${uniqueSelectedIds.length === 1 ? "" : "s"}`}</Text>
@@ -328,20 +515,16 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
         <Pressable style={styles.modalScrim} onPress={() => setModeSource(null)}>
           <Pressable style={styles.modeSheet} onPress={(event) => event.stopPropagation()}>
             <View style={styles.sheetHeader}>
-              <View><Text style={styles.sheetTitle}>Stream mode</Text><Text style={styles.sheetSubtitle}>{modeSource?.label}</Text></View>
+              <View style={{ flex: 1, paddingRight: 8 }}><Text style={styles.sheetTitle}>Stream mode</Text><Text style={styles.sheetSubtitle} numberOfLines={2}>{modeSource?.label}{statuses.length ? " · restarts streams" : ""}</Text></View>
               <Pressable accessibilityRole="button" accessibilityLabel="Close mode selector" onPress={() => setModeSource(null)} style={styles.closeButton}><Text style={styles.closeGlyph}>×</Text></Pressable>
             </View>
             <ScrollView style={styles.modeList} showsVerticalScrollIndicator={false}>
-              {modesForPicker.map((mode) => {
-                const selected = configs[modeSource?.id ?? ""]?.selectedMode
-                return (
-                  <Pressable key={`${mode.width}x${mode.height}-${mode.fps}-${mode.format ?? ""}`} accessibilityRole="button" accessibilityState={{ selected: selected?.width === mode.width && selected.height === mode.height && selected.fps === mode.fps && selected.format === mode.format }} onPress={() => modeSource && selectMode(modeSource.id, mode)} style={styles.modeOption}>
-                    <Text style={styles.modeOptionText}>{mode.width} × {mode.height}</Text>
-                    <Text style={styles.modeOptionRate}>{mode.fps} FPS{modeFormatLabel(mode) ? ` · ${modeFormatLabel(mode)}` : ""}</Text>
-                    {selected?.width === mode.width && selected.height === mode.height && selected.fps === mode.fps && selected.format === mode.format ? <Text style={styles.modeCheck}>✓</Text> : null}
-                  </Pressable>
-                )
-              })}
+              {modeSource && modesForPicker.length ? <CameraModeSelector
+                key={modeSource.id}
+                modes={modesForPicker}
+                selected={configs[modeSource.id]?.selectedMode}
+                onApply={(mode) => void selectMode(modeSource.id, mode)}
+              /> : null}
             </ScrollView>
           </Pressable>
         </Pressable>
@@ -353,7 +536,7 @@ export function MjpegStreamScreen({ onBack }: { onBack: () => void }) {
 function modeLabel(mode: CameraMode | null | undefined) {
   if (!mode) return "Select mode"
   const formatLabel = modeFormatLabel(mode)
-  return `${mode.width} × ${mode.height} · ${mode.fps} FPS${formatLabel ? ` · ${formatLabel}` : ""}`
+  return `${mode.width} × ${mode.height} · ${Number(mode.fps.toFixed(3))} FPS${formatLabel ? ` · ${formatLabel}` : ""}`
 }
 
 function modeFormatLabel(mode: CameraMode): string | null {
@@ -364,20 +547,15 @@ function modeFormatLabel(mode: CameraMode): string | null {
   return null
 }
 
-async function configsFromStatuses(streams: MjpegStreamStatus[]): Promise<Record<string, CameraConfig>> {
-  const entries = await Promise.all(streams.map(async (stream) => {
-    const currentMode = stream.actualMode ?? stream.requestedMode ?? null
-    try {
-      const modes = orderCameraModes(await cameraRuntime.getCameraModes(stream.sourceId))
-      const selectedMode = currentMode
-        ? modes.find((mode) => mode.width === currentMode.width && mode.height === currentMode.height && mode.fps === currentMode.fps && (!currentMode.format || mode.format === currentMode.format || (currentMode.format === "camera" && mode.format === "camera-yuv"))) ?? currentMode
-        : preferredCameraMode(modes)
-      return [stream.sourceId, { modes: modes.length ? modes : currentMode ? [currentMode] : [], selectedMode }] as const
-    } catch {
-      return [stream.sourceId, { modes: currentMode ? [currentMode] : [], selectedMode: currentMode }] as const
-    }
-  }))
-  return Object.fromEntries(entries)
+function configsFromStatuses(streams: MjpegStreamStatus[], current: Record<string, CameraConfig>): Record<string, CameraConfig> {
+  const next = { ...current }
+  for (const stream of streams) {
+    const selectedMode = stream.actualMode ?? stream.requestedMode ?? null
+    const existing = current[stream.sourceId]?.modes ?? []
+    const cached = existing.length ? existing : stream.availableModes ?? []
+    next[stream.sourceId] = { modes: cached.length ? cached : selectedMode ? [selectedMode] : [], selectedMode }
+  }
+  return next
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -422,11 +600,22 @@ const styles = StyleSheet.create({
   modeButton: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
   modeButtonText: { color: colors.text, fontSize: 9, fontWeight: "700", letterSpacing: 0.6 },
   modeLocked: { color: colors.muted, fontSize: 8, fontWeight: "700", letterSpacing: 0.5 },
+  recordButton: { alignSelf: "flex-start", marginLeft: 46, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border },
+  recordButtonActive: { borderColor: colors.danger, backgroundColor: "#371F1F" },
+  recordText: { color: colors.danger, fontSize: 10, fontWeight: "700" },
+  recordingsCard: { padding: 12, borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 10 },
+  recordingRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border },
+  recordingName: { flex: 1, color: colors.text, fontSize: 12 },
+  recordingMeta: { color: colors.accent, fontSize: 10, fontWeight: "700" },
   urlBlock: { gap: 7, padding: 9, borderRadius: 10, backgroundColor: colors.background },
   urlHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   urlLabel: { color: colors.muted, fontSize: 8, fontWeight: "700", letterSpacing: 0.8 },
   copyButton: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, backgroundColor: "#1B2924" },
-  copyText: { color: colors.accent, fontSize: 8, fontWeight: "800", letterSpacing: 0.5 },
+  copyIcon: { color: colors.accent, fontSize: 18, lineHeight: 21, fontWeight: "600" },
+  transformBar: { flexDirection: "row", justifyContent: "flex-end", gap: 7, marginHorizontal: 3 },
+  transformButton: { width: 38, height: 38, borderRadius: 10, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background },
+  transformGlyph: { color: colors.text, fontSize: 23, lineHeight: 27 },
+  transformGlyphActive: { color: colors.accent },
   urlText: { color: colors.accent, fontSize: 10, lineHeight: 14, fontFamily: "monospace" },
   sourceError: { color: colors.danger, fontSize: 10, lineHeight: 14, paddingHorizontal: 3 },
   emptyState: { minHeight: 170, alignItems: "center", justifyContent: "center", gap: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 16, backgroundColor: colors.surface },

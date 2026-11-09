@@ -38,6 +38,7 @@
 
 #include "libuvc/libuvc.h"
 #include "libuvc/libuvc_internal.h"
+#include "uvc_frame_intervals.h"
 #include "errno.h"
 
 #ifdef _MSC_VER
@@ -495,12 +496,12 @@ uvc_frame_desc_t *uvc_find_frame_desc(uvc_device_handle_t *devh,
  * @param[in] height Desired frame height
  * @param[in] fps Frame rate, frames per second
  */
-uvc_error_t uvc_get_stream_ctrl_format_size(
+static uvc_error_t uvc_get_stream_ctrl_format_size_impl(
     uvc_device_handle_t *devh,
     uvc_stream_ctrl_t *ctrl,
     enum uvc_frame_format cf,
     int width, int height,
-    int fps) {
+    int fps, uint32_t requested_interval) {
   uvc_streaming_interface_t *stream_if;
 
   /* find a matching frame descriptor and interval */
@@ -528,7 +529,7 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
         if (frame->intervals) {
           for (interval = frame->intervals; *interval; ++interval) {
             // allow a fps rate of zero to mean "accept first rate available"
-            if (10000000 / *interval == (unsigned int) fps || fps == 0) {
+            if (uvc_frame_interval_matches(*interval, requested_interval, (uint32_t) fps)) {
 
               ctrl->bmHint = (1 << 0); /* don't negotiate interval */
               ctrl->bFormatIndex = format->bFormatIndex;
@@ -539,13 +540,20 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
             }
           }
         } else {
-          uint32_t interval_100ns = 10000000 / fps;
-          uint32_t interval_offset = interval_100ns - frame->dwMinFrameInterval;
+          uint32_t interval_100ns;
+          if (requested_interval) {
+            interval_100ns = requested_interval;
+          } else if (fps == 0) {
+            interval_100ns = uvc_frame_interval_valid(frame->dwDefaultFrameInterval,
+                frame->dwMinFrameInterval, frame->dwMaxFrameInterval, frame->dwFrameIntervalStep)
+                ? frame->dwDefaultFrameInterval : frame->dwMinFrameInterval;
+          } else {
+            interval_100ns = uvc_frame_interval_for_fps(frame->dwMinFrameInterval,
+                frame->dwMaxFrameInterval, frame->dwFrameIntervalStep, (uint32_t) fps);
+          }
 
-          if (interval_100ns >= frame->dwMinFrameInterval
-              && interval_100ns <= frame->dwMaxFrameInterval
-              && !(interval_offset
-                   && (interval_offset % frame->dwFrameIntervalStep))) {
+          if (interval_100ns && uvc_frame_interval_valid(interval_100ns,
+              frame->dwMinFrameInterval, frame->dwMaxFrameInterval, frame->dwFrameIntervalStep)) {
 
             ctrl->bmHint = (1 << 0);
             ctrl->bFormatIndex = format->bFormatIndex;
@@ -563,6 +571,18 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
 
 found:
   return uvc_probe_stream_ctrl(devh, ctrl);
+}
+
+uvc_error_t uvc_get_stream_ctrl_format_size(uvc_device_handle_t *devh, uvc_stream_ctrl_t *ctrl,
+    enum uvc_frame_format cf, int width, int height, int fps) {
+  return uvc_get_stream_ctrl_format_size_impl(devh, ctrl, cf, width, height, fps, 0);
+}
+
+/* Preserve the descriptor interval when rounded integer FPS values collide. */
+uvc_error_t uvc_get_stream_ctrl_format_size_interval(uvc_device_handle_t *devh, uvc_stream_ctrl_t *ctrl,
+    enum uvc_frame_format cf, int width, int height, uint32_t interval) {
+  if (!interval) return UVC_ERROR_INVALID_MODE;
+  return uvc_get_stream_ctrl_format_size_impl(devh, ctrl, cf, width, height, 0, interval);
 }
 
 /** Get a negotiated still control block for some common parameters.

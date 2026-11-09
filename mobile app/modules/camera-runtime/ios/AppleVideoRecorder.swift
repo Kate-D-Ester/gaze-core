@@ -14,8 +14,11 @@ final class AppleVideoRecorder {
   private var finished = false
   private let queue = DispatchQueue(label: "com.gazecore.scene-camera.video-writer")
   private let appendSlot = DispatchSemaphore(value: 1)
+  private let onFailure: ((Error) -> Void)?
+  private var reportedFailure = false
 
-  init(url: URL, width: Int = 640, height: Int = 480, framesPerSecond: Int = 30, bitRate: Int = 650_000) throws {
+  init(url: URL, width: Int = 640, height: Int = 480, framesPerSecond: Int = 30, bitRate: Int = 650_000, onFailure: ((Error) -> Void)? = nil) throws {
+    self.onFailure = onFailure
     self.url = url
     self.width = width
     self.height = height
@@ -55,7 +58,9 @@ final class AppleVideoRecorder {
     queue.async { [weak self] in
       guard let self else { return }
       defer { self.appendSlot.signal() }
-      guard !self.finished, self.input.isReadyForMoreMediaData else { return }
+      guard !self.finished else { return }
+      if self.writer.status == .failed { self.reportFailure(); return }
+      guard self.input.isReadyForMoreMediaData else { return }
       if self.firstTimestampNs == nil { self.firstTimestampNs = timestampNs }
       let relativeNs = max(0, timestampNs - (self.firstTimestampNs ?? timestampNs))
       let presentationTime = CMTime(value: relativeNs, timescale: 1_000_000_000)
@@ -63,6 +68,8 @@ final class AppleVideoRecorder {
         let output = self.makeOutputBuffer(from: source) else { return }
       if self.adaptor.append(output, withPresentationTime: presentationTime) {
         self.lastPresentationTime = presentationTime
+      } else if self.writer.status == .failed {
+        self.reportFailure()
       }
     }
   }
@@ -73,13 +80,16 @@ final class AppleVideoRecorder {
   }
 
   func finish(completion: @escaping (Result<URL, Error>) -> Void) {
-    queue.async { [weak self] in
-      guard let self else { return }
+    queue.async { [self] in
       guard !self.finished else {
         completion(.success(self.url))
         return
       }
       self.finished = true
+      if self.writer.status == .failed {
+        completion(.failure(self.writer.error ?? CameraRuntimeError("The video recording failed.")))
+        return
+      }
       self.input.markAsFinished()
       self.writer.finishWriting {
         if self.writer.status == .completed {
@@ -89,6 +99,12 @@ final class AppleVideoRecorder {
         }
       }
     }
+  }
+
+  private func reportFailure() {
+    guard !reportedFailure else { return }
+    reportedFailure = true
+    onFailure?(writer.error ?? CameraRuntimeError("The video recording failed."))
   }
 
   private func makeOutputBuffer(from source: CVPixelBuffer) -> CVPixelBuffer? {
@@ -103,11 +119,15 @@ final class AppleVideoRecorder {
     let extent = image.extent
     guard extent.width > 0, extent.height > 0 else { return nil }
     let normalized = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-    let scaled = normalized.transformed(by: CGAffineTransform(
-      scaleX: CGFloat(width) / extent.width,
-      y: CGFloat(height) / extent.height
+    let scale = min(CGFloat(width) / extent.width, CGFloat(height) / extent.height)
+    let scaled = normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    let centered = scaled.transformed(by: CGAffineTransform(
+      translationX: (CGFloat(width) - extent.width * scale) / 2,
+      y: (CGFloat(height) - extent.height * scale) / 2
     ))
-    context.render(scaled, to: output, bounds: CGRect(x: 0, y: 0, width: width, height: height), colorSpace: CGColorSpaceCreateDeviceRGB())
+    let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+    let background = CIImage(color: .black).cropped(to: bounds)
+    context.render(centered.composited(over: background), to: output, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
     return output
   }
 }

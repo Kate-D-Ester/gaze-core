@@ -31,12 +31,24 @@ function getNativeModule(): NativeCameraRuntime {
   return nativeModule
 }
 
+function getRecordingRuntime(): NativeCameraRuntime {
+  const runtime = getNativeModule()
+  if (typeof runtime.listMjpegRecordings !== "function" || typeof runtime.startMjpegRecording !== "function" || typeof runtime.stopMjpegRecording !== "function") {
+    throw new Error("Install the latest GazeCore app update to record camera streams.")
+  }
+  return runtime
+}
+
 export const cameraRuntime: CameraRuntime = {
   discoverSources: () => getNativeModule().discoverSources(),
   getCameraModes: (sourceId) => getNativeModule().getCameraModes(sourceId),
   getCaptureJob: () => getNativeModule().getCaptureJob(),
   startMjpegBatch: (selections: MjpegStreamSelection[]) => getNativeModule().startMjpegBatch(selections),
   stopMjpegBatch: () => getNativeModule().stopMjpegBatch(),
+  setMjpegTransform: (sourceId, rotation, flipX, flipY) => getNativeModule().setMjpegTransform(sourceId, rotation, flipX, flipY),
+  startMjpegRecording: (sourceId) => getRecordingRuntime().startMjpegRecording(sourceId),
+  stopMjpegRecording: (sourceId) => getRecordingRuntime().stopMjpegRecording(sourceId),
+  listMjpegRecordings: () => getRecordingRuntime().listMjpegRecordings(),
   appendRecordingBatch: (sessionId, batchJson) => getNativeModule().appendRecordingBatch(sessionId, batchJson),
   loadRecordingSession: (sessionId) => getNativeModule().loadRecordingSession(sessionId),
   async requestBackgroundPermission() {

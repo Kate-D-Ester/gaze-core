@@ -134,7 +134,7 @@ class CameraSourceManager(private val context: Context, private val usbManager: 
     val ranges = cameraManager.getCameraCharacteristics(cameraId)
       .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
     return ranges.filter { it.lower <= fps && it.upper >= fps }
-      .minByOrNull { it.upper - fps }
+      .minWithOrNull(compareBy<Range<Int>> { it.upper - fps }.thenByDescending { it.lower })
       ?: ranges.minByOrNull { kotlin.math.abs(it.upper - fps) }
       ?: Range(fps, fps)
   }
@@ -151,9 +151,11 @@ class CameraSourceManager(private val context: Context, private val usbManager: 
     val requestedWidth = (selectedMode?.get("width") as? Number)?.toInt()
     val requestedHeight = (selectedMode?.get("height") as? Number)?.toInt()
     val requestedFps = (selectedMode?.get("fps") as? Number)?.toInt()
-    candidates.firstOrNull {
+    val matching = candidates.filter {
       requestedWidth == it.size.width && requestedHeight == it.size.height && requestedFps == it.framesPerSecond
-    }?.let { return it }
+    }
+    matching.maxByOrNull { it.frameRateRange.lower }?.let { return it }
+    require(selectedMode == null) { "The selected camera mode is unavailable. Choose another resolution and frame rate." }
     if (candidates.isEmpty()) return PreviewConfiguration(Size(640, 480), Size(640, 480), Range(30, 30), 30)
     return chooseConfiguration(candidates, role)
   }

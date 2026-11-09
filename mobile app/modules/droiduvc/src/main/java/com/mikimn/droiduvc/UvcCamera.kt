@@ -25,12 +25,34 @@ enum class StreamFormat(val code: Int) {
     }
 }
 
-/** A stream mode: pixel format, size in pixels and frame rate. */
-data class StreamMode(val format: StreamFormat, val width: Int, val height: Int, val fps: Int) {
+/** UVC frame intervals are in 100 ns units; step zero means a continuous range. */
+data class UvcIntervalRange(val min: Long, val max: Long, val step: Long, val defaultInterval: Long) {
+    fun contains(interval: Long): Boolean = interval in min..max && (step == 0L || (interval - min) % step == 0L)
+}
+
+/** A stream mode: pixel format, size in pixels and the exact camera interval. */
+data class StreamMode(val format: StreamFormat, val width: Int, val height: Int, val fps: Int,
+    val interval100ns: Long = 0, val intervalRange100ns: UvcIntervalRange? = null) {
+    val exactFps: Double get() = if (interval100ns > 0) 10_000_000.0 / interval100ns else fps.toDouble()
+
+    fun forInterval(interval: Long): StreamMode? {
+        if (interval !in 1..0xffffffffL || (interval != interval100ns && intervalRange100ns?.contains(interval) != true)) return null
+        return copy(interval100ns = interval, fps = kotlin.math.round(10_000_000.0 / interval).toInt().coerceAtLeast(1))
+    }
+
+    fun matchesCapture(other: StreamMode): Boolean = format == other.format && width == other.width &&
+        height == other.height && interval100ns == other.interval100ns
+
     internal companion object {
-        /** Reads one `{format, width, height, fps}` quadruple starting at [offset]. */
-        fun fromInts(ints: IntArray, offset: Int = 0) =
-            StreamMode(StreamFormat.fromCode(ints[offset]), ints[offset + 1], ints[offset + 2], ints[offset + 3])
+        /** Reads one `{format, width, height, fps, interval, min, max, step, default}` tuple. */
+        fun fromInts(ints: IntArray, offset: Int = 0): StreamMode {
+            fun unsigned(index: Int) = ints[offset + index].toLong() and 0xffffffffL
+            val min = unsigned(5)
+            val max = unsigned(6)
+            val range = if (min > 0 && min <= max) UvcIntervalRange(min, max, unsigned(7), unsigned(8)) else null
+            return StreamMode(StreamFormat.fromCode(ints[offset]), ints[offset + 1], ints[offset + 2],
+                ints[offset + 3].coerceAtLeast(1), unsigned(4), range)
+        }
     }
 }
 
@@ -114,7 +136,7 @@ class UvcCamera internal constructor(private val native: UvcNative, private var 
     fun supportedModes(): List<StreamMode> {
         check(handle != 0L) { "Camera is closed" }
         val ints = native.listModes(handle)
-        return (0 until ints.size / 4).map { StreamMode.fromInts(ints, it * 4) }.filter { it.format.isRenderable }
+        return (0 until ints.size / 9).map { StreamMode.fromInts(ints, it * 9) }.filter { it.format.isRenderable }.distinct()
     }
 
     /**
@@ -131,16 +153,18 @@ class UvcCamera internal constructor(private val native: UvcNative, private var 
         fps: Int = 30,
         preferredFormat: StreamFormat? = null,
         frameCallback: UvcFrameCallback? = null,
+        interval100ns: Long = 0,
+        optimizeBandwidth: Boolean = false,
     ): StreamMode {
         check(handle != 0L) { "Camera is closed" }
         require(preferredFormat?.isRenderable != false) { "$preferredFormat streams cannot be displayed" }
         Log.i(TAG, "start(valid=${surface?.isValid == true}, ${width}x$height@$fps, $preferredFormat)")
-        return StreamMode.fromInts(native.start(handle, surface, width, height, fps, preferredFormat?.code ?: -1, frameCallback))
+        return StreamMode.fromInts(native.start(handle, surface, width, height, fps, interval100ns, preferredFormat?.code ?: -1, frameCallback, optimizeBandwidth))
     }
 
     /** Streams the given [mode] (see [supportedModes]); returns the mode actually negotiated. */
-    fun start(surface: Surface?, mode: StreamMode, frameCallback: UvcFrameCallback? = null): StreamMode =
-        start(surface, mode.width, mode.height, mode.fps, mode.format, frameCallback)
+    fun start(surface: Surface?, mode: StreamMode, frameCallback: UvcFrameCallback? = null, optimizeBandwidth: Boolean = false): StreamMode =
+        start(surface, mode.width, mode.height, mode.fps, mode.format, frameCallback, mode.interval100ns, optimizeBandwidth)
 
     /** Stops streaming. Safe to call at any time, including before [start] or after [close]. */
     @Synchronized

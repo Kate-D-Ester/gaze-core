@@ -55,10 +55,15 @@ internal class CameraCaptureService : Service() {
 
   override fun onDestroy() {
     val state = CameraCaptureHost.snapshot()
-    if (state["mode"] == "mjpeg" || (state["mode"] == "eye-tracking" && state["recording"] == true)) {
-      CameraRuntimeRegistry.current?.stopBackgroundJob("service-stopped")
+    val needsCleanup = state["mode"] == "mjpeg" || (state["mode"] == "eye-tracking" && state["recording"] == true)
+    if (needsCleanup) {
+      Thread({
+        try { CameraRuntimeRegistry.current?.stopBackgroundJob("service-stopped") }
+        finally { releaseLocks() }
+      }, "GazeCoreCaptureDestroy").start()
+    } else {
+      releaseLocks()
     }
-    releaseLocks()
     if (instance === this) instance = null
     super.onDestroy()
   }
@@ -101,7 +106,11 @@ internal class CameraCaptureService : Service() {
     val mode = state["mode"] as? String
     val streams = state["streams"] as? List<*> ?: emptyList<Any>()
     val text = if (state["stopping"] == true) "Stopping camera" else when (mode) {
-      "mjpeg" -> "MJPEG · ${streams.count { (it as? Map<*, *>)?.get("status") == "live" }} cameras"
+      "mjpeg" -> {
+        val recordingCount = (state["recordingSources"] as? List<*>)?.size ?: 0
+        "MJPEG · ${streams.count { (it as? Map<*, *>)?.get("status") == "live" }} cameras" +
+          if (recordingCount > 0) " · recording $recordingCount" else ""
+      }
       "eye-tracking" -> if (state["recording"] == true) "Eye recording" else "Eye tracking"
       else -> "Camera capture active"
     }

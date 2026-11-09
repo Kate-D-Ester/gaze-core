@@ -52,6 +52,15 @@ private class UvcFeed(
   @Volatile var headlessActive: Boolean = true
     private set
 
+  private fun startExact(nextSurface: Surface?): StreamMode {
+    val actual = camera.start(nextSurface, mode, onFrame)
+    if (!actual.matchesCapture(mode)) {
+      camera.stop()
+      throw IllegalStateException("The USB camera could not restore the selected mode.")
+    }
+    return actual
+  }
+
   @Synchronized
   fun detachPreview(): Boolean {
     if (surface == null) return true
@@ -60,7 +69,7 @@ private class UvcFeed(
       camera.stop()
       surface?.release()
       surface = null
-      mode = camera.start(null, mode, onFrame)
+      mode = startExact(null)
       headlessActive = true
     }.isSuccess
   }
@@ -69,14 +78,14 @@ private class UvcFeed(
   fun attachPreview(nextSurface: Surface): Boolean = runCatching {
     camera.stop()
     surface?.release()
-    mode = camera.start(nextSurface, mode, onFrame)
+    mode = startExact(nextSurface)
     surface = nextSurface
     headlessActive = true
   }.isSuccess.also { attached ->
     if (!attached) {
       runCatching { camera.stop() }
       val fallback = runCatching {
-        mode = camera.start(null, mode, onFrame)
+        mode = startExact(null)
         surface = null
         headlessActive = true
       }.isSuccess
@@ -110,6 +119,9 @@ class CameraRuntimeCoordinator(
     usbManager,
     catalog,
     onClientCount = { count -> sendEvent(mapOf("type" to "mjpeg-clients", "count" to count)) },
+    onRecordingError = { sourceId, message ->
+      sendEvent(mapOf("type" to "mjpeg-recording-error", "sourceId" to sourceId, "message" to message))
+    },
     onSourceError = { sourceId, message ->
       sendEvent(
         mapOf(
@@ -252,13 +264,18 @@ class CameraRuntimeCoordinator(
     return try {
       UvcCamera.open(connection.fileDescriptor).use { camera ->
         camera.supportedModes().map { mode ->
-          mapOf(
-            "width" to mode.width,
-            "height" to mode.height,
-            "fps" to mode.fps,
-            "format" to mode.format.name.lowercase(Locale.ROOT),
-          )
-        }.distinctBy { listOf(it["width"], it["height"], it["fps"], it["format"]) }
+          buildMap<String, Any> {
+            put("width", mode.width)
+            put("height", mode.height)
+            put("fps", mode.exactFps)
+            put("interval100ns", mode.interval100ns)
+            put("format", mode.format.name.lowercase(Locale.ROOT))
+            mode.intervalRange100ns?.let { range ->
+              put("intervalRange100ns", mapOf("min" to range.min, "max" to range.max,
+                "step" to range.step, "default" to range.defaultInterval))
+            }
+          }
+        }.distinctBy { listOf(it["width"], it["height"], it["interval100ns"], it["intervalRange100ns"], it["format"]) }
       }
     } finally {
       connection.close()
@@ -272,11 +289,16 @@ class CameraRuntimeCoordinator(
     CameraCaptureService.start(context, usesUsb)
     return try {
       streamManager.start(selections)
-    } catch (error: Exception) {
+    } catch (error: Throwable) {
       if (CameraCaptureHost.snapshot()["mode"] != "mjpeg") CameraCaptureService.stop(context)
       throw error
     }
   }
+
+  fun setMjpegTransform(sourceId: String, rotation: Int, flipX: Boolean, flipY: Boolean) = streamManager.setTransform(sourceId, rotation, flipX, flipY)
+  fun startMjpegRecording(sourceId: String) = streamManager.startRecording(sourceId)
+  fun stopMjpegRecording(sourceId: String): Map<String, Any> = streamManager.stopRecording(sourceId)
+  fun listMjpegRecordings(): Map<String, Any> = streamManager.listRecordings()
 
   fun stopMjpegBatch() {
     if (!streamManager.stop()) {
@@ -607,24 +629,31 @@ class CameraRuntimeCoordinator(
           val selectedMode = source["selectedMode"] as? Map<String, Any?>
           val requestedWidth = (selectedMode?.get("width") as? Number)?.toInt()
           val requestedHeight = (selectedMode?.get("height") as? Number)?.toInt()
-          val requestedFps = (selectedMode?.get("fps") as? Number)?.toInt()
+          val requestedFps = (selectedMode?.get("fps") as? Number)?.toDouble()
+          val requestedInterval = (selectedMode?.get("interval100ns") as? Number)?.toLong()
           val requestedFormat = (selectedMode?.get("format") as? String)?.uppercase(Locale.ROOT)
-          val requestedSelectedMode = supportedModes.firstOrNull { mode ->
-            requestedWidth == mode.width && requestedHeight == mode.height && requestedFps == mode.fps &&
+          val requestedSelectedMode = supportedModes.asSequence().filter { mode ->
+            requestedWidth == mode.width && requestedHeight == mode.height &&
               (requestedFormat == null || requestedFormat == mode.format.name)
+          }.mapNotNull { mode ->
+            if (requestedInterval != null) mode.forInterval(requestedInterval)
+            else mode.takeIf { requestedFps != null && kotlin.math.abs(requestedFps - it.exactFps) < 0.05 }
+          }.firstOrNull()
+          if (selectedMode != null && requestedSelectedMode == null) {
+            throw IllegalArgumentException("The selected USB camera mode is no longer available. Choose another resolution and frame rate.")
           }
           val candidates = if (requestedSelectedMode != null) {
             listOf(requestedSelectedMode)
           } else if (role == "scene") {
             supportedModes.sortedWith(
-              compareByDescending<StreamMode> { it.fps }
+              compareByDescending<StreamMode> { it.exactFps }
                 .thenByDescending { it.width.toLong() * it.height }
                 .thenBy { if (it.format == StreamFormat.MJPEG) 0 else 1 },
             )
           } else {
             supportedModes.sortedWith(
               compareBy<StreamMode> { kotlin.math.abs(it.width - 640) + kotlin.math.abs(it.height - 480) }
-                .thenByDescending { it.fps }
+                .thenByDescending { it.exactFps }
                 .thenBy { if (it.format == StreamFormat.MJPEG) 0 else 1 },
             )
           }
@@ -638,7 +667,12 @@ class CameraRuntimeCoordinator(
                 onUvcFrame(role, data, width, height, format, source["streaming"] == true)
               }
               selectedFrameCallback = callback
-              selected = openedCamera.start(previewSurface, mode, callback)
+              val actualMode = openedCamera.start(previewSurface, mode, callback)
+              if (requestedSelectedMode != null && !actualMode.matchesCapture(requestedSelectedMode)) {
+                openedCamera.stop()
+                throw IllegalStateException("The USB camera could not negotiate the selected resolution and frame rate.")
+              }
+              selected = actualMode
               break
             } catch (error: Exception) {
               lastError = error
@@ -659,7 +693,7 @@ class CameraRuntimeCoordinator(
           val frameCallback = selectedFrameCallback
             ?: throw IllegalStateException("The USB camera did not accept a frame callback.")
           activeFeeds[role] = UvcFeed(connection, openedCamera, previewSurface, negotiated, frameCallback)
-          emitSourceState(role, sourceId, "connecting", negotiated.width, negotiated.height, negotiated.fps)
+          emitSourceState(role, sourceId, "connecting", negotiated.width, negotiated.height, negotiated.exactFps)
         } catch (error: Exception) {
           uvcFirstFrameLatches.remove(role)
           runCatching { camera?.stop() }
@@ -1296,7 +1330,7 @@ class CameraRuntimeCoordinator(
     status: String,
     width: Int? = null,
     height: Int? = null,
-    fps: Int? = null,
+    fps: Number? = null,
   ) {
     val event = mutableMapOf<String, Any?>(
       "type" to "source-state",

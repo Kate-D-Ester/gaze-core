@@ -32,6 +32,7 @@ internal class CameraStreamManager(
   private val catalog: CameraSourceManager,
   private val onClientCount: (Int) -> Unit,
   private val onSourceError: (String, String) -> Unit,
+  private val onRecordingError: (String, String) -> Unit,
 ) {
   private data class Selection(
     val id: String,
@@ -41,6 +42,7 @@ internal class CameraStreamManager(
     val width: Int,
     val height: Int,
     val fps: Int,
+    val interval100ns: Long?,
     val kind: String,
     val modeFormat: String,
     val imageFormat: Int,
@@ -61,10 +63,39 @@ internal class CameraStreamManager(
   }
   private val encodePending = ConcurrentHashMap<String, AtomicBoolean>()
   private val latestFrames = ConcurrentHashMap<String, ByteArray>()
+  private val transforms = ConcurrentHashMap<String, MjpegImageTransform>()
+  private val transformPending = ConcurrentHashMap<String, AtomicBoolean>()
   private val cameraPerformance = ConcurrentHashMap<String, MjpegPerformanceWindow>()
   private val cameraFeeds = mutableListOf<Camera2StreamFeed>()
   private val usbFeeds = ConcurrentHashMap<String, UvcStreamFeed>()
   @Volatile private var server: MjpegServer? = null
+  private val recordings = MjpegRecordingManager(context, onRecordingError) { ids ->
+    CameraCaptureHost.publishMjpegRecordings(ids)
+  }
+
+  fun startRecording(sourceId: String) = synchronized(lock) {
+    val streams = (CameraCaptureHost.snapshot()["streams"] as? List<*>)
+      ?.mapNotNull { it as? Map<*, *> }.orEmpty()
+    val stream = streams.firstOrNull { it["sourceId"] == sourceId && it["status"] == "live" }
+      ?: throw IllegalStateException("Start this camera stream before recording it.")
+    val mode = (stream["actualMode"] as? Map<*, *>) ?: (stream["requestedMode"] as? Map<*, *>)
+    val fps = (mode?.get("fps") as? Number)?.toDouble()?.let { kotlin.math.round(it).toInt().coerceAtLeast(1) } ?: 30
+    recordings.start(sourceId, fps)
+  }
+
+  fun setTransform(sourceId: String, rotation: Int, flipX: Boolean, flipY: Boolean) = synchronized(lock) {
+    val streams = (CameraCaptureHost.snapshot()["streams"] as? List<*>)
+      ?.mapNotNull { it as? Map<String, Any?> }.orEmpty()
+    check(streams.any { it["sourceId"] == sourceId && it["status"] == "live" }) { "Start this camera stream before changing its orientation." }
+    val transform = MjpegImageTransform(rotation, flipX, flipY)
+    transforms[sourceId] = transform
+    CameraCaptureHost.publishMjpegState(streams.map { stream ->
+      if (stream["sourceId"] == sourceId) stream + ("transform" to transform.asMap()) else stream
+    })
+  }
+
+  fun stopRecording(sourceId: String): Map<String, Any> = recordings.stop(sourceId)
+  fun listRecordings(): Map<String, Any> = recordings.list()
 
   fun start(selections: List<Map<String, Any?>>): List<Map<String, Any?>> = synchronized(lock) {
     check(server == null && cameraFeeds.isEmpty() && usbFeeds.isEmpty()) { "MJPEG streaming is already active." }
@@ -96,8 +127,9 @@ internal class CameraStreamManager(
       logConcurrentOpenAttempt(builtIns)
       openCameraGroups(builtIns, results)
 
-      usable.filter { it.kind == "uvc" }.forEach { selection ->
-        startUsbFeed(selection, results[selection.id]!!)
+      val usbSelections = usable.filter { it.kind == "uvc" }
+      usbSelections.forEach { selection ->
+        startUsbFeed(selection, results[selection.id]!!, optimizeBandwidth = usbSelections.size > 1)
       }
 
       val liveIds = parsed.filter { results[it.id]?.status == "live" }.map { it.id }
@@ -114,7 +146,7 @@ internal class CameraStreamManager(
       val statuses = parsed.map { selection -> resultMap(selection, results[selection.id]!!, activeServer) }
       CameraCaptureHost.publishMjpegState(statuses)
       statuses
-    } catch (error: Exception) {
+    } catch (error: Throwable) {
       if (stopFeedsAndServer()) CameraCaptureHost.releaseMjpeg()
       throw error
     }
@@ -140,8 +172,12 @@ internal class CameraStreamManager(
     val id = source["id"] as? String ?: throw IllegalArgumentException("Choose an available camera.")
     val width = (requested["width"] as? Number)?.toInt() ?: 0
     val height = (requested["height"] as? Number)?.toInt() ?: 0
-    val fps = (requested["fps"] as? Number)?.toInt() ?: 0
-    require(width > 0 && height > 0 && fps > 0) { "Choose a supported resolution and frame rate." }
+    val fpsValue = (requested["fps"] as? Number)?.toDouble() ?: 0.0
+    require(width > 0 && height > 0 && fpsValue.isFinite() && fpsValue > 0) { "Choose a supported resolution and frame rate." }
+    val fps = kotlin.math.round(fpsValue).toInt().coerceAtLeast(1)
+    val rawInterval = requested["interval100ns"]
+    val interval100ns = (rawInterval as? Number)?.toLong()
+    require(rawInterval == null || (interval100ns != null && interval100ns in 1..0xffffffffL)) { "Choose a valid USB frame interval." }
     val kind = source["kind"] as? String ?: ""
     val requestedFormat = requested["format"] as? String ?: CameraStreamFormat.YUV.modeFormat
     val modeFormat = if (requestedFormat == "camera") CameraStreamFormat.YUV.modeFormat else requestedFormat
@@ -164,6 +200,7 @@ internal class CameraStreamManager(
       width = width,
       height = height,
       fps = fps,
+      interval100ns = interval100ns,
       kind = kind,
       modeFormat = modeFormat,
       imageFormat = imageFormat,
@@ -365,6 +402,7 @@ internal class CameraStreamManager(
   }
 
   private fun markSourcesDisconnected(sourceIds: Set<String>, message: String): Boolean {
+    recordings.stopAll(sourceIds)
     sourceIds.forEach { id ->
       latestFrames.remove(id)
       encodePending.remove(id)
@@ -395,7 +433,7 @@ internal class CameraStreamManager(
     return hasLiveStreams
   }
 
-  private fun startUsbFeed(selection: Selection, result: Result) {
+  private fun startUsbFeed(selection: Selection, result: Result, optimizeBandwidth: Boolean) {
     val deviceId = catalog.usbDeviceId(selection.id) ?: run {
       result.status = "disconnected"
       result.error = "The USB camera is no longer available."
@@ -411,10 +449,16 @@ internal class CameraStreamManager(
       result.error = "Android could not open this USB camera. Check the hub's power and connection."
       return
     }
+    var openedCamera: UvcCamera? = null
     try {
-      val camera = UvcCamera.open(connection.fileDescriptor)
+      val camera = UvcCamera.open(connection.fileDescriptor).also { openedCamera = it }
       val modes = camera.supportedModes()
-      val supported = modes.firstOrNull { it.width == selection.width && it.height == selection.height && it.fps == selection.fps }
+      val supported = modes.asSequence().filter {
+        it.width == selection.width && it.height == selection.height &&
+          it.format.name.equals(selection.modeFormat, ignoreCase = true)
+      }.mapNotNull { mode ->
+        selection.interval100ns?.let { mode.forInterval(it) } ?: if (selection.interval100ns == null && mode.fps == selection.fps) mode else null
+      }.firstOrNull()
       if (supported == null) {
         camera.close()
         connection.close()
@@ -431,7 +475,11 @@ internal class CameraStreamManager(
           encodeYuyv(selection.id, data, width, height)
         }
       }
-      val actual = camera.start(null, supported, callback)
+      val actual = camera.start(null, supported, callback, optimizeBandwidth)
+      if (!actual.matchesCapture(supported)) {
+        feed.close()
+        throw IllegalStateException("The USB camera negotiated ${actual.width}×${actual.height} at ${actual.fps} FPS (${actual.format}) instead of the selected ${supported.width}×${supported.height} at ${supported.fps} FPS (${supported.format}).")
+      }
       feed.updateMode(actual)
       usbFeeds[selection.id] = feed
       val first = feed.awaitFirstFrame()
@@ -442,10 +490,19 @@ internal class CameraStreamManager(
         result.error = "The USB camera opened but fresh frames did not arrive."
       } else {
         result.status = "live"
-        result.actual = modeMap(actual.width, actual.height, actual.fps, selection.modeFormat)
+        result.actual = buildMap<String, Any> {
+          put("width", actual.width); put("height", actual.height); put("fps", actual.exactFps)
+          put("interval100ns", actual.interval100ns); put("format", selection.modeFormat)
+          actual.intervalRange100ns?.let { range ->
+            put("intervalRange100ns", mapOf("min" to range.min, "max" to range.max,
+              "step" to range.step, "default" to range.defaultInterval))
+          }
+        }
       }
-    } catch (error: Exception) {
+    } catch (error: Throwable) {
+      runCatching { openedCamera?.close() }
       runCatching { connection.close() }
+      if (error !is Exception) throw error
       result.status = "unsupported"
       result.error = error.message ?: "Could not start the USB camera."
     }
@@ -630,13 +687,34 @@ internal class CameraStreamManager(
 
   private fun publishFrame(sourceId: String, jpeg: ByteArray) {
     val activeServer = server
-    if (activeServer == null) latestFrames[sourceId] = jpeg else activeServer.publish(sourceId, jpeg)
+    val transform = transforms[sourceId]
+    if (activeServer == null || transform == null || transform.isIdentity) {
+      recordings.publish(sourceId, jpeg)
+      if (activeServer == null) latestFrames[sourceId] = jpeg else activeServer.publish(sourceId, jpeg)
+      return
+    }
+    val pending = transformPending.getOrPut(sourceId) { AtomicBoolean(false) }
+    if (!pending.compareAndSet(false, true)) return
+    try {
+      jpegExecutor.execute {
+        try {
+          val output = transform.apply(jpeg)
+          if (server === activeServer && transforms[sourceId] == transform) {
+            recordings.publish(sourceId, output)
+            activeServer.publish(sourceId, output)
+          }
+        } catch (error: Exception) {
+          android.util.Log.w("GazeCoreMjpeg", "Could not transform camera frame for $sourceId", error)
+        } finally { pending.set(false) }
+      }
+    } catch (_: java.util.concurrent.RejectedExecutionException) { pending.set(false) }
   }
 
   private fun resultMap(selection: Selection, result: Result, activeServer: MjpegServer): Map<String, Any?> = buildMap {
     put("sourceId", selection.id)
     put("label", selection.label)
     put("requestedMode", selection.requested)
+    selection.source["modes"]?.let { put("availableModes", it) }
     put("actualMode", result.actual)
     put("status", result.status)
     put("url", if (result.status == "live") activeServer.urlFor(selection.id) else null)
@@ -651,6 +729,7 @@ internal class CameraStreamManager(
   }
 
   private fun stopFeedsAndServer(): Boolean {
+    recordings.stopAll()
     server?.stop()
     server = null
     cameraFeeds.toList().forEach { feed ->
@@ -660,6 +739,8 @@ internal class CameraStreamManager(
     usbFeeds.clear()
     latestFrames.clear()
     encodePending.clear()
+    transforms.clear()
+    transformPending.clear()
     if (cameraFeeds.isNotEmpty()) {
       publishClosingState()
       return false

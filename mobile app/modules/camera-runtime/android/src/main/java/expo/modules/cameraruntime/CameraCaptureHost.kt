@@ -51,7 +51,13 @@ internal object CameraCaptureHost {
   fun publishMjpegState(streams: List<Map<String, Any?>>) {
     update { current ->
       check(current["mode"] == "mjpeg") { "The MJPEG stream manager does not own the cameras." }
-      mapOf("mode" to "mjpeg", "streams" to streams.toList())
+      mapOf("mode" to "mjpeg", "streams" to streams.toList(), "recordingSources" to (current["recordingSources"] ?: emptyList<String>()))
+    }
+  }
+
+  fun publishMjpegRecordings(sourceIds: List<String>) {
+    update { current ->
+      if (current["mode"] != "mjpeg") current else current + ("recordingSources" to sourceIds)
     }
   }
 

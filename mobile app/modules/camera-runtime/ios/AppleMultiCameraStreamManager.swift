@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import ImageIO
 import Foundation
 import UIKit
 
@@ -21,27 +22,45 @@ private struct AppleStreamSelection {
   let sourceId: String
   let label: String
   let requestedMode: [String: Any]
+  let availableModes: [[String: Any]]
   let width: Int
   let height: Int
-  let fps: Int
+  let fps: Double
+}
+
+private struct AppleStreamTransform {
+  let rotation: Int
+  let flipX: Bool
+  let flipY: Bool
+  var values: [String: Any] { ["rotation": rotation, "flipX": flipX, "flipY": flipY] }
 }
 
 private final class AppleStreamFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
   private let context = CIContext(options: [.cacheIntermediates: false])
-  private let onFrame: (Data) -> Void
+  private let lock = NSLock()
+  private var transform = AppleStreamTransform(rotation: 0, flipX: false, flipY: false)
+  private let onFrame: (Data, CIImage) -> Void
 
-  init(onFrame: @escaping (Data) -> Void) {
-    self.onFrame = onFrame
+  init(onFrame: @escaping (Data, CIImage) -> Void) { self.onFrame = onFrame }
+
+  func setTransform(_ value: AppleStreamTransform) {
+    lock.lock(); transform = value; lock.unlock()
   }
 
   func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-    guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
-      let jpeg = try? context.jpegRepresentation(
-        of: CIImage(cvPixelBuffer: pixelBuffer),
-        colorSpace: CGColorSpaceCreateDeviceRGB(),
-        options: [:]
-      ) else { return }
-    onFrame(jpeg)
+    guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+    lock.lock(); let value = transform; lock.unlock()
+    var image = CIImage(cvPixelBuffer: pixelBuffer)
+    if value.flipX { image = image.oriented(.upMirrored) }
+    if value.flipY { image = image.oriented(.downMirrored) }
+    switch value.rotation {
+    case 90: image = image.oriented(.right)
+    case 180: image = image.oriented(.down)
+    case 270: image = image.oriented(.left)
+    default: break
+    }
+    guard let jpeg = try? context.jpegRepresentation(of: image, colorSpace: CGColorSpaceCreateDeviceRGB(), options: [:]) else { return }
+    onFrame(jpeg, image)
   }
 }
 
@@ -62,18 +81,39 @@ final class AppleMultiCameraStreamManager {
   private var session: AVCaptureSession?
   private var server: MjpegServer?
   private var activeSources: [String: ActiveSource] = [:]
+  private let recorderLock = NSLock()
+  private var recorders: [String: AppleVideoRecorder] = [:]
+  private var finishingRecordings = Set<String>()
+  private let recordingFinalizations = DispatchGroup()
   private var pausedAt: TimeInterval?
   private var stopped = true
+  private var stopping = false
+  private var stopCompletions: [() -> Void] = []
+  private var finishingURLs = Set<String>()
+  private var awaitingResumeSources = Set<String>()
+  private var deviceObserver: NSObjectProtocol?
+  private var sessionObservers: [NSObjectProtocol] = []
 
   init(emit: @escaping ([String: Any]) -> Void) {
     self.emit = emit
+    deviceObserver = NotificationCenter.default.addObserver(
+      forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: nil
+    ) { [weak self] notification in
+      guard let device = notification.object as? AVCaptureDevice else { return }
+      self?.queue.async { [weak self] in self?.handleDisconnectedDevice(device) }
+    }
+  }
+
+  deinit {
+    if let deviceObserver { NotificationCenter.default.removeObserver(deviceObserver) }
+    sessionObservers.forEach { NotificationCenter.default.removeObserver($0) }
   }
 
   func start(selections input: [[String: Any]], completion: @escaping (Result<[[String: Any]], Error>) -> Void) {
     queue.async { [weak self] in
       guard let self else { return }
-      guard self.stopped else {
-        completion(.failure(CameraRuntimeError("MJPEG streaming is already active.")))
+      guard self.stopped && !self.stopping else {
+        completion(.failure(CameraRuntimeError("MJPEG streaming is already active or stopping.")))
         return
       }
       guard !input.isEmpty else {
@@ -99,49 +139,312 @@ final class AppleMultiCameraStreamManager {
   }
 
   func stop(completion: (() -> Void)? = nil) {
-    queue.async { [weak self] in
-      guard let self else { completion?(); return }
-      self.stopped = true
-      self.session?.stopRunning()
-      self.session = nil
-      self.activeSources.removeAll()
-      let server = self.server
-      self.server = nil
-      server?.stop {
-        AppleCaptureHost.shared.releaseMjpeg()
-        completion?()
+    queue.async { [self] in
+      if let completion { stopCompletions.append(completion) }
+      guard !stopping else { return }
+      recorderLock.lock()
+      let sourceIds = Array(recorders.keys)
+      recorderLock.unlock()
+      if stopped && server == nil && sourceIds.isEmpty && finishingRecordings.isEmpty {
+        let callbacks = stopCompletions
+        stopCompletions.removeAll()
+        callbacks.forEach { $0() }
+        return
       }
-      if server == nil {
+      stopping = true
+      stopped = true
+      pausedAt = nil
+      awaitingResumeSources.removeAll()
+      removeSessionObservers()
+      session?.stopRunning()
+      session = nil
+      activeSources.removeAll()
+      let previousServer = server
+      server = nil
+      let group = DispatchGroup()
+      for sourceId in sourceIds {
+        finishRecording(sourceId: sourceId) { _ in }
+      }
+      group.enter()
+      recordingFinalizations.notify(queue: queue) { group.leave() }
+      if let previousServer {
+        group.enter()
+        previousServer.stop { group.leave() }
+      }
+      group.notify(queue: queue) { [self] in
         AppleCaptureHost.shared.releaseMjpeg()
-        completion?()
+        stopping = false
+        let callbacks = stopCompletions
+        stopCompletions.removeAll()
+        callbacks.forEach { $0() }
       }
     }
   }
 
-  func pauseForBackground() {
-    queue.async { [weak self] in
-      guard let self, !self.stopped, self.pausedAt == nil else { return }
-      self.pausedAt = ProcessInfo.processInfo.systemUptime
-      self.session?.stopRunning()
-      self.server?.pause()
-      self.emit(["type": "capture-gap", "phase": "paused", "mode": "mjpeg", "timestamp": Date().timeIntervalSince1970])
+  func setTransform(sourceId: String, rotation: Int, flipX: Bool, flipY: Bool, completion: @escaping (Result<Void, Error>) -> Void) {
+    queue.async { [self] in
+      guard [0, 90, 180, 270].contains(rotation), !stopped, let active = activeSources[sourceId] else {
+        completion(.failure(CameraRuntimeError("Start this camera stream before changing its orientation.")))
+        return
+      }
+      let value = AppleStreamTransform(rotation: rotation, flipX: flipX, flipY: flipY)
+      active.delegate.setTransform(value)
+      let streams = (AppleCaptureHost.shared.snapshot()["streams"] as? [[String: Any]] ?? []).map { stream -> [String: Any] in
+        guard stream["sourceId"] as? String == sourceId else { return stream }
+        var next = stream; next["transform"] = value.values; return next
+      }
+      do { try AppleCaptureHost.shared.publishMjpegState(streams); completion(.success(())) }
+      catch { completion(.failure(error)) }
     }
+  }
+
+  func startRecording(sourceId: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    queue.async { [self] in
+      do {
+        guard !stopped, server != nil, let active = activeSources[sourceId] else {
+          throw CameraRuntimeError("Start this camera stream before recording it.")
+        }
+        recorderLock.lock()
+        let alreadyRecording = recorders[sourceId] != nil
+        recorderLock.unlock()
+        guard !alreadyRecording && !finishingRecordings.contains(sourceId) else {
+          throw CameraRuntimeError("This camera is already recording or finishing a recording.")
+        }
+        let directory = try recordingDirectory(create: true)
+        let url = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
+        let selection = active.selection
+        let rate = max(1, Int(selection.fps.rounded()))
+        let bitRate = Int(min(20_000_000, max(650_000, Double(selection.width) * Double(selection.height) * selection.fps * 0.1)))
+        let recorder: AppleVideoRecorder
+        do {
+          recorder = try AppleVideoRecorder(
+            url: url, width: selection.width, height: selection.height, framesPerSecond: rate, bitRate: bitRate,
+            onFailure: { [weak self] _ in
+              self?.queue.async { [weak self] in
+                self?.finishRecording(sourceId: sourceId) { _ in }
+              }
+            }
+          )
+        } catch {
+          try? FileManager.default.removeItem(at: url)
+          throw error
+        }
+        recorderLock.lock()
+        recorders[sourceId] = recorder
+        recorderLock.unlock()
+        completion(.success(()))
+      } catch {
+        completion(.failure(error))
+      }
+    }
+  }
+
+  func stopRecording(sourceId: String, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    queue.async { [self] in finishRecording(sourceId: sourceId, completion: completion) }
+  }
+
+  func listRecordings(completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    queue.async { [self] in
+      do {
+        let directory = try recordingDirectory(create: false)
+        recorderLock.lock()
+        let active = Array(recorders.keys)
+        let activeURLs = Set(recorders.values.map { $0.url.standardizedFileURL.path })
+        recorderLock.unlock()
+        let unfinished = activeURLs.union(finishingURLs)
+        var videos: [[String: Any]] = []
+        if FileManager.default.fileExists(atPath: directory.path) {
+          let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+          let recordings = files.filter { $0.pathExtension.lowercased() == "mp4" && !unfinished.contains($0.standardizedFileURL.path) }
+            .sorted { ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >
+              ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+          for video in recordings {
+            let metadata = video.deletingPathExtension().appendingPathExtension("json")
+            let stored = (try? Data(contentsOf: metadata)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let sourceId = stored?["sourceId"] as? String ?? "Recovered recording"
+            guard var artifact = try? recordingArtifact(sourceId: sourceId, url: video),
+              (artifact["sizeBytes"] as? Int ?? 0) > 0 else { continue }
+            if stored == nil { artifact["recovered"] = true }
+            videos.append(artifact)
+          }
+        }
+        completion(.success(["activeSourceIds": active, "videos": videos]))
+      } catch {
+        completion(.failure(error))
+      }
+    }
+  }
+
+  private func appendRecording(sourceId: String, image: CIImage) {
+    recorderLock.lock()
+    let recorder = recorders[sourceId]
+    recorderLock.unlock()
+    guard let recorder else { return }
+    let timestamp = Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
+    recorder.append(image, timestampNs: timestamp)
+  }
+
+  // Called on queue; writer completion is delivered asynchronously back to queue.
+  private func finishRecording(sourceId: String, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    recorderLock.lock()
+    let recorder = recorders.removeValue(forKey: sourceId)
+    recorderLock.unlock()
+    guard let recorder else {
+      completion(.failure(CameraRuntimeError("This camera is not recording.")))
+      return
+    }
+    finishingRecordings.insert(sourceId)
+    finishingURLs.insert(recorder.url.standardizedFileURL.path)
+    recordingFinalizations.enter()
+    recorder.finish { [self, recorder] result in
+      queue.async { [self] in
+        finishingRecordings.remove(sourceId)
+        defer {
+          finishingURLs.remove(recorder.url.standardizedFileURL.path)
+          recordingFinalizations.leave()
+          if !stopped && !stopping { republishCurrentStreams() }
+        }
+        do {
+          let url = try result.get()
+          let artifact = try recordingArtifact(sourceId: sourceId, url: url)
+          guard (artifact["sizeBytes"] as? Int ?? 0) > 0 else {
+            throw CameraRuntimeError("The recording did not contain video frames.")
+          }
+          do {
+            let metadata = try JSONSerialization.data(withJSONObject: ["sourceId": sourceId])
+            try metadata.write(to: url.deletingPathExtension().appendingPathExtension("json"), options: .atomic)
+          } catch {
+            emit(["type": "mjpeg-recording-error", "sourceId": sourceId,
+              "message": "The video was saved, but its camera label could not be saved. It will appear as a recovered recording."])
+          }
+          completion(.success(artifact))
+        } catch {
+          emit(["type": "mjpeg-recording-error", "sourceId": sourceId, "message": error.localizedDescription])
+          completion(.failure(error))
+        }
+      }
+    }
+  }
+
+  private func recordingDirectory(create: Bool) throws -> URL {
+    guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+      throw CameraRuntimeError("The recording directory is unavailable.")
+    }
+    let directory = documents.appendingPathComponent("mjpeg-recordings", isDirectory: true)
+    if create { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+    return directory
+  }
+
+  private func recordingArtifact(sourceId: String, url: URL) throws -> [String: Any] {
+    let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+    let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+    return ["sourceId": sourceId, "uri": url.absoluteString, "mimeType": "video/mp4", "sizeBytes": size]
+  }
+
+  func pauseForBackground() {
+    queue.async { [weak self] in self?.pauseOnQueue() }
+  }
+
+  private func pauseOnQueue() {
+    guard !stopped, !stopping, pausedAt == nil else { return }
+    pausedAt = ProcessInfo.processInfo.systemUptime
+    awaitingResumeSources = Set(activeSources.keys)
+    updateStreamStatuses(sourceIds: awaitingResumeSources, status: "stalled", message: "Camera capture is paused in the background.", clearURL: false)
+    session?.stopRunning()
+    server?.pause()
+    emit(["type": "capture-gap", "phase": "paused", "mode": "mjpeg", "timestamp": Date().timeIntervalSince1970])
   }
 
   func resumeFromBackground() {
     queue.async { [weak self] in
-      guard let self, !self.stopped, let pausedAt = self.pausedAt else { return }
+      guard let self, !self.stopped, !self.stopping, let pausedAt = self.pausedAt else { return }
       self.session?.startRunning()
       self.server?.resume()
       self.pausedAt = nil
       self.emit([
-        "type": "capture-gap",
-        "phase": "resumed",
-        "mode": "mjpeg",
+        "type": "capture-gap", "phase": "resumed", "mode": "mjpeg",
         "durationMs": Int((ProcessInfo.processInfo.systemUptime - pausedAt) * 1_000),
         "timestamp": Date().timeIntervalSince1970,
       ])
     }
+  }
+
+  private func observeSession(_ observed: AVCaptureSession) {
+    removeSessionObservers()
+    let center = NotificationCenter.default
+    sessionObservers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: observed, queue: nil) { [weak self, weak observed] notification in
+      let reason = (notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.intValue
+      self?.queue.async { [weak self, weak observed] in
+        guard let self, let observed, self.session === observed, !self.stopped, !self.stopping else { return }
+        if self.pausedAt != nil { return }
+        if reason == AVCaptureSession.InterruptionReason.videoDeviceNotAvailableInBackground.rawValue {
+          self.pauseOnQueue()
+        } else {
+          self.handleSessionFailure("Camera capture was interrupted by iOS.")
+        }
+      }
+    })
+    sessionObservers.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: observed, queue: nil) { [weak self, weak observed] notification in
+      let message = (notification.userInfo?[AVCaptureSessionErrorKey] as? Error)?.localizedDescription ?? "The camera session stopped unexpectedly."
+      self?.queue.async { [weak self, weak observed] in
+        guard let self, let observed, self.session === observed, !self.stopped, !self.stopping, self.pausedAt == nil else { return }
+        self.handleSessionFailure(message)
+      }
+    })
+  }
+
+  private func removeSessionObservers() {
+    sessionObservers.forEach { NotificationCenter.default.removeObserver($0) }
+    sessionObservers.removeAll()
+  }
+
+  private func handleDisconnectedDevice(_ device: AVCaptureDevice) {
+    guard !stopped, !stopping else { return }
+    let ids = Set(activeSources.filter { $0.value.device.uniqueID == device.uniqueID }.map(\.key))
+    guard !ids.isEmpty else { return }
+    let message = "The camera disconnected. Its recording was stopped."
+    awaitingResumeSources.subtract(ids)
+    updateStreamStatuses(sourceIds: ids, status: "disconnected", message: message, clearURL: true)
+    for id in ids {
+      server?.removeSource(id)
+      recorderLock.lock()
+      let isRecording = recorders[id] != nil
+      recorderLock.unlock()
+      if isRecording { finishRecording(sourceId: id) { _ in } }
+      remove(sourceId: id)
+      emit(["type": "error", "sourceId": id, "code": "CAMERA_STREAM_SOURCE_FAILED", "message": message, "recoverable": true])
+    }
+    if activeSources.isEmpty { stop() }
+  }
+
+  private func handleSessionFailure(_ message: String) {
+    let ids = Set(activeSources.keys)
+    guard !ids.isEmpty else { return }
+    awaitingResumeSources.removeAll()
+    server?.pause()
+    updateStreamStatuses(sourceIds: ids, status: "stalled", message: message, clearURL: true)
+    for id in ids {
+      emit(["type": "error", "sourceId": id, "code": "CAMERA_STREAM_SOURCE_FAILED", "message": message, "recoverable": true])
+    }
+    stop()
+  }
+
+  private func updateStreamStatuses(sourceIds: Set<String>, status: String, message: String?, clearURL: Bool) {
+    guard let streams = AppleCaptureHost.shared.snapshot()["streams"] as? [[String: Any]], !streams.isEmpty else { return }
+    let updated = streams.map { stream -> [String: Any] in
+      guard let sourceId = stream["sourceId"] as? String, sourceIds.contains(sourceId) else { return stream }
+      var next = stream
+      next["status"] = status
+      next["error"] = message as Any? ?? NSNull()
+      if clearURL { next["url"] = NSNull() }
+      return next
+    }
+    try? AppleCaptureHost.shared.publishMjpegState(updated)
+  }
+
+  private func republishCurrentStreams() {
+    guard let streams = AppleCaptureHost.shared.snapshot()["streams"] as? [[String: Any]] else { return }
+    try? AppleCaptureHost.shared.publishMjpegState(streams)
   }
 
   private func parseSelection(_ value: [String: Any]) throws -> AppleStreamSelection {
@@ -153,14 +456,15 @@ final class AppleMultiCameraStreamManager {
     }
     let width = mode["width"] as? Int ?? 0
     let height = mode["height"] as? Int ?? 0
-    let fps = mode["fps"] as? Int ?? 0
-    guard sourceId.hasPrefix("av:"), width > 0, height > 0, fps > 0 else {
+    let fps = (mode["fps"] as? NSNumber)?.doubleValue ?? 0
+    guard sourceId.hasPrefix("av:"), width > 0, height > 0, fps.isFinite, fps > 0 else {
       throw CameraRuntimeError("Choose an available iOS camera and a supported mode.")
     }
     return AppleStreamSelection(
       sourceId: sourceId,
       label: label,
       requestedMode: mode,
+      availableModes: source["modes"] as? [[String: Any]] ?? [],
       width: width,
       height: height,
       fps: fps
@@ -182,7 +486,7 @@ final class AppleMultiCameraStreamManager {
       guard let format = device.formats.first(where: { format in
         let size = dimensions(format)
         return size.width == selection.width && size.height == selection.height &&
-          format.videoSupportedFrameRateRanges.contains { Double(selection.fps) >= $0.minFrameRate && Double(selection.fps) <= $0.maxFrameRate }
+          format.videoSupportedFrameRateRanges.contains { selection.fps >= $0.minFrameRate && selection.fps <= $0.maxFrameRate }
       }) else {
         statuses[selection.sourceId] = status(selection, "unsupported", error: "The selected resolution and frame rate are not reported by this camera.")
         continue
@@ -216,10 +520,15 @@ final class AppleMultiCameraStreamManager {
         output.alwaysDiscardsLateVideoFrames = true
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
         let firstFrame = AppleFirstFrameGate()
-        let delegate = AppleStreamFrameDelegate { [weak self] jpeg in
+        let delegate = AppleStreamFrameDelegate { [weak self] jpeg, image in
           guard let self else { return }
           firstFrame.signalOnce()
+          self.appendRecording(sourceId: selection.sourceId, image: image)
           self.queue.async {
+            guard !self.stopped, !self.stopping, self.activeSources[selection.sourceId] != nil else { return }
+            if self.pausedAt == nil && self.awaitingResumeSources.remove(selection.sourceId) != nil {
+              self.updateStreamStatuses(sourceIds: [selection.sourceId], status: "live", message: nil, clearURL: false)
+            }
             self.server?.publish(jpeg, sourceId: selection.sourceId)
           }
         }
@@ -283,6 +592,7 @@ final class AppleMultiCameraStreamManager {
     }
     self.session = captureSession
     self.activeSources = configured
+    observeSession(captureSession)
     captureSession.startRunning()
 
     let deadline = Date().addingTimeInterval(8)
@@ -298,6 +608,7 @@ final class AppleMultiCameraStreamManager {
 
     let liveIds = configured.keys.filter { statuses[$0]?["status"] as? String == "live" }
     guard !liveIds.isEmpty else {
+      removeSessionObservers()
       captureSession.stopRunning()
       self.session = nil
       self.activeSources.removeAll()
@@ -311,9 +622,26 @@ final class AppleMultiCameraStreamManager {
       self.queue.async {
         switch result {
         case .success:
+          guard !self.stopped, !self.stopping, self.server === server else {
+            completion(.failure(CameraRuntimeError("Camera streaming stopped before startup completed.")))
+            return
+          }
           for sourceId in liveIds {
-            guard let active = self.activeSources[sourceId], let url = server.url(for: sourceId) else { continue }
+            guard let active = self.activeSources[sourceId], let url = server.url(for: sourceId) else {
+              if var value = statuses[sourceId] {
+                value["status"] = "disconnected"
+                value["url"] = NSNull()
+                value["error"] = "The camera disconnected during startup."
+                statuses[sourceId] = value
+              }
+              continue
+            }
             statuses[sourceId] = self.status(active.selection, "live", actual: active.selection.requestedMode, url: url)
+          }
+          guard statuses.values.contains(where: { $0["status"] as? String == "live" }) else {
+            self.stop()
+            completion(.failure(CameraRuntimeError("No selected camera remains available.")))
+            return
           }
           let result = selections.map { statuses[$0.sourceId] ?? self.status($0, "unsupported", error: "This camera could not be opened.") }
           do {
@@ -370,18 +698,20 @@ final class AppleMultiCameraStreamManager {
     active.output.setSampleBufferDelegate(nil, queue: nil)
     session.beginConfiguration()
     if let multi = session as? AVCaptureMultiCamSession {
-      if let connection = active.connection { multi.removeConnection(connection) }
+      if let connection = active.connection, session.connections.contains(where: { $0 === connection }) {
+        multi.removeConnection(connection)
+      }
     }
-    session.removeOutput(active.output)
-    session.removeInput(active.input)
+    if session.outputs.contains(where: { $0 === active.output }) { session.removeOutput(active.output) }
+    if session.inputs.contains(where: { $0 === active.input }) { session.removeInput(active.input) }
     session.commitConfiguration()
   }
 
-  private func setCaptureFormat(_ format: AVCaptureDevice.Format, on device: AVCaptureDevice, fps: Int) throws {
+  private func setCaptureFormat(_ format: AVCaptureDevice.Format, on device: AVCaptureDevice, fps: Double) throws {
     try device.lockForConfiguration()
     defer { device.unlockForConfiguration() }
     device.activeFormat = format
-    let duration = CMTimeMakeWithSeconds(1.0 / Double(fps), preferredTimescale: 1_000_000)
+    let duration = CMTimeMakeWithSeconds(1.0 / fps, preferredTimescale: 1_000_000)
     device.activeVideoMinFrameDuration = duration
     device.activeVideoMaxFrameDuration = duration
   }
@@ -402,6 +732,7 @@ final class AppleMultiCameraStreamManager {
       "sourceId": selection.sourceId,
       "label": selection.label,
       "requestedMode": selection.requestedMode,
+      "availableModes": selection.availableModes,
       "actualMode": actual as Any? ?? NSNull(),
       "status": status,
       "url": url as Any? ?? NSNull(),
