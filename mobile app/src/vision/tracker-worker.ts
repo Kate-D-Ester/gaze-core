@@ -75,6 +75,7 @@ function observationFor(request: FrameRequest) {
         }
       : null,
     gazeFeature: feature ? { x: feature[0], y: feature[1] } : null,
+    gazeRay: frame.gaze ? { origin: frame.gaze.origin, direction: frame.gaze.direction } : null,
     roi: request.settings.roi,
     model: frame.model
       ? {

@@ -19,6 +19,7 @@ internal class RecordingSessionStore(context: Context) {
     val metadata = JSONObject(metadataJson).apply {
       remove("records")
       remove("handObservations")
+      remove("eyeObservations")
       remove("captureGaps")
     }
     val manifest = JSONObject()
@@ -26,6 +27,7 @@ internal class RecordingSessionStore(context: Context) {
       .put("finished", false)
       .put("gazeCount", 0)
       .put("handCount", 0)
+      .put("eyeCount", 0)
       .put("gapCount", 0)
       .put("bytesWritten", 0L)
     writeManifest(directory, manifest)
@@ -40,8 +42,10 @@ internal class RecordingSessionStore(context: Context) {
     val batch = JSONObject(batchJson)
     val records = batch.optJSONArray("records") ?: JSONArray()
     val hands = batch.optJSONArray("handObservations") ?: JSONArray()
+    val eyes = batch.optJSONArray("eyeObservations") ?: JSONArray()
     val gaps = batch.optJSONArray("captureGaps") ?: JSONArray()
     require(manifest.optInt("gazeCount") + records.length() <= MAX_GAZE_ROWS) { "The session reached its gaze-row limit." }
+    require(manifest.optInt("eyeCount") + eyes.length() <= MAX_EYE_ROWS) { "The session reached its eye-observation limit." }
     require(manifest.optInt("handCount") + hands.length() <= MAX_HAND_ROWS) { "The session reached its hand-observation limit." }
     require(manifest.optInt("gapCount") + gaps.length() <= MAX_GAP_ROWS) { "The session reached its capture-gap limit." }
     require(manifest.optLong("bytesWritten") + bytes.size <= MAX_SESSION_BYTES) { "The session reached its local storage limit." }
@@ -54,6 +58,7 @@ internal class RecordingSessionStore(context: Context) {
     }
     manifest.put("gazeCount", manifest.optInt("gazeCount") + records.length())
     manifest.put("handCount", manifest.optInt("handCount") + hands.length())
+    manifest.put("eyeCount", manifest.optInt("eyeCount") + eyes.length())
     manifest.put("gapCount", manifest.optInt("gapCount") + gaps.length())
     manifest.put("bytesWritten", manifest.optLong("bytesWritten") + bytes.size)
     writeManifest(directory, manifest)
@@ -66,6 +71,7 @@ internal class RecordingSessionStore(context: Context) {
     val session = JSONObject(manifest.getJSONObject("metadata").toString())
     val records = JSONArray()
     val hands = JSONArray()
+    val eyes = JSONArray()
     val gaps = JSONArray()
     val log = File(directory, OBSERVATIONS_FILE)
     if (log.isFile) {
@@ -74,12 +80,14 @@ internal class RecordingSessionStore(context: Context) {
           val batch = JSONObject(line)
           appendArray(records, batch.optJSONArray("records"))
           appendArray(hands, batch.optJSONArray("handObservations"))
+          appendArray(eyes, batch.optJSONArray("eyeObservations"))
           appendArray(gaps, batch.optJSONArray("captureGaps"))
         }
       }
     }
     session.put("records", records)
       .put("handObservations", hands)
+      .put("eyeObservations", eyes)
       .put("captureGaps", gaps)
     session.toString()
   }
@@ -104,7 +112,7 @@ internal class RecordingSessionStore(context: Context) {
     val keys = patch.keys()
     while (keys.hasNext()) {
       val key = keys.next()
-      if (key !in setOf("records", "handObservations", "captureGaps")) metadata.put(key, patch.get(key))
+      if (key !in setOf("records", "handObservations", "eyeObservations", "captureGaps")) metadata.put(key, patch.get(key))
     }
     return metadata
   }
@@ -146,6 +154,7 @@ internal class RecordingSessionStore(context: Context) {
     const val MAX_SESSION_BYTES = 128L * 1024 * 1024
     const val MAX_GAZE_ROWS = 18_000
     const val MAX_HAND_ROWS = 18_000
+    const val MAX_EYE_ROWS = 36_000
     const val MAX_GAP_ROWS = 10_000
   }
 }

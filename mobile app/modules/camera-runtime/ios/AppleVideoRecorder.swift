@@ -10,6 +10,11 @@ final class AppleVideoRecorder {
   private let width: Int
   private let height: Int
   private var firstTimestampNs: Int64?
+  private let timestampLock = NSLock()
+  var firstFrameTimestampNs: Int64? {
+    timestampLock.lock(); defer { timestampLock.unlock() }
+    return firstTimestampNs
+  }
   private var lastPresentationTime = CMTime.invalid
   private var finished = false
   private let queue = DispatchQueue(label: "com.gazecore.scene-camera.video-writer")
@@ -61,12 +66,14 @@ final class AppleVideoRecorder {
       guard !self.finished else { return }
       if self.writer.status == .failed { self.reportFailure(); return }
       guard self.input.isReadyForMoreMediaData else { return }
-      if self.firstTimestampNs == nil { self.firstTimestampNs = timestampNs }
       let relativeNs = max(0, timestampNs - (self.firstTimestampNs ?? timestampNs))
       let presentationTime = CMTime(value: relativeNs, timescale: 1_000_000_000)
       guard self.lastPresentationTime == .invalid || CMTimeCompare(presentationTime, self.lastPresentationTime) > 0,
         let output = self.makeOutputBuffer(from: source) else { return }
       if self.adaptor.append(output, withPresentationTime: presentationTime) {
+        if self.firstTimestampNs == nil {
+          self.timestampLock.lock(); self.firstTimestampNs = timestampNs; self.timestampLock.unlock()
+        }
         self.lastPresentationTime = presentationTime
       } else if self.writer.status == .failed {
         self.reportFailure()

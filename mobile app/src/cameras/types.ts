@@ -1,6 +1,6 @@
 import type { MjpegTransform } from "./mjpeg-transform"
 
-export type CameraRole = "eye" | "scene"
+export type CameraRole = "eye" | "eye2" | "scene"
 export type CameraSourceKind = "builtin" | "uvc" | "stream"
 export type CameraFacing = "front" | "back" | "external"
 
@@ -96,6 +96,7 @@ export type EyeObservation = {
     confidence: number
   } | null
   gazeFeature: { x: number; y: number } | null
+  gazeRay?: { origin: [number, number, number]; direction: [number, number, number] } | null
   roi?: { x: number; y: number; width: number; height: number }
   model?: {
     x: number
@@ -142,6 +143,7 @@ export type CameraRuntimeEvent =
   | { type: "eye-observation"; observation: EyeObservation }
   | {
       type: "eye-frame"
+      role?: "eye" | "eye2"
       frameId: number
       timestampNs: number
       width: number
@@ -196,7 +198,7 @@ export type CameraRuntime = {
     eye: CameraSource,
     scene: CameraSource,
   ): Promise<{ supported: boolean; reason?: string }>
-  openPair(input: { eye: CameraSource; scene: CameraSource }): Promise<void>
+  openPair(input: { eye: CameraSource; eye2?: CameraSource; scene: CameraSource }): Promise<void>
   close(reason?: string): Promise<void>
   captureSceneSnapshot(sessionId: string): Promise<string>
   startRecording(sessionId: string, metadataJson: string): Promise<{ sessionId: string; mimeType: string; startedAtMs?: number; startedAtNs?: number }>
@@ -210,4 +212,7 @@ export type VideoArtifact = {
   mimeType: string
   sizeBytes: number
   reason: string
+  firstFrameTimestampNs?: number
+  firstFrameSourceTimestampNs?: number
+  timebase?: "android-elapsed-realtime-ns" | "ios-system-uptime-ns"
 }

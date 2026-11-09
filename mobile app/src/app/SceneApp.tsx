@@ -36,6 +36,7 @@ import { orderCameraModes } from "../cameras/modes"
 import { matchSavedCamera, savedCameraKey } from "../cameras/camera-preferences"
 import { createStreamSource } from "../cameras/network/stream-url"
 import { CameraModeSelector } from "./CameraModeSelector"
+import { BinocularSceneApp } from "./BinocularSceneApp"
 import { EyeRegionEditor } from "./EyeRegionEditor"
 import { LiveEyeTrackingOverlay } from "./EyeTrackingOverlay"
 import { EyeObservationStore } from "./eye-observation-store"
@@ -74,6 +75,7 @@ const stages = [
 
 const initialStatuses: Record<CameraRole, CameraSourceStatus> = {
   eye: "disconnected",
+  eye2: "disconnected",
   scene: "disconnected",
 }
 
@@ -94,10 +96,28 @@ type ScenePreferences = {
 }
 
 export function SceneApp({ onBack }: { onBack?: () => void }) {
+  const [dualEye, setDualEye] = useState<boolean | null>(null)
+  useEffect(() => {
+    let active = true
+    if (!cameraRuntimeAvailable) { setDualEye(false); return () => { active = false } }
+    void Promise.all([cameraRuntime.getCaptureJob(), AsyncStorage.getItem("gazecore.eye-workspace.mode")]).then(async ([job, savedMode]) => {
+      let mode = savedMode === "binocular"
+      if (job.mode === "eye-tracking" && job.recording && job.sessionId) {
+        const metadata = await cameraRuntime.loadRecordingSession(job.sessionId)
+        if (metadata) mode = (JSON.parse(metadata) as { trackingMode?: string }).trackingMode === "binocular"
+      }
+      if (active) setDualEye(mode)
+    }).catch(() => { if (active) setDualEye(false) })
+    return () => { active = false }
+  }, [])
   if (!cameraRuntimeAvailable) {
     return <DevelopmentBuildNotice onBack={onBack} />
   }
-  return <SceneAppContent onBack={onBack} />
+  if (dualEye === null) return <View style={styles.safeArea}><ActivityIndicator color={colors.accent} /></View>
+  const switchMode = (value: boolean) => { setDualEye(value); void AsyncStorage.setItem("gazecore.eye-workspace.mode", value ? "binocular" : "single") }
+  return dualEye
+    ? <BinocularSceneApp onBack={onBack} onSingle={() => switchMode(false)} />
+    : <SceneAppContent onBack={onBack} onDual={() => switchMode(true)} />
 }
 
 function DevelopmentBuildNotice({ onBack }: { onBack?: () => void }) {
@@ -146,7 +166,7 @@ function DevelopmentBuildNotice({ onBack }: { onBack?: () => void }) {
   )
 }
 
-function SceneAppContent({ onBack }: { onBack?: () => void }) {
+function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () => void }) {
   const { width, height } = useWindowDimensions()
   const wide = width >= 760 || width > height
   const [stageIndex, setStageIndex] = useState(0)
@@ -159,9 +179,9 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
   const [eyeSource, setEyeSource] = useState<CameraSource | null>(null)
   const [sceneSource, setSceneSource] = useState<CameraSource | null>(null)
   const [preferredModes, setPreferredModes] = useState<Record<string, CameraMode>>({})
-  const [sourceKinds, setSourceKinds] = useState<Record<CameraRole, CameraSourceKind>>({ eye: "builtin", scene: "builtin" })
-  const [streamUrls, setStreamUrls] = useState<Record<CameraRole, string>>({ eye: "", scene: "" })
-  const [streamErrors, setStreamErrors] = useState<Record<CameraRole, string>>({ eye: "", scene: "" })
+  const [sourceKinds, setSourceKinds] = useState<Record<CameraRole, CameraSourceKind>>({ eye: "builtin", eye2: "builtin", scene: "builtin" })
+  const [streamUrls, setStreamUrls] = useState<Record<CameraRole, string>>({ eye: "", eye2: "", scene: "" })
+  const [streamErrors, setStreamErrors] = useState<Record<CameraRole, string>>({ eye: "", eye2: "", scene: "" })
   const [statuses, setStatuses] = useState(initialStatuses)
   const [runtimeError, setRuntimeError] = useState("")
   const [isConnecting, setIsConnecting] = useState(false)
@@ -169,6 +189,7 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
   const [sceneObservation, setSceneObservation] = useState<ReceivedScene | null>(null)
   const [cameraDimensions, setCameraDimensions] = useState<Record<CameraRole, { width: number; height: number }>>({
     eye: { width: 640, height: 480 },
+    eye2: { width: 640, height: 480 },
     scene: { width: 640, height: 480 },
   })
   const [eyeObservationStore] = useState(() => new EyeObservationStore())
@@ -392,8 +413,8 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
         scenePreferencesRef.current = saved
         const kinds = saved.sourceKinds
         const validKind = (kind: unknown): kind is CameraSourceKind => kind === "builtin" || kind === "uvc" || kind === "stream"
-        if (kinds && validKind(kinds.eye) && validKind(kinds.scene)) setSourceKinds(kinds)
-        if (saved.streamUrls && typeof saved.streamUrls.eye === "string" && typeof saved.streamUrls.scene === "string") setStreamUrls(saved.streamUrls)
+        if (kinds && validKind(kinds.eye) && validKind(kinds.scene)) setSourceKinds({ ...kinds, eye2: validKind(kinds.eye2) ? kinds.eye2 : "builtin" })
+        if (saved.streamUrls && typeof saved.streamUrls.eye === "string" && typeof saved.streamUrls.scene === "string") setStreamUrls({ ...saved.streamUrls, eye2: typeof saved.streamUrls.eye2 === "string" ? saved.streamUrls.eye2 : "" })
         const region = saved.eyeRegion
         if (region && [region.x, region.y, region.width, region.height].every(Number.isFinite) && region.width > 0 && region.height > 0) setEyeRegion(region)
         const validTransform = (value: CameraTransform | undefined): value is CameraTransform => !!value && [0, 90, 180, 270].includes(value.rotation) && typeof value.mirrorX === "boolean" && typeof value.mirrorY === "boolean"
@@ -437,7 +458,7 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
       setValidationSamples(restored.validationSamples)
       setOffset(restored.gazeOffset)
       setStageIndex(5)
-      setStatuses({ eye: "live", scene: "live" })
+      setStatuses({ eye: "live", eye2: "disconnected", scene: "live" })
       sessionRef.current = restored
       recordingRef.current = true
       setActiveSession(restored)
@@ -1058,6 +1079,7 @@ function SceneAppContent({ onBack }: { onBack?: () => void }) {
               <Text style={styles.brandSub}>SCENE CAMERA</Text>
             </View>
           </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Use dual-eye tracking" disabled={isRecording} onPress={onDual}><Text style={styles.linkText}>Dual eye</Text></Pressable>
         </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.stageNavigation} contentContainerStyle={styles.stageNavigationContent}>

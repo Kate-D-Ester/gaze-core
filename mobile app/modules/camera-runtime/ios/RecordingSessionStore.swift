@@ -23,12 +23,14 @@ final class RecordingSessionStore {
     }
     metadata.removeValue(forKey: "records")
     metadata.removeValue(forKey: "handObservations")
+    metadata.removeValue(forKey: "eyeObservations")
     metadata.removeValue(forKey: "captureGaps")
     try writeManifest([
       "metadata": metadata,
       "finished": false,
       "gazeCount": 0,
       "handCount": 0,
+      "eyeCount": 0,
       "gapCount": 0,
       "bytesWritten": 0,
     ], in: directory)
@@ -46,13 +48,16 @@ final class RecordingSessionStore {
     }
     let records = batch["records"] as? [[String: Any]] ?? []
     let hands = batch["handObservations"] as? [[String: Any]] ?? []
+    let eyes = batch["eyeObservations"] as? [[String: Any]] ?? []
     let gaps = batch["captureGaps"] as? [[String: Any]] ?? []
     let gazeCount = manifest["gazeCount"] as? Int ?? 0
     let handCount = manifest["handCount"] as? Int ?? 0
+    let eyeCount = manifest["eyeCount"] as? Int ?? 0
     let gapCount = manifest["gapCount"] as? Int ?? 0
     let bytesWritten = manifest["bytesWritten"] as? Int ?? 0
     guard gazeCount + records.count <= 18_000,
       handCount + hands.count <= 18_000,
+      eyeCount + eyes.count <= 36_000,
       gapCount + gaps.count <= 10_000,
       bytesWritten + batchData.count <= maximumSessionBytes else {
       throw CameraRuntimeError("The recording session reached its local data limit.")
@@ -70,6 +75,7 @@ final class RecordingSessionStore {
     try handle.synchronize()
     manifest["gazeCount"] = gazeCount + records.count
     manifest["handCount"] = handCount + hands.count
+    manifest["eyeCount"] = eyeCount + eyes.count
     manifest["gapCount"] = gapCount + gaps.count
     manifest["bytesWritten"] = bytesWritten + batchData.count
     try writeManifest(manifest, in: directory)
@@ -85,6 +91,7 @@ final class RecordingSessionStore {
     guard var session = manifest["metadata"] as? [String: Any] else { return nil }
     var records: [[String: Any]] = []
     var hands: [[String: Any]] = []
+    var eyes: [[String: Any]] = []
     var gaps: [[String: Any]] = []
     let log = directory.appendingPathComponent("observations.jsonl")
     if let data = try? Data(contentsOf: log), let contents = String(data: data, encoding: .utf8) {
@@ -93,11 +100,13 @@ final class RecordingSessionStore {
           let batch = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { continue }
         records.append(contentsOf: batch["records"] as? [[String: Any]] ?? [])
         hands.append(contentsOf: batch["handObservations"] as? [[String: Any]] ?? [])
+        eyes.append(contentsOf: batch["eyeObservations"] as? [[String: Any]] ?? [])
         gaps.append(contentsOf: batch["captureGaps"] as? [[String: Any]] ?? [])
       }
     }
     session["records"] = records
     session["handObservations"] = hands
+    session["eyeObservations"] = eyes
     session["captureGaps"] = gaps
     let result = try JSONSerialization.data(withJSONObject: session, options: [.sortedKeys])
     return String(data: result, encoding: .utf8)
@@ -138,7 +147,7 @@ final class RecordingSessionStore {
   }
 
   private func merge(_ patch: [String: Any], into metadata: inout [String: Any]) {
-    for (key, value) in patch where !["records", "handObservations", "captureGaps"].contains(key) {
+    for (key, value) in patch where !["records", "handObservations", "eyeObservations", "captureGaps"].contains(key) {
       metadata[key] = value
     }
   }

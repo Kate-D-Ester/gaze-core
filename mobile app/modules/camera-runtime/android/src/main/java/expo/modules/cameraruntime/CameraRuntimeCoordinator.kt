@@ -150,8 +150,8 @@ class CameraRuntimeCoordinator(
   private val mjpegSourceRoles = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
   private val liveRoles = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
   private val eyeFrameIds = AtomicLong(0)
-  private val eyeFramePending = AtomicBoolean(false)
-  private val eyeFrameExecutor = Executors.newSingleThreadExecutor { runnable ->
+  private val eyeFramePending = java.util.concurrent.ConcurrentHashMap<String, AtomicBoolean>()
+  private val eyeFrameExecutor = Executors.newFixedThreadPool(2) { runnable ->
     Thread(runnable, "GazeCoreEyeFrames").apply { isDaemon = true }
   }
   private val sceneFrameIds = AtomicLong(0)
@@ -161,6 +161,8 @@ class CameraRuntimeCoordinator(
   private val sceneInferencePending = AtomicBoolean(false)
   private val handDetectorErrorSent = AtomicBoolean(false)
   private val videoRecorders = java.util.concurrent.ConcurrentHashMap<String, SurfaceFrameRecorder>()
+  private val recordingStopRequested = AtomicBoolean(false)
+  private val recordingFrameOrigins = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
   private val recordingSnapshotPending = java.util.concurrent.ConcurrentHashMap<String, AtomicBoolean>()
   private val recordingExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "GazeCoreVideoRecording").apply { isDaemon = true }
@@ -170,7 +172,7 @@ class CameraRuntimeCoordinator(
   @Volatile private var activityForeground = true
   private var handLandmarker: HandLandmarkerAdapter? = null
   private var lastHandTimestampMs = 0L
-  private var lastEyeFrameAtNs = 0L
+  private val lastEyeFrameAtNs = java.util.concurrent.ConcurrentHashMap<String, Long>()
   private var lastSceneObservationAtNs = 0L
   private val permissionPromises = java.util.concurrent.ConcurrentHashMap<Int, Promise>()
   private val permissionAction = "${context.packageName}.CAMERA_RUNTIME_USB_PERMISSION"
@@ -315,8 +317,10 @@ class CameraRuntimeCoordinator(
         stopped
       }
       "eye-tracking" -> {
-        val sessionId = recordingSessionId
-        val videos = stopRecording(reason, stopService = false)
+        val (sessionId, videos) = synchronized(this) {
+          val id = recordingSessionId
+          id to stopRecording(reason, stopService = false)
+        }
         if (sessionId != null) {
           sendEvent(
             mapOf(
@@ -434,7 +438,7 @@ class CameraRuntimeCoordinator(
       val first = catalog.cameraId(eyeId) ?: return unsupported("The eye camera is unavailable.")
       val second = catalog.cameraId(sceneId) ?: return unsupported("The scene camera is unavailable.")
       if (!catalog.concurrentBuiltIns(first, second)) {
-        return unsupported("Android does not report this built-in camera pair as concurrent.")
+        android.util.Log.w("GazeCoreCamera2", "CameraManager does not advertise $first and $second as concurrent; trying the requested sources and relying on camera open results.")
       }
     }
     return mapOf("supported" to true)
@@ -510,17 +514,23 @@ class CameraRuntimeCoordinator(
       promise.reject("CAMERA_PAIR_INVALID", "Choose an eye and scene camera.", null)
       return
     }
-    val allowed = canOpenPair(eye, scene)
-    if (allowed["supported"] != true) {
-      promise.reject("CAMERA_PAIR_UNSUPPORTED", allowed["reason"] as? String ?: "This camera pair is unavailable.", null)
-      return
+    @Suppress("UNCHECKED_CAST")
+    val secondEye = input["eye2"] as? Map<String, Any?>
+    val sourcePairs = if (secondEye == null) listOf(eye to scene) else listOf(eye to secondEye, eye to scene, secondEye to scene)
+    for ((first, second) in sourcePairs) {
+      val allowed = canOpenPair(first, second)
+      if (allowed["supported"] != true) {
+        promise.reject("CAMERA_PAIR_UNSUPPORTED", allowed["reason"] as? String ?: "This camera combination is unavailable.", null)
+        return
+      }
     }
 
     val eyeId = eye["id"] as String
     val sceneId = scene["id"] as String
     val eyeView = previews["eye"]
     val sceneView = previews["scene"]
-    if (eyeView?.surfaceTexture() == null || sceneView?.surfaceTexture() == null) {
+    val secondEyeView = if (secondEye != null) previews["eye2"] else null
+    if (eyeView?.surfaceTexture() == null || sceneView?.surfaceTexture() == null || (secondEye != null && secondEyeView?.surfaceTexture() == null)) {
       promise.reject("CAMERA_PREVIEW_NOT_READY", "Keep both camera previews visible, then connect again.", null)
       return
     }
@@ -536,16 +546,22 @@ class CameraRuntimeCoordinator(
       return
     }
     closed = false
-    val latch = CountDownLatch(2)
+    val latch = CountDownLatch(if (secondEye == null) 2 else 3)
     val failure = arrayOfNulls<String>(1)
     activeSourceIds["eye"] = eyeId
     activeSourceIds["scene"] = sceneId
     emitSourceState("eye", eyeId, "connecting")
     emitSourceState("scene", sceneId, "connecting")
+    if (secondEye != null) {
+      val secondId = secondEye["id"] as String
+      activeSourceIds["eye2"] = secondId
+      emitSourceState("eye2", secondId, "connecting")
+    }
 
     Thread({
       try {
         openSource("eye", eye, eyeView, latch, failure)
+        if (secondEye != null && secondEyeView != null) openSource("eye2", secondEye, secondEyeView, latch, failure)
         openSource("scene", scene, sceneView, latch, failure)
         if (failure[0] != null) throw IllegalStateException(failure[0])
         val firstFramesArrived = latch.await(15, TimeUnit.SECONDS)
@@ -854,8 +870,10 @@ class CameraRuntimeCoordinator(
   }
 
   private fun finalizeRecordingAfterPreviewLoss(role: String) {
-    val sessionId = recordingSessionId
-    val videos = stopRecording("preview-surface-lost", stopService = false)
+    val (sessionId, videos) = synchronized(this) {
+      val id = recordingSessionId
+      id to stopRecording("preview-surface-lost", stopService = false)
+    }
     if (sessionId != null) {
       sendEvent(
         mapOf(
@@ -882,7 +900,7 @@ class CameraRuntimeCoordinator(
     }
     if (mjpegSourceRoles.contains(role)) return
     recordPreviewFrame(role, view)
-    if (role == "eye") emitEyeFrame(view)
+    if (role == "eye" || role == "eye2") emitEyeFrame(role, view)
     if (role == "scene") emitSceneObservation(view)
   }
 
@@ -898,19 +916,22 @@ class CameraRuntimeCoordinator(
     if (mjpegSourceRoles.contains(role)) return
 
     val timestampNs = SystemClock.elapsedRealtimeNanos()
-    if (role == "eye") emitEyeJpegFrame(jpeg, timestampNs)
+    if (role == "eye" || role == "eye2") emitEyeJpegFrame(role, jpeg, timestampNs)
     if (role == "scene") emitSceneObservation(jpeg, timestampNs)
-    recordJpegFrame(role, jpeg)
+    recordJpegFrame(role, jpeg, timestampNs)
   }
 
+  @Synchronized
   fun startRecording(sessionId: String, metadataJson: String): Map<String, Any> {
-    if (activeSourceIds.size != 2 || !activeSourceIds.containsKey("eye") || !activeSourceIds.containsKey("scene")) {
+    if (!activeSourceIds.containsKey("eye") || !activeSourceIds.containsKey("scene")) {
       throw IllegalStateException("Connect both camera sources before recording.")
     }
     if (activeSourceIds.keys.any { it !in headlessFrameRoles }) {
       throw IllegalStateException("Background recording needs frame-capable cameras or an MJPEG stream URL.")
     }
     if (videoRecorders.isNotEmpty()) throw IllegalStateException("A camera recording is already active.")
+    recordingStopRequested.set(false)
+    recordingFrameOrigins.clear()
     val safeId = sessionId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
     val directory = java.io.File(context.filesDir, "recordings").apply {
       if (!exists() && !mkdirs()) throw IllegalStateException("Could not create local recording storage.")
@@ -921,7 +942,8 @@ class CameraRuntimeCoordinator(
     val created = mutableMapOf<String, SurfaceFrameRecorder>()
     try {
       recordingSessionStore.begin(safeId, metadataJson)
-      for (role in listOf("eye", "scene")) {
+      val recordingRoles = activeSourceIds.keys.toSet()
+      for (role in recordingRoles) {
         val file = java.io.File(directory, "$safeId-$role.mp4")
         val (width, height) = if (role == "scene") previewDimensions[role] ?: (640 to 480) else (640 to 480)
         val framesPerSecond = previewFrameRates[role] ?: 30
@@ -929,11 +951,11 @@ class CameraRuntimeCoordinator(
         created[role] = SurfaceFrameRecorder(file, width, height, framesPerSecond, bitRate)
       }
       recordingSessionStore.updateMetadata(safeId, JSONObject().put("recordingStartedAtNs", startedAtNs).toString())
-      check(activeSourceIds.size == 2 && activeSourceIds.keys.containsAll(listOf("eye", "scene"))) {
+      check(activeSourceIds.keys == recordingRoles) {
         "The camera sources changed while the recording was starting. Connect both cameras and retry."
       }
-      videoRecorders.putAll(created)
       recordingSessionId = safeId
+      videoRecorders.putAll(created)
       recordingStartedAtMs = startedAt
       created.forEach { (role, _) -> recordingSnapshotPending[role] = AtomicBoolean(false) }
       CameraCaptureHost.beginEyeRecording(sessionId)
@@ -955,8 +977,10 @@ class CameraRuntimeCoordinator(
     return mapOf("sessionId" to safeId, "startedAtMs" to startedAt, "startedAtNs" to startedAtNs, "mimeType" to "video/mp4")
   }
 
+  @Synchronized
   fun stopRecording(reason: String = "user", stopService: Boolean = true): List<Map<String, Any>> {
     if (videoRecorders.isEmpty()) return emptyList()
+    recordingStopRequested.set(true)
     CameraCaptureHost.finishEyeRecording()
     val sessionId = recordingSessionId
     val recorders = videoRecorders.toMap()
@@ -964,17 +988,25 @@ class CameraRuntimeCoordinator(
     recordingSnapshotPending.clear()
     recordingSessionId = null
     val artifacts = recorders.mapNotNull { (role, recorder) ->
-      runCatching { recorder.finish() }.getOrNull()?.takeIf { it.isFile && it.length() > 0L }?.let { file ->
-        mapOf(
-          "role" to role,
-          "uri" to android.net.Uri.fromFile(file).toString(),
-          "mimeType" to "video/mp4",
-          "sizeBytes" to file.length(),
-          "reason" to reason,
-        )
+      runCatching { recorder.finish() }.onFailure { error ->
+        emitError(role, "VIDEO_FINALIZE_FAILED", error.message ?: "A camera video could not be finalized.")
+      }.getOrNull()?.takeIf { it.isFile && it.length() > 0L }?.let { file ->
+        buildMap<String, Any> {
+          put("role", role)
+          put("uri", android.net.Uri.fromFile(file).toString())
+          put("mimeType", "video/mp4")
+          put("sizeBytes", file.length())
+          put("reason", reason)
+          recordingFrameOrigins[role]?.let { origin ->
+            put("firstFrameTimestampNs", origin.first)
+            put("firstFrameSourceTimestampNs", origin.second)
+            put("timebase", "android-elapsed-realtime-ns")
+          }
+        }
       }
     }
     recorders.values.forEach { runCatching { it.close() } }
+    recordingFrameOrigins.clear()
     if (sessionId != null) {
       runCatching {
         recordingSessionStore.finish(
@@ -1003,13 +1035,18 @@ class CameraRuntimeCoordinator(
 
   fun loadRecordingSession(sessionId: String): String? = recordingSessionStore.load(sessionId)
 
+  private fun stopRecordingWithEvent(reason: String, message: String? = null) {
+    if (!recordingStopRequested.compareAndSet(false, true)) return
+    val sessionId = recordingSessionId ?: return
+    val artifacts = stopRecording(reason)
+    sendEvent(mapOf("type" to "recording-stopped", "sessionId" to sessionId, "reason" to reason, "message" to message, "videos" to artifacts))
+  }
+
   private fun recordPreviewFrame(role: String, view: CameraPreviewView) {
     val recorder = videoRecorders[role] ?: return
     val now = SystemClock.elapsedRealtime()
     if (now - recordingStartedAtMs >= 10 * 60 * 1000L || recorder.outputSizeBytes() >= 64L * 1024 * 1024) {
-      val sessionId = recordingSessionId
-      val artifacts = stopRecording("limit")
-      sendEvent(mapOf("type" to "recording-stopped", "sessionId" to sessionId, "reason" to "limit", "videos" to artifacts))
+      stopRecordingWithEvent("limit")
       return
     }
     val pending = recordingSnapshotPending[role] ?: return
@@ -1018,11 +1055,15 @@ class CameraRuntimeCoordinator(
       val (width, height) = if (role == "scene") previewDimensions[role] ?: (640 to 480) else (640 to 480)
       val bitmap = snapshotOnMainThread(view, width, height)
       try {
-        if (bitmap != null && videoRecorders[role] === recorder) recorder.append(bitmap)
+        if (bitmap != null) synchronized(this) {
+          if (videoRecorders[role] === recorder) {
+            val submittedAt = SystemClock.elapsedRealtimeNanos()
+            recordingFrameOrigins.putIfAbsent(role, submittedAt to submittedAt)
+            recorder.append(bitmap)
+          }
+        }
       } catch (error: Exception) {
-        val sessionId = recordingSessionId
-        val artifacts = stopRecording("encoder-error")
-        sendEvent(mapOf("type" to "recording-stopped", "sessionId" to sessionId, "reason" to "encoder-error", "message" to (error.message ?: "Video encoding failed."), "videos" to artifacts))
+        stopRecordingWithEvent("encoder-error", error.message ?: "Video encoding failed.")
       } finally {
         bitmap?.recycle()
         pending.set(false)
@@ -1030,13 +1071,11 @@ class CameraRuntimeCoordinator(
     }
   }
 
-  private fun recordJpegFrame(role: String, jpeg: ByteArray) {
+  private fun recordJpegFrame(role: String, jpeg: ByteArray, sourceTimestampNs: Long) {
     val recorder = videoRecorders[role] ?: return
     val now = SystemClock.elapsedRealtime()
     if (now - recordingStartedAtMs >= 10 * 60 * 1000L || recorder.outputSizeBytes() >= 64L * 1024 * 1024) {
-      val sessionId = recordingSessionId
-      val artifacts = stopRecording("limit")
-      sendEvent(mapOf("type" to "recording-stopped", "sessionId" to sessionId, "reason" to "limit", "videos" to artifacts))
+      stopRecordingWithEvent("limit")
       return
     }
     val pending = recordingSnapshotPending[role] ?: return
@@ -1045,11 +1084,15 @@ class CameraRuntimeCoordinator(
       val options = BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888 }
       val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
       try {
-        if (bitmap != null && videoRecorders[role] === recorder) recorder.append(bitmap)
+        if (bitmap != null) synchronized(this) {
+          if (videoRecorders[role] === recorder) {
+            val submittedAt = SystemClock.elapsedRealtimeNanos()
+            recordingFrameOrigins.putIfAbsent(role, submittedAt to sourceTimestampNs)
+            recorder.append(bitmap)
+          }
+        }
       } catch (error: Exception) {
-        val sessionId = recordingSessionId
-        val artifacts = stopRecording("encoder-error")
-        sendEvent(mapOf("type" to "recording-stopped", "sessionId" to sessionId, "reason" to "encoder-error", "message" to (error.message ?: "Video encoding failed."), "videos" to artifacts))
+        stopRecordingWithEvent("encoder-error", error.message ?: "Video encoding failed.")
       } finally {
         bitmap?.recycle()
         pending.set(false)
@@ -1072,14 +1115,15 @@ class CameraRuntimeCoordinator(
   private fun recordingBitRate(width: Int, height: Int, framesPerSecond: Int): Int =
     (width.toLong() * height * framesPerSecond / 8L).coerceIn(650_000L, 20_000_000L).toInt()
 
-  private fun emitEyeFrame(view: CameraPreviewView) {
+  private fun emitEyeFrame(role: String, view: CameraPreviewView) {
     val timestampNs = SystemClock.elapsedRealtimeNanos()
-    if (timestampNs - lastEyeFrameAtNs < 41_666_667L) return
-    lastEyeFrameAtNs = timestampNs
-    if (!eyeFramePending.compareAndSet(false, true)) return
+    if (timestampNs - (lastEyeFrameAtNs[role] ?: 0L) < 41_666_667L) return
+    lastEyeFrameAtNs[role] = timestampNs
+    val pending = eyeFramePending.computeIfAbsent(role) { AtomicBoolean(false) }
+    if (!pending.compareAndSet(false, true)) return
     val bitmap = snapshotOnMainThread(view, 640, 480)
     if (bitmap == null) {
-      eyeFramePending.set(false)
+      pending.set(false)
       return
     }
     val frameId = eyeFrameIds.incrementAndGet()
@@ -1089,6 +1133,7 @@ class CameraRuntimeCoordinator(
         if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, jpeg)) return@execute
         sendEvent(mapOf(
           "type" to "eye-frame",
+          "role" to role,
           "frameId" to frameId,
           "timestampNs" to timestampNs,
           "width" to bitmap.width,
@@ -1097,28 +1142,30 @@ class CameraRuntimeCoordinator(
         ))
       } finally {
         bitmap.recycle()
-        eyeFramePending.set(false)
+        pending.set(false)
       }
     }
   }
 
-  private fun emitEyeJpegFrame(jpeg: ByteArray, timestampNs: Long) {
-    if (timestampNs - lastEyeFrameAtNs < 41_666_667L) return
-    lastEyeFrameAtNs = timestampNs
-    if (!eyeFramePending.compareAndSet(false, true)) return
+  private fun emitEyeJpegFrame(role: String, jpeg: ByteArray, timestampNs: Long) {
+    if (timestampNs - (lastEyeFrameAtNs[role] ?: 0L) < 41_666_667L) return
+    lastEyeFrameAtNs[role] = timestampNs
+    val pending = eyeFramePending.computeIfAbsent(role) { AtomicBoolean(false) }
+    if (!pending.compareAndSet(false, true)) return
     val frameId = eyeFrameIds.incrementAndGet()
     eyeFrameExecutor.execute {
       try {
         sendEvent(mapOf(
           "type" to "eye-frame",
+          "role" to role,
           "frameId" to frameId,
           "timestampNs" to timestampNs,
-          "width" to (previewDimensions["eye"]?.first ?: 640),
-          "height" to (previewDimensions["eye"]?.second ?: 480),
+          "width" to (previewDimensions[role]?.first ?: 640),
+          "height" to (previewDimensions[role]?.second ?: 480),
           "jpegBase64" to Base64.encodeToString(jpeg, Base64.NO_WRAP),
         ))
       } finally {
-        eyeFramePending.set(false)
+        pending.set(false)
       }
     }
   }
@@ -1148,7 +1195,8 @@ class CameraRuntimeCoordinator(
         }
         val marker = SceneMarkerDetector.detect(bitmap)
         sendSceneObservation(timestampNs, bitmap, hands, marker)
-      } catch (error: Exception) {
+      } catch (error: Throwable) {
+        if (error !is Exception && error !is LinkageError) throw error
         if (handDetectorErrorSent.compareAndSet(false, true)) {
           emitError("scene", "HAND_LANDMARKER_FAILED", error.message ?: "Scene hand tracking could not start.")
         }
@@ -1190,7 +1238,8 @@ class CameraRuntimeCoordinator(
         }
         val marker = SceneMarkerDetector.detect(bitmap)
         sendSceneObservation(timestampNs, bitmap, hands, marker)
-      } catch (error: Exception) {
+      } catch (error: Throwable) {
+        if (error !is Exception && error !is LinkageError) throw error
         if (handDetectorErrorSent.compareAndSet(false, true)) {
           emitError("scene", "HAND_LANDMARKER_FAILED", error.message ?: "Scene hand tracking could not start.")
         }
@@ -1229,8 +1278,10 @@ class CameraRuntimeCoordinator(
       return false
     }
     stopMjpegServer()
-    val sessionId = recordingSessionId
-    val recordedVideos = stopRecording(reason, stopService = false)
+    val (sessionId, recordedVideos) = synchronized(this) {
+      val id = recordingSessionId
+      id to stopRecording(reason, stopService = false)
+    }
     if (sessionId != null) {
       sendEvent(mapOf("type" to "recording-stopped", "sessionId" to sessionId, "reason" to reason, "videos" to recordedVideos))
     }

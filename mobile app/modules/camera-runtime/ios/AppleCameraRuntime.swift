@@ -10,8 +10,10 @@ final class AppleCameraRuntime: NSObject {
   private let sessionQueue = DispatchQueue(label: "com.gazecore.scene-camera.session")
   private let frameQueue = DispatchQueue(label: "com.gazecore.scene-camera.frames", qos: .userInitiated)
   private let recordingLock = NSLock()
+  private let sourceStateLock = NSLock()
   private let recordingSessionStore = RecordingSessionStore()
   private let snapshotLock = NSLock()
+  private let eyeFrameLock = NSLock()
   private let mjpegLock = NSLock()
   private let imageContext = CIContext(options: [.cacheIntermediates: false])
   private var devices: [String: AVCaptureDevice] = [:]
@@ -22,7 +24,7 @@ final class AppleCameraRuntime: NSObject {
   private var outputs: [String: AVCaptureVideoDataOutput] = [:]
   private var frameDelegates: [String: CameraFrameDelegate] = [:]
   private var nextEyeFrameId: Int64 = 0
-  private var lastEyeFrameAtNs: Int64 = 0
+  private var lastEyeFrameAtNs: [String: Int64] = [:]
   private var lastSceneObservationAt: TimeInterval = 0
   private var streamSessions: [String: URLSession] = [:]
   private var streamDelegates: [String: MjpegStreamDelegate] = [:]
@@ -37,6 +39,9 @@ final class AppleCameraRuntime: NSObject {
   private var sourceFrameRates: [String: Int] = [:]
   private var recordingStartedAtNs: Int64 = 0
   private var recordingSessionId: String?
+  private var recordingFinalizing = false
+  private var recordingAutomaticStop = false
+  private var recordingStopWaiters: [([[String: Any]]) -> Void] = []
   private var latestScenePixelBuffer: CVPixelBuffer?
   private var mjpegServer: MjpegServer?
   private var mjpegCaptureEnabled = false
@@ -49,6 +54,23 @@ final class AppleCameraRuntime: NSObject {
     AppleCameraRuntime.shared = self
   }
 
+  private func withSourceState<T>(_ body: () -> T) -> T {
+    sourceStateLock.lock(); defer { sourceStateLock.unlock() }
+    return body()
+  }
+
+  private func markRoleLive(_ role: String) -> String? {
+    withSourceState {
+      guard !liveRoles.contains(role), let sourceId = sourceIds[role] else { return nil }
+      liveRoles.insert(role)
+      return sourceId
+    }
+  }
+
+  private func preview(for role: String) -> CameraPreviewView? {
+    withSourceState { previewViews[role] }
+  }
+
   func discoverSources() -> [[String: Any]] {
     var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
     if #available(iOS 17.0, *), UIDevice.current.userInterfaceIdiom == .pad {
@@ -59,7 +81,8 @@ final class AppleCameraRuntime: NSObject {
       mediaType: .video,
       position: .unspecified
     )
-    devices = Dictionary(uniqueKeysWithValues: discovery.devices.map { ($0.uniqueID, $0) })
+    let discovered = Dictionary(uniqueKeysWithValues: discovery.devices.map { ($0.uniqueID, $0) })
+    withSourceState { devices = discovered }
     return discovery.devices.map { device in
       let isExternal: Bool
       if #available(iOS 17.0, *) {
@@ -123,7 +146,7 @@ final class AppleCameraRuntime: NSObject {
   }
 
   func startMjpegServer(promise: Promise) {
-    guard sourceIds["scene"] != nil else {
+    guard withSourceState({ sourceIds["scene"] != nil }) else {
       promise.reject("MJPEG_CAMERA_NOT_OPEN", "Connect a camera before starting the stream.")
       return
     }
@@ -307,7 +330,7 @@ final class AppleCameraRuntime: NSObject {
       promise.reject("CAMERA_SOURCE_INVALID", "Choose an available camera source.")
       return
     }
-    guard previewViews[role] != nil else {
+    guard preview(for: role) != nil else {
       promise.reject("CAMERA_PREVIEW_NOT_READY", "Keep the camera preview visible, then connect again.")
       return
     }
@@ -324,7 +347,7 @@ final class AppleCameraRuntime: NSObject {
       }
       do {
         try AppleCaptureHost.shared.claimEyeTracking()
-        self.sourceIds = [role: sourceId]
+        self.withSourceState { self.sourceIds = [role: sourceId]; self.liveRoles.removeAll() }
         self.emitState(role: role, sourceId: sourceId, status: "connecting")
         if kind == "stream" {
           guard let url = self.validStreamURL(source["url"] as? String) else {
@@ -358,26 +381,33 @@ final class AppleCameraRuntime: NSObject {
       promise.reject("CAMERA_PAIR_INVALID", "Choose an eye and scene camera.")
       return
     }
-    let allowed = canOpenPair(eye: eye, scene: scene)
-    guard allowed["supported"] as? Bool == true else {
-      promise.reject("CAMERA_PAIR_UNSUPPORTED", allowed["reason"] as? String ?? "This camera pair is unavailable.")
-      return
+    let secondEye = input["eye2"] as? [String: Any]
+    var pairs = [(eye, scene)]
+    if let secondEye { pairs.append((eye, secondEye)); pairs.append((secondEye, scene)) }
+    for (first, second) in pairs {
+      let allowed = canOpenPair(eye: first, scene: second)
+      guard allowed["supported"] as? Bool == true else {
+        promise.reject("CAMERA_PAIR_UNSUPPORTED", allowed["reason"] as? String ?? "This camera combination is unavailable.")
+        return
+      }
     }
     guard let eyeId = eye["id"] as? String, let sceneId = scene["id"] as? String else {
       promise.reject("CAMERA_PAIR_INVALID", "Choose an eye and scene camera.")
       return
     }
     guard
-      previewViews["eye"] != nil,
-      previewViews["scene"] != nil
+      preview(for: "eye") != nil,
+      preview(for: "scene") != nil,
+      secondEye == nil || preview(for: "eye2") != nil
     else {
       promise.reject("CAMERA_PREVIEW_NOT_READY", "Keep both camera previews visible, then connect again.")
       return
     }
 
-    sourceIds = ["eye": eyeId, "scene": sceneId]
-    emitState(role: "eye", sourceId: eyeId, status: "connecting")
-    emitState(role: "scene", sourceId: sceneId, status: "connecting")
+    var plannedSources = ["eye": eyeId, "scene": sceneId]
+    if let secondEye, let secondId = secondEye["id"] as? String { plannedSources["eye2"] = secondId }
+    withSourceState { sourceIds = plannedSources; liveRoles.removeAll() }
+    for (role, sourceId) in plannedSources { emitState(role: role, sourceId: sourceId, status: "connecting") }
     sessionQueue.async { [weak self] in
       guard let self else {
         promise.reject("CAMERA_RUNTIME_CLOSED", "The camera runtime was closed.")
@@ -387,7 +417,9 @@ final class AppleCameraRuntime: NSObject {
         self.closeSessionSynchronously()
         try AppleCaptureHost.shared.claimEyeTracking()
         var cameraSources: [(role: String, device: AVCaptureDevice, mode: [String: Any]?)] = []
-        for (role, source) in [("eye", eye), ("scene", scene)] {
+        var selectedSources = [("eye", eye), ("scene", scene)]
+        if let secondEye { selectedSources.insert(("eye2", secondEye), at: 1) }
+        for (role, source) in selectedSources {
           if source["kind"] as? String == "stream" {
             guard let url = self.validStreamURL(source["url"] as? String) else {
               throw CameraRuntimeError("Enter a complete HTTP(S) MJPEG / video stream URL without embedded credentials.")
@@ -400,7 +432,9 @@ final class AppleCameraRuntime: NSObject {
             cameraSources.append((role, device, source["selectedMode"] as? [String: Any]))
           }
         }
-        if cameraSources.count == 2 {
+        if secondEye != nil && cameraSources.count > 1 {
+          try self.startMultiCamSources(cameraSources)
+        } else if cameraSources.count == 2 {
           let eyeCamera = cameraSources[0]
           let sceneCamera = cameraSources[1]
           try self.startMultiCam(eye: eyeCamera.device, scene: sceneCamera.device, eyeMode: eyeCamera.mode, sceneMode: sceneCamera.mode)
@@ -416,14 +450,16 @@ final class AppleCameraRuntime: NSObject {
   }
 
   func attachPreview(role: String, view: CameraPreviewView) {
-    previewViews[role] = view
+    withSourceState { previewViews[role] = view }
   }
 
   func detachPreview(role: String, view: CameraPreviewView) {
-    if previewViews[role] === view {
+    let detached = withSourceState { () -> Bool in
+      guard previewViews[role] === view else { return false }
       previewViews.removeValue(forKey: role)
-      view.clear()
+      return true
     }
+    if detached { view.clear() }
   }
 
   func close(reason: String = "camera-disconnected") {
@@ -451,10 +487,13 @@ final class AppleCameraRuntime: NSObject {
         self.streamURLs.removeAll()
         self.streamAttempts.removeAll()
         self.streamGeneration = self.streamGeneration.mapValues { $0 + 1 }
-        self.previewViews.values.forEach { $0.clear() }
-        let previous = self.sourceIds
-        self.sourceIds.removeAll()
-        self.liveRoles.removeAll()
+        let previews = self.withSourceState { Array(self.previewViews.values) }
+        previews.forEach { $0.clear() }
+        let previous = self.withSourceState { () -> [String: String] in
+          let previous = self.sourceIds
+          self.sourceIds.removeAll(); self.liveRoles.removeAll()
+          return previous
+        }
         self.backgroundPauseStartedAt = nil
         previous.forEach { role, id in
           self.emitState(role: role, sourceId: id, status: "disconnected")
@@ -470,6 +509,48 @@ final class AppleCameraRuntime: NSObject {
         }
       }
     }
+  }
+
+  private func startMultiCamSources(_ sources: [(role: String, device: AVCaptureDevice, mode: [String: Any]?)]) throws {
+    guard AVCaptureMultiCamSession.isMultiCamSupported else {
+      throw CameraRuntimeError("This device cannot capture the selected cameras together.")
+    }
+    let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: Array(Set(sources.map { $0.device.deviceType })), mediaType: .video, position: .unspecified)
+    guard discovery.supportedMultiCamDeviceSets.contains(where: { set in
+      sources.allSatisfy { source in set.contains { $0.uniqueID == source.device.uniqueID } }
+    }) else { throw CameraRuntimeError("This device does not support the selected camera combination.") }
+    closeSessionSynchronously()
+    let nextSession = AVCaptureMultiCamSession()
+    var sourceOutputs: [String: AVCaptureVideoDataOutput] = [:]
+    nextSession.beginConfiguration()
+    for source in sources {
+      let format = try captureFormat(for: source.device, role: source.role, multiCam: true, selectedMode: source.mode)
+      let fps = (source.mode?["fps"] as? NSNumber)?.doubleValue
+      try setCaptureFormat(format, on: source.device, requestedFrameRate: fps)
+      let input = try AVCaptureDeviceInput(device: source.device)
+      guard nextSession.canAddInput(input) else { throw CameraRuntimeError("A selected camera could not be added to the capture session.") }
+      nextSession.addInputWithNoConnections(input)
+      let output = AVCaptureVideoDataOutput()
+      output.alwaysDiscardsLateVideoFrames = true
+      output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+      guard nextSession.canAddOutput(output) else { throw CameraRuntimeError("A selected camera output could not be added.") }
+      nextSession.addOutputWithNoConnections(output)
+      guard let port = input.ports.first(where: { $0.mediaType == .video }) else { throw CameraRuntimeError("A selected camera did not expose a video stream.") }
+      let connection = AVCaptureConnection(inputPorts: [port], output: output)
+      guard nextSession.canAddConnection(connection) else { throw CameraRuntimeError("The selected camera combination cannot share a capture session.") }
+      nextSession.addConnection(connection)
+      let role = source.role
+      let delegate = CameraFrameDelegate { [weak self] sampleBuffer in self?.receive(sampleBuffer, role: role) }
+      output.setSampleBufferDelegate(delegate, queue: frameQueue)
+      sourceOutputs[role] = output
+      frameDelegates[role] = delegate
+      setPlannedSourceDimensions(role, format: format, framesPerSecond: fps)
+    }
+    nextSession.commitConfiguration()
+    guard nextSession.hardwareCost <= 1 else { throw CameraRuntimeError("The selected camera resolutions cannot run together. Choose lower resolutions.") }
+    session = nextSession
+    outputs = sourceOutputs
+    nextSession.startRunning()
   }
 
   private func startMultiCam(eye: AVCaptureDevice, scene: AVCaptureDevice, eyeMode: [String: Any]?, sceneMode: [String: Any]?) throws {
@@ -686,7 +767,7 @@ final class AppleCameraRuntime: NSObject {
     let delegate = MjpegStreamDelegate(
       onFrame: { [weak self] data in
         guard let self else { return }
-        self.previewViews[role]?.displayJPEG(data)
+        self.preview(for: role)?.displayJPEG(data)
         if let pixelBuffer = self.pixelBuffer(fromJPEG: data) {
           self.receive(pixelBuffer, role: role, timestampNs: Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000))
         }
@@ -720,7 +801,7 @@ final class AppleCameraRuntime: NSObject {
     let player = AVPlayer(playerItem: item)
     players[role] = player
     playerOutputs[role] = output
-    previewViews[role]?.display(player: player)
+    preview(for: role)?.display(player: player)
     player.play()
     checkVideoFrame(role: role, generation: generation)
   }
@@ -745,24 +826,21 @@ final class AppleCameraRuntime: NSObject {
   private func markLive(role: String, generation: Int) {
     guard streamGeneration[role] == generation else { return }
     lastStreamFrameAt[role] = ProcessInfo.processInfo.systemUptime
-    guard !liveRoles.contains(role), let sourceId = sourceIds[role] else { return }
-    liveRoles.insert(role)
+    guard let sourceId = markRoleLive(role) else { return }
     streamAttempts[role] = 0
     emitState(role: role, sourceId: sourceId, status: "live")
   }
 
   private func retryStream(role: String, message: String, generation: Int) {
     guard streamGeneration[role] == generation, let url = streamURLs[role] else { return }
-    liveRoles.remove(role)
+    let sourceId = withSourceState { () -> String? in liveRoles.remove(role); return sourceIds[role] }
     let attempt = (streamAttempts[role] ?? 0) + 1
     streamAttempts[role] = attempt
-    if let sourceId = sourceIds[role] {
-      emitState(role: role, sourceId: sourceId, status: attempt > 5 ? "stalled" : "reconnecting")
-    }
+    if let sourceId { emitState(role: role, sourceId: sourceId, status: attempt > 5 ? "stalled" : "reconnecting") }
     emit([
       "type": "error",
       "role": role,
-      "sourceId": sourceIds[role] ?? "",
+      "sourceId": sourceId ?? "",
       "code": "STREAM_RETRY",
       "message": message,
       "recoverable": true,
@@ -799,7 +877,7 @@ final class AppleCameraRuntime: NSObject {
   }
 
   private func receive(_ sampleBuffer: CMSampleBuffer, role: String) {
-    previewViews[role]?.display(sampleBuffer)
+    preview(for: role)?.display(sampleBuffer)
     guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
     receive(pixelBuffer, role: role, timestampNs: Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000))
   }
@@ -826,13 +904,12 @@ final class AppleCameraRuntime: NSObject {
       }
     }
     appendVideoFrame(pixelBuffer, role: role, timestampNs: timestampNs)
-    if role == "eye" {
-      emitEyeFrame(pixelBuffer, timestampNs: timestampNs)
+    if role == "eye" || role == "eye2" {
+      emitEyeFrame(pixelBuffer, role: role, timestampNs: timestampNs)
     } else if !streamingEnabled {
       emitSceneObservation(pixelBuffer, timestampNs: timestampNs)
     }
-    guard !liveRoles.contains(role), let sourceId = sourceIds[role] else { return }
-    liveRoles.insert(role)
+    guard let sourceId = markRoleLive(role) else { return }
     recordingLock.lock()
     let size = sourceDimensions[role] ?? (width: 0, height: 0)
     let fps = sourceFrameRates[role] ?? 0
@@ -840,9 +917,13 @@ final class AppleCameraRuntime: NSObject {
     emitState(role: role, sourceId: sourceId, status: "live", width: size.width, height: size.height, fps: fps)
   }
 
-  private func emitEyeFrame(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64) {
-    guard timestampNs - lastEyeFrameAtNs >= 41_666_667 else { return }
-    lastEyeFrameAtNs = timestampNs
+  private func emitEyeFrame(_ pixelBuffer: CVPixelBuffer, role: String, timestampNs: Int64) {
+    eyeFrameLock.lock()
+    guard timestampNs - (lastEyeFrameAtNs[role] ?? 0) >= 41_666_667 else { eyeFrameLock.unlock(); return }
+    lastEyeFrameAtNs[role] = timestampNs
+    nextEyeFrameId += 1
+    let frameId = nextEyeFrameId
+    eyeFrameLock.unlock()
     let input = CIImage(cvPixelBuffer: pixelBuffer)
     let width = CVPixelBufferGetWidth(pixelBuffer)
     let height = CVPixelBufferGetHeight(pixelBuffer)
@@ -857,10 +938,10 @@ final class AppleCameraRuntime: NSObject {
       let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.92) else {
       return
     }
-    nextEyeFrameId += 1
     emit([
       "type": "eye-frame",
-      "frameId": nextEyeFrameId,
+      "role": role,
+      "frameId": frameId,
       "timestampNs": timestampNs,
       "width": targetWidth,
       "height": targetHeight,
@@ -895,10 +976,12 @@ final class AppleCameraRuntime: NSObject {
   }
 
   func startRecording(sessionId: String, metadataJson: String) throws -> [String: Any] {
-    guard sourceIds.count == 2 else { throw CameraRuntimeError("Connect both camera sources before recording.") }
+    let activeRoles = withSourceState { Set(sourceIds.keys) }
+    guard activeRoles.contains("eye") && activeRoles.contains("scene") else { throw CameraRuntimeError("Connect both camera sources before recording.") }
     recordingLock.lock()
     defer { recordingLock.unlock() }
-    guard videoRecorders.isEmpty else { throw CameraRuntimeError("A camera recording is already active.") }
+    guard videoRecorders.isEmpty && !recordingFinalizing else { throw CameraRuntimeError("A camera recording is already active or finishing.") }
+    recordingAutomaticStop = false
     let safeId = String(sessionId.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression).prefix(80))
     let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("recordings", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -906,7 +989,7 @@ final class AppleCameraRuntime: NSObject {
     var created: [String: AppleVideoRecorder] = [:]
     do {
       try recordingSessionStore.begin(sessionId: safeId, metadataJson: metadataJson)
-      for role in ["eye", "scene"] {
+      for role in activeRoles.sorted() {
         let captureSize = sourceDimensions[role] ?? (width: 640, height: 480)
         let size = role == "scene" ? captureSize : (width: 640, height: 480)
         let framesPerSecond = sourceFrameRates[role] ?? 30
@@ -916,7 +999,8 @@ final class AppleCameraRuntime: NSObject {
           width: size.width,
           height: size.height,
           framesPerSecond: framesPerSecond,
-          bitRate: bitRate
+          bitRate: bitRate,
+          onFailure: { [weak self] error in self?.stopRecordingAutomatically(sessionId: safeId, reason: "encoder-error", message: error.localizedDescription) }
         )
       }
       recordingStartedAtNs = Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
@@ -948,25 +1032,38 @@ final class AppleCameraRuntime: NSObject {
 
   func stopRecording(reason: String, completion: @escaping ([[String: Any]]) -> Void) {
     recordingLock.lock()
+    if recordingFinalizing {
+      recordingStopWaiters.append(completion)
+      recordingLock.unlock()
+      return
+    }
     let recorders = videoRecorders
+    guard !recorders.isEmpty else { recordingLock.unlock(); completion([]); return }
+    recordingFinalizing = true
+    recordingAutomaticStop = true
+    recordingStopWaiters = [completion]
     videoRecorders.removeAll()
     let sessionId = recordingSessionId
     recordingSessionId = nil
     recordingLock.unlock()
-    guard !recorders.isEmpty else { completion([]); return }
     AppleCaptureHost.shared.finishEyeRecording()
     let group = DispatchGroup()
     let resultLock = NSLock()
     var artifacts: [[String: Any]] = []
+    var failures: [String] = []
     for (role, recorder) in recorders {
       group.enter()
       recorder.finish { result in
         if case .success(let url) = result,
           let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
           let size = attributes[.size] as? NSNumber, size.int64Value > 0 {
-          resultLock.lock()
-          artifacts.append(["role": role, "uri": url.absoluteString, "mimeType": "video/mp4", "sizeBytes": size.int64Value, "reason": reason])
-          resultLock.unlock()
+          var artifact: [String: Any] = ["role": role, "uri": url.absoluteString, "mimeType": "video/mp4", "sizeBytes": size.int64Value, "reason": reason]
+          if let timestamp = recorder.firstFrameTimestampNs { artifact["firstFrameTimestampNs"] = timestamp; artifact["timebase"] = "ios-system-uptime-ns" }
+          resultLock.lock(); artifacts.append(artifact); resultLock.unlock()
+        } else {
+          let message: String
+          if case .failure(let error) = result { message = error.localizedDescription } else { message = "No video was written." }
+          resultLock.lock(); failures.append("\(role): \(message)"); resultLock.unlock()
         }
         group.leave()
       }
@@ -976,12 +1073,32 @@ final class AppleCameraRuntime: NSObject {
         if let metadata = try? self.encodeMetadataJson([
           "stoppedAt": Date().timeIntervalSince1970 * 1_000,
           "videos": artifacts,
-          "truncated": reason != "user",
+          "truncated": reason != "user" || !failures.isEmpty,
         ]) {
           try? self.recordingSessionStore.finish(sessionId: sessionId, finalMetadataJson: metadata)
         }
       }
-      completion(artifacts)
+      if !failures.isEmpty {
+        self.emit(["type": "error", "code": "VIDEO_FINALIZE_FAILED", "message": failures.joined(separator: "; "), "recoverable": true])
+      }
+      self.recordingLock.lock()
+      self.recordingFinalizing = false
+      let waiters = self.recordingStopWaiters
+      self.recordingStopWaiters.removeAll()
+      self.recordingLock.unlock()
+      waiters.forEach { $0(artifacts) }
+    }
+  }
+
+  private func stopRecordingAutomatically(sessionId: String, reason: String, message: String? = nil) {
+    recordingLock.lock()
+    guard recordingSessionId == sessionId && !recordingAutomaticStop && !recordingFinalizing else { recordingLock.unlock(); return }
+    recordingAutomaticStop = true
+    recordingLock.unlock()
+    stopRecording(reason: reason) { [weak self] artifacts in
+      var event: [String: Any] = ["type": "recording-stopped", "sessionId": sessionId, "reason": reason, "videos": artifacts]
+      if let message { event["message"] = message }
+      self?.emit(event)
     }
   }
 
@@ -1000,9 +1117,7 @@ final class AppleCameraRuntime: NSObject {
     guard let recorder else { return }
     let fileSize = (try? FileManager.default.attributesOfItem(atPath: recorder.url.path)[.size] as? NSNumber)?.int64Value ?? 0
     if timestampNs - startedAt >= 600_000_000_000 || fileSize >= 64 * 1024 * 1024 {
-      stopRecording(reason: "limit") { [weak self] artifacts in
-        self?.emit(["type": "recording-stopped", "sessionId": sessionId ?? "", "reason": "limit", "videos": artifacts])
-      }
+      if let sessionId { stopRecordingAutomatically(sessionId: sessionId, reason: "limit") }
       return
     }
     recorder.append(buffer, timestampNs: timestampNs)
@@ -1047,7 +1162,7 @@ final class AppleCameraRuntime: NSObject {
   private func device(for sourceId: String) -> AVCaptureDevice? {
     guard sourceId.hasPrefix("av:") else { return nil }
     let uniqueId = String(sourceId.dropFirst(3))
-    return devices[uniqueId]
+    return withSourceState { devices[uniqueId] }
   }
 
   private func emitState(role: String, sourceId: String, status: String, width: Int? = nil, height: Int? = nil, fps: Int? = nil) {

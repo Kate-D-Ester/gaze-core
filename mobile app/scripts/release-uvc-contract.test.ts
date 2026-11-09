@@ -9,3 +9,15 @@ test.skipIf(!existsSync(mappingPath))("release APK preserves both USB frame call
   expect(mapping).toMatch(/void expo\.modules\.cameraruntime\.CameraStreamManager\.startUsbFeed\$lambda\$[^\n]* -> onFrame/)
   expect(mapping).toMatch(/void expo\.modules\.cameraruntime\.CameraRuntimeCoordinator\.openSource\$lambda\$[^\n]* -> onFrame/)
 })
+
+test.skipIf(!existsSync(mappingPath))("release APK preserves MediaPipe's reflected and native interfaces", () => {
+  const mapping = readFileSync(mappingPath, "utf8")
+  for (const name of [
+    "com.google.mediapipe.framework.PacketCallback",
+    "com.google.mediapipe.framework.ProtoUtil$SerializedMessage",
+    "com.google.mediapipe.proto.MediaPipeLoggingProto$SystemInfo",
+    "com.google.common.flogger.FluentLogger",
+  ]) {
+    expect(mapping).toContain(`${name} -> ${name}:`)
+  }
+})

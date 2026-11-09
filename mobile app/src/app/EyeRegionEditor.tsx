@@ -15,6 +15,7 @@ type Props = {
   previewHeight: number
   observation: EyeObservation | null
   onCommit(region: Region): void
+  compact?: boolean
 }
 
 const HANDLE_POINTS: Record<Handle, [number, number]> = {
@@ -42,6 +43,7 @@ export function EyeRegionEditor({
   previewHeight,
   observation,
   onCommit,
+  compact = false,
 }: Props) {
   const [draft, setDraft] = useState(region)
   const draftRef = useRef(region)
@@ -132,12 +134,12 @@ export function EyeRegionEditor({
         styles.region,
         { left, top, width, height },
       ]}>
-        <Text style={styles.label}>EYE REGION · DRAG TO MOVE</Text>
+        {!compact ? <Text style={styles.label}>EYE REGION · DRAG TO MOVE</Text> : null}
         {(Object.entries(HANDLE_POINTS) as [Handle, [number, number]][]).map(([handle, [x, y]]) => (
           <View key={handle} style={[styles.handle, { left: x * width - 7, top: y * height - 7 }]} />
         ))}
       </View>
-      {observation?.pupil ? (
+      {!compact && observation?.pupil ? (
         <View pointerEvents="none" style={styles.trackerHint}>
           <Text style={styles.hintText}>Pupil tracking is live · resize with the corner or edge handles</Text>
         </View>
