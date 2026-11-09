@@ -14,5 +14,8 @@ export function cameraGeometryIdentity(
     source.deviceId || source.url || source.name,
     dimensions.width,
     dimensions.height,
+    ...(source.captureSize
+      ? [source.captureSize.width, source.captureSize.height]
+      : []),
   ])
 }

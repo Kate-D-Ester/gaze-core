@@ -127,12 +127,35 @@ export const EyePreviewColumnStyles = `
   [@container(max-width:_900px)]:[grid-template-rows:auto_minmax(0,_1fr)]
 `
 
+export const DualEyeWorkspaceStyles = `
+  max-[480px]:[&:not([hidden])]:flex max-[480px]:flex-col
+  max-[480px]:[&>_.eye-preview-column]:shrink-0 max-[480px]:[&>_.eye-controls]:shrink-0
+`
+
+export const DualEyePreviewColumnStyles = `
+  min-w-0 min-h-0 grid gap-2 overflow-y-auto max-[480px]:overflow-visible
+  grid-cols-2 [grid-template-rows:minmax(min-content,_1fr)]
+  max-[980px]:grid-cols-1
+  max-[980px]:[grid-template-rows:repeat(2,_minmax(min-content,_1fr))]
+`
+
+export const EyePreviewStackStyles = `
+  grid min-w-0 min-h-0 gap-2 [grid-template-rows:minmax(290px,_1fr)] auto-rows-auto
+  max-[480px]:[grid-template-rows:minmax(clamp(250px,_calc(75vw_+_16px),_360px),_1fr)]
+`
+
 export const EyePreviewCardStyles = `
   [grid-column:2] [grid-row:1] min-w-0 min-h-0
   flex flex-col overflow-hidden [border:1px_solid_var(--line)]
   [border-radius:11px] [background:var(--eye-preview)] [&.is-empty]:[justify-self:stretch] [&.has-source]:[align-self:stretch]
   [&.has-source]:[justify-self:stretch] [&.has-source]:w-full [&.has-source]:h-full [&.has-source]:[max-width:100%]
   [@container(max-width:_900px)]:[grid-column:1] [@container(max-width:_900px)]:[grid-row:2]
+`
+
+export const DualEyePreviewCardStyles = `
+  min-w-0 min-h-0
+  flex flex-col overflow-hidden [border:1px_solid_var(--line)]
+  [border-radius:11px] [background:var(--eye-preview)]
 `
 
 export const EyeControlsStyles = `

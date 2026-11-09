@@ -36,12 +36,21 @@ function featureAt(target: Point): Point {
 function feed(
   session: CalibrationSession,
   feature: Point,
-  start: number
+  start: number,
+  secondEye?: Point
 ): number {
   let time = start
   for (let index = 0; index < 30; index++) {
     time += 100
-    session.observe({ id: time, timestamp: time, feature }, time)
+    session.observe(
+      {
+        id: time,
+        timestamp: time,
+        feature,
+        ...(secondEye ? { secondEye } : {}),
+      },
+      time
+    )
     if (session.snapshot.phase !== "fixation") break
   }
   return time
@@ -50,6 +59,37 @@ function next(session: CalibrationSession, time: number): number {
   session.observe(null, time + 300)
   return time + 300
 }
+
+test("one binocular screen calibration captures nine paired points", () => {
+  const session = new CalibrationSession({
+    headEnabled: false,
+    binocular: true,
+  })
+  session.start(0)
+  let time = feed(session, [0, 0], 0)
+  expect(session.samples).toHaveLength(0)
+  for (const depth of [0.65]) {
+    for (let i = 0; i < 9; i++) {
+      const [x, y] = featureAt(session.snapshot.target)
+      time = next(
+        session,
+        feed(session, [(x + 0.032) / depth, y / depth], time, [
+          (x - 0.032) / depth,
+          y / depth,
+        ])
+      )
+    }
+  }
+  expect(session.snapshot.phase).toBe("complete")
+  expect(session.samples).toHaveLength(9)
+  expect(
+    session.samples.every((sample) =>
+      sample.measurements?.every((reading) => reading.secondEye)
+    )
+  ).toBe(true)
+  expect(fitCalibration(session.samples)?.binocular).toBeDefined()
+})
+
 
 test("waits for Start, and duplicate or stale frames cannot finish a fixation", () => {
   const session = new CalibrationSession({ headEnabled: false })

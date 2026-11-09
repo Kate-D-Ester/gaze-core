@@ -5,6 +5,8 @@ import {
   Image as ImageIcon,
   Pencil,
   Plus,
+  ScanLine,
+  Settings2,
 } from "lucide-react"
 import {
   useEffect,
@@ -24,10 +26,15 @@ import {
   EyeManualModelMoveTargetStyles,
   EyeManualModelOverlayStyles,
   EyePreviewEmptyStyles,
+  EyePreviewEmptyCompactStyles,
   EyePreviewHeadingStyles,
+  EyePreviewHeadingCompactStyles,
   EyePreviewImageStyles,
+  EyePreviewImageCompactStyles,
   EyePreviewStageStyles,
+  EyePreviewStageCompactStyles,
   EyePreviewStyles,
+  EyePreviewCompactStyles,
   EyePreviewSwitchStyles,
   EyePreviewToolsStyles,
   EyeRoiEditStyles,
@@ -241,6 +248,8 @@ export function drawEyePreviewFrame(
 }
 export function EyePreview({
   tracker,
+  compact = false,
+  cameraLabel = "Eye camera",
   selectRegion,
   cornerMode,
   pendingCorner,
@@ -266,6 +275,7 @@ export function EyePreview({
   const [redraw, setRedraw] = useState(false)
   const [view, setView] = useState<"image" | "threshold">("image")
   const { frame, dimensions } = tracker
+  const frameAspect = dimensions.width / dimensions.height
   const roi = tracker.settings.roi
   const displayRegion = selection ?? roi
   let previewClassName = ""
@@ -274,18 +284,18 @@ export function EyePreview({
   } else if (cornerMode === "create") {
     previewClassName = "selectable"
   }
-  let previewLabel = "Eye camera preview"
+  let previewLabel = `${cameraLabel} preview`
   if (selectRegion) {
-    previewLabel =
-      "Eye region editor. Arrow keys move; Shift and arrows resize; Alt uses 10 pixel steps."
+    const editor = compact
+      ? `${cameraLabel} region editor`
+      : "Eye region editor"
+    previewLabel = `${editor}. Arrow keys move; Shift and arrows resize; Alt uses 10 pixel steps.`
   } else if (cornerMode === "create" && pendingCorner) {
-    previewLabel =
-      "Eye camera preview. Drag the first corner if needed, then select the other corner."
+    previewLabel = `${cameraLabel} preview. Drag the first corner if needed, then select the other corner.`
   } else if (cornerMode === "edit" && tracker.settings.corners) {
-    previewLabel =
-      "Eye camera preview. Drag a plus endpoint to resize the eye model, or drag inside its circle to move it."
+    previewLabel = `${cameraLabel} preview. Drag a plus endpoint to resize the eye model, or drag inside its circle to move it.`
   } else if (cornerMode === "create") {
-    previewLabel = "Eye camera preview. Click to place the first eye corner."
+    previewLabel = `${cameraLabel} preview. Click to place the first eye corner.`
   }
   useEffect(() => {
     if (view === "threshold") {
@@ -293,6 +303,9 @@ export function EyePreview({
     }
   }, [onThresholdViewChange, view])
   useLayoutEffect(() => {
+    if (compact) {
+      return
+    }
     const preview = previewRef.current
     const previewCard = preview?.closest<HTMLElement>(".eye-preview-card")
     const workspace = previewCard?.parentElement
@@ -443,6 +456,7 @@ export function EyePreview({
     resize()
     return () => observer.disconnect()
   }, [
+    compact,
     dimensions.height,
     dimensions.width,
     selectRegion,
@@ -839,108 +853,143 @@ export function EyePreview({
   const regionEditingHint = redraw
     ? "Draw a new box"
     : "Drag to move · handles to resize"
+  const orientationControls = tracker.transform && (
+    <CameraTransformControls
+      label={cameraLabel}
+      value={tracker.transform}
+      disabled={transformDisabled}
+      onChange={(value) => {
+        tracker.setTransform(value)
+        onTransformChange?.()
+      }}
+    />
+  )
   const canvasTabIndex = selectRegion || cornerMode === "create" ? 0 : undefined
   return (
     <div
-      className={`eye-preview ${EyePreviewStyles} ${tracker.source ? "has-source" : "is-empty"}`}
+      className={`eye-preview ${compact ? EyePreviewCompactStyles : EyePreviewStyles} ${tracker.source ? "has-source" : "is-empty"}`}
       ref={previewRef}
     >
-      <div className={`eye-preview-heading ${EyePreviewHeadingStyles}`}>
-        <span>
-          <span
-            className={
-              tracker.source &&
-              (!tracker.connection || tracker.connection === "live")
-                ? `status-light ${StatusLightStyles} on`
-                : `status-light ${StatusLightStyles}`
-            }
-          />
-          Eye camera
-        </span>
-        {tracker.source && !readOnly && (
-          <div className={`eye-preview-tools ${EyePreviewToolsStyles}`}>
-            {tracker.transform && (
-              <CameraTransformControls
-                label="Eye camera"
-                value={tracker.transform}
-                disabled={transformDisabled}
-                onChange={(value) => {
-                  tracker.setTransform(value)
-                  onTransformChange?.()
-                }}
-              />
+      {(!compact || !readOnly) && (
+        <div
+          className={`eye-preview-heading ${compact ? EyePreviewHeadingCompactStyles : EyePreviewHeadingStyles}`}
+        >
+          <span>
+            <span
+              className={
+                tracker.source &&
+                (!tracker.connection || tracker.connection === "live")
+                  ? `status-light ${StatusLightStyles} on`
+                  : `status-light ${StatusLightStyles}`
+              }
+            />
+            {compact ? (
+              <span className="sr-only">{cameraLabel}</span>
+            ) : (
+              cameraLabel
             )}
-            <div
-              className={`eye-preview-switch ${EyePreviewSwitchStyles}`}
-              role="group"
-              aria-label="Preview display"
-            >
-              <button
-                aria-label="Show camera image"
-                title="Show camera image"
-                aria-pressed={view === "image"}
-                data-tooltip="Show camera image"
-                onClick={() => {
-                  setView("image")
-                  onThresholdViewChange?.(false)
-                }}
-              >
-                <ImageIcon size={15} aria-hidden="true" />
-              </button>
-              <button
-                aria-label="Show threshold view"
-                title="Show threshold view"
-                aria-pressed={view === "threshold"}
-                data-tooltip="Show threshold view"
-                onClick={() => setView("threshold")}
-              >
-                <Contrast size={15} aria-hidden="true" />
-              </button>
-            </div>
-            {cornerMode && (
+          </span>
+          {tracker.source && !readOnly && (
+            <div className={`eye-preview-tools ${EyePreviewToolsStyles}`}>
+              {!compact && orientationControls}
+              {compact && orientationControls && (
+                <details>
+                  <summary
+                    aria-label={`${cameraLabel} orientation controls`}
+                    title="Camera orientation"
+                    className="grid h-8 w-8 cursor-pointer list-none place-items-center rounded border border-[var(--eye-preview-line)] [&::-webkit-details-marker]:hidden"
+                  >
+                    <Settings2 size={15} aria-hidden="true" />
+                  </summary>
+                  <div className="absolute top-full right-3 z-10 mt-1 w-max max-w-[calc(100%_-_1.5rem)] rounded bg-[var(--eye-preview)] shadow-lg [&>div]:flex-wrap">
+                    {orientationControls}
+                  </div>
+                </details>
+              )}
               <div
-                className={`eye-corner-mode-switch ${EyeCornerModeSwitchStyles}`}
+                className={`eye-preview-switch ${EyePreviewSwitchStyles}`}
                 role="group"
-                aria-label="Manual eye model mode"
+                aria-label="Preview display"
               >
                 <button
-                  type="button"
-                  aria-label="Create eye model"
-                  data-tooltip="Create eye model"
-                  aria-pressed={cornerMode === "create"}
-                  onClick={() => onCornerModeChange("create")}
+                  aria-label="Show camera image"
+                  title="Show camera image"
+                  aria-pressed={view === "image"}
+                  data-tooltip="Show camera image"
+                  onClick={() => {
+                    setView("image")
+                    onThresholdViewChange?.(false)
+                  }}
                 >
-                  <Plus size={14} aria-hidden="true" />
+                  <ImageIcon size={15} aria-hidden="true" />
                 </button>
                 <button
-                  type="button"
-                  aria-label="Edit eye model"
-                  data-tooltip="Edit eye model"
-                  aria-pressed={cornerMode === "edit"}
-                  disabled={!tracker.settings.corners}
-                  onClick={() => onCornerModeChange("edit")}
+                  aria-label="Show threshold view"
+                  title="Show threshold view"
+                  aria-pressed={view === "threshold"}
+                  data-tooltip="Show threshold view"
+                  onClick={() => setView("threshold")}
                 >
-                  <Pencil size={13} aria-hidden="true" />
+                  <Contrast size={15} aria-hidden="true" />
                 </button>
               </div>
-            )}
-            <button
-              className={`eye-roi-edit ${EyeRoiEditStyles} ${selectRegion ? "active" : ""}`}
-              aria-label="Edit eye region"
-              title="Edit eye region"
-              data-tooltip="Edit eye region"
-              aria-pressed={selectRegion}
-              onClick={() => {
-                setRedraw(false)
-                onEditRegion?.()
-                ref.current?.focus()
-              }}
-            >
-              <Crop size={15} aria-hidden="true" />
-            </button>
-          </div>
-        )}
-      </div>
+              {cornerMode && (
+                <div
+                  className={`eye-corner-mode-switch ${EyeCornerModeSwitchStyles}`}
+                  role="group"
+                  aria-label="Manual eye model mode"
+                >
+                  <button
+                    type="button"
+                    aria-label="Create eye model"
+                    data-tooltip="Create eye model"
+                    aria-pressed={cornerMode === "create"}
+                    onClick={() => onCornerModeChange("create")}
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Edit eye model"
+                    data-tooltip="Edit eye model"
+                    aria-pressed={cornerMode === "edit"}
+                    disabled={!tracker.settings.corners}
+                    onClick={() => onCornerModeChange("edit")}
+                  >
+                    <Pencil size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+              <button
+                className={`eye-roi-edit ${EyeRoiEditStyles} ${selectRegion ? "active" : ""}`}
+                aria-label="Edit eye region"
+                title="Edit eye region"
+                data-tooltip="Edit eye region"
+                aria-pressed={selectRegion}
+                onClick={() => {
+                  setRedraw(false)
+                  onEditRegion?.()
+                  ref.current?.focus()
+                }}
+              >
+                <Crop size={15} aria-hidden="true" />
+              </button>
+              {compact && selectRegion && (
+                <button
+                  type="button"
+                  className={`eye-roi-edit ${EyeRoiEditStyles} ${redraw ? "active" : ""}`}
+                  aria-label="Redraw eye region"
+                  title="Redraw eye region"
+                  aria-pressed={redraw}
+                  onClick={() => setRedraw(!redraw)}
+                >
+                  <ScanLine size={15} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       {tracker.source ? (
         <>
           {tracker.source.kind === "network" &&
@@ -953,7 +1002,7 @@ export function EyePreview({
                 {cameraRecoveryLabel}
               </div>
             )}
-          {selectRegion && (
+          {!compact && selectRegion && (
             <div className={`eye-roi-toolbar ${EyeRoiToolbarStyles}`}>
               <span>{regionEditingHint}</span>
               <button aria-pressed={redraw} onClick={() => setRedraw(!redraw)}>
@@ -962,14 +1011,19 @@ export function EyePreview({
             </div>
           )}
           <div
-            className={`eye-preview-stage ${EyePreviewStageStyles}`}
-            style={{
-              aspectRatio: dimensions.width / dimensions.height,
-            }}
+            className={`eye-preview-stage ${compact ? EyePreviewStageCompactStyles : EyePreviewStageStyles}`}
+            style={compact ? undefined : { aspectRatio: frameAspect }}
           >
             <div
-              className={`eye-preview-image ${EyePreviewImageStyles}`}
-              style={{ maxWidth: dimensions.width }}
+              className={`eye-preview-image ${compact ? EyePreviewImageCompactStyles : EyePreviewImageStyles}`}
+              style={
+                compact
+                  ? {
+                      width: `min(100cqw, ${100 * frameAspect}cqh)`,
+                      aspectRatio: frameAspect,
+                    }
+                  : { maxWidth: dimensions.width }
+              }
               onPointerMove={(event) => {
                 if (moveCornerGesture(event)) {
                   return
@@ -1086,7 +1140,9 @@ export function EyePreview({
           </div>
         </>
       ) : (
-        <div className={`eye-preview-empty ${EyePreviewEmptyStyles}`}>
+        <div
+          className={`eye-preview-empty ${compact ? EyePreviewEmptyCompactStyles : EyePreviewEmptyStyles}`}
+        >
           <div className={`eye-camera-outline ${EyeCameraOutlineStyles}`}>
             <Camera size={30} strokeWidth={1.2} />
           </div>

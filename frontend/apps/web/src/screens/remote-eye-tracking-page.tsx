@@ -32,6 +32,7 @@ import { RemotePerformanceReadout } from "@/features/remote-eye-tracking/compone
 import { RemoteVectorReadout } from "@/features/remote-eye-tracking/components/remote-vector-readout"
 import { GazeOffsetControls } from "@/features/eye-tracking/components/gaze-offset-controls"
 import { SavedCameraOption } from "@/features/eye-tracking/components/saved-camera-option"
+import { CameraResolutionControls } from "@/features/eye-tracking/components/camera-source-type"
 import { applyGazeOffset } from "@/features/eye-tracking/gaze-offset"
 import { useCameraSourcePreferences } from "@/features/eye-tracking/use-camera-source-preferences"
 import { useGazeAdjustment } from "@/features/eye-tracking/use-gaze-adjustment"
@@ -219,6 +220,17 @@ export function RemoteEyeTrackingPage() {
   const selected = REMOTE_MODES.find((item) => item.id === mode)
   const replaying = tracker.source === "video"
   const ready = tracker.status === "ready"
+  const cameraResolution = (
+    <CameraResolutionControls
+      label="Camera"
+      track={tracker.cameraTrack}
+      disabled={!ready || !!capture || recording.status === "recording"}
+      onApplied={() => {
+        clearCalibration()
+        setNotice("Camera resolution changed. Calibrate again before tracking.")
+      }}
+    />
+  )
   const invalidateCalibration = useCallback(() => {
     clearCalibration()
     let nextStep = 1
@@ -1131,6 +1143,7 @@ export function RemoteEyeTrackingPage() {
                     ))}
                   </select>
                 </label>
+                {cameraResolution}
                 {tracker.cameraAccess === "requesting" && (
                   <p className={`remote-muted ${RemoteMutedStyles}`}>
                     Allow camera access in your browser.
@@ -1320,6 +1333,7 @@ export function RemoteEyeTrackingPage() {
               <>
                 <h2>Calibration</h2>
                 <p>Follow the dot.</p>
+                {cameraResolution}
                 {calibration && (
                   <IconButton
                     label="Preview current calibration"

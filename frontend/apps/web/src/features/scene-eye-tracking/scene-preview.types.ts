@@ -40,6 +40,7 @@ export type ScenePreviewProps = {
   trace: GazeMeasurement[]
   holds: CalibrationHold[]
   capturing: boolean
+  regionTarget?: boolean
   target: Point | null
   progress: number
   connection: NetworkConnectionState

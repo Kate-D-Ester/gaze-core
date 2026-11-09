@@ -90,11 +90,16 @@ export function saveSceneProfile(
   const calibration = structuredClone(data.calibration)
   calibration.holds = calibration.holds.map((hold) => ({
     ...hold,
-    pairs: hold.pairs.slice(0, 1).map((pair) => ({
-      ...pair,
-      feature: [...hold.feature],
-      target: [...hold.target],
-    })),
+    pairs: hold.pairs.slice(0, 1).map((pair) => {
+      const summary = {
+        ...pair,
+        feature: [...hold.feature] as typeof hold.feature,
+        ...(hold.secondEye ? { secondEye: hold.secondEye } : {}),
+        target: [...hold.target] as typeof hold.target,
+      }
+      delete summary.rays
+      return summary
+    }),
   }))
   const profile: SceneCalibrationProfile = {
     id: existing?.id ?? crypto.randomUUID(),
@@ -136,6 +141,15 @@ export function sceneProfileSetupIssue(
   profile: SceneCalibrationProfile,
   setup: SceneProfileSetup
 ): string {
+  if (!!profile.calibration.binocular !== !!setup.binocular) {
+    return "Select the same number of eye cameras used for this profile."
+  }
+  if (
+    setup.binocular &&
+    (!setup.fingerprint || profile.setup.fingerprint !== setup.fingerprint)
+  ) {
+    return "Use the same two eye cameras, scene camera, and eye models as this profile."
+  }
   if (profile.setup.trackerFormat !== setup.trackerFormat) {
     return "Select the same Manual or Auto eye tracker used for this profile."
   }

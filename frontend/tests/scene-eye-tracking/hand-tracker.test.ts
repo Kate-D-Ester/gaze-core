@@ -113,6 +113,17 @@ test("preview smoothing reduces small jitter without altering accepted raw finge
   expect(state.previewHand?.landmarks[0][8].x).toBeLessThan(0.508)
   expect(state.previewHand?.scene.id).toBe(2)
 })
+test("closing an unrelated finger does not discard a stable calibration fingertip", async () => {
+  const h = harness()
+  h.reply({ type: "ready" })
+  await replyHand(h, 1)
+  const closed = handJoints()
+  closed[20].x += 0.2
+  await replyHand(h, 2, closed)
+  expect(h.t.getSnapshot().hand?.landmarks[0][8].x).toBe(0.5)
+  expect(h.t.getSnapshot().hand?.landmarks[0][20].x).toBe(closed[20].x)
+  expect(h.t.getSnapshot().previewHand?.scene.id).toBe(2)
+})
 test("confirmed hand movement and reacquisition reset the preview instead of lagging behind", async () => {
   const h = harness()
   h.reply({ type: "ready" })

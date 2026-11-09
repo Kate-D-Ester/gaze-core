@@ -15,6 +15,8 @@ export type CameraSourcePreferenceController = CameraSourcePreferences & {
 export type CameraSourceRole =
   | "eye"
   | "scene-eye"
+  | "second-eye"
+  | "scene-second-eye"
   | "scene"
   | "head"
   | "remote-mobile"

@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mapGaze } from "../../apps/web/src/features/eye-tracking/calibration"
+import {
+  CALIBRATION_TARGETS,
+  mapGaze,
+} from "../../apps/web/src/features/eye-tracking/calibration"
 import {
   fixtureCalibrationSamples,
   fixtureEyeFeature,
@@ -44,6 +47,38 @@ function fit(samples: CalibrationSample[]): CalibrationFitResponse {
   } as MessageEvent<CalibrationFitRequest>)
   return responses.at(-1)!
 }
+
+test("the screen worker learns viewing-distance changes from paired fixations", () => {
+  const samples = [0.55, 0.95].flatMap((depth) =>
+    CALIBRATION_TARGETS.map((target) => {
+      const [x, y] = target.map((coordinate) => coordinate - 0.5)
+      return {
+        target,
+        feature: [(x + 0.032) / depth, y / depth] as [number, number],
+        secondEye: [
+          0.23 + (0.8 * y) / depth,
+          0.11 - (1.2 * (x - 0.032)) / depth,
+        ] as [number, number],
+      }
+    })
+  )
+  const model = fit(samples).calibration!
+  const depth = 0.74
+  const left: [number, number] = [(0.23 + 0.032) / depth, -0.19 / depth]
+  const right: [number, number] = [
+    0.23 - (0.8 * 0.19) / depth,
+    0.11 - (1.2 * (0.23 - 0.032)) / depth,
+  ]
+  const point = mapGaze(model, left, null, right)!
+  expect(point[0]).toBeCloseTo(0.73, 2)
+  expect(point[1]).toBeCloseTo(0.31, 2)
+  expect(mapGaze(model, left)).toBeNull()
+  expect(fit(samples.slice(0, 9)).calibration).not.toBeNull()
+  expect(
+    fit([...samples.slice(0, 9), ...samples.slice(0, 9)]).calibration
+  ).toBeNull()
+})
+
 
 test("a head-fit failure preserves the completed screen mapping and explains the failed check", () => {
   const samples = fixtureTargets.map((target) => ({

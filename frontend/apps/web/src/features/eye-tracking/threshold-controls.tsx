@@ -1,19 +1,30 @@
 import { SlidersHorizontal, WandSparkles } from "lucide-react"
-import { useState, type CSSProperties } from "react"
+import { useId, useState, type CSSProperties } from "react"
 import {
   EyeThresholdControlRowStyles,
+  EyeThresholdControlRowCompactStyles,
   EyeThresholdControlsStyles,
+  EyeThresholdControlsCompactStyles,
   EyeThresholdFieldLabelStyles,
+  EyeThresholdFieldLabelCompactStyles,
   EyeThresholdHeadingStyles,
+  EyeThresholdHeadingCompactStyles,
   EyeThresholdModesStyles,
   EyeThresholdSliderStyles,
   EyeThresholdTitleStyles,
   EyeThresholdTuningStyles,
+  EyeThresholdTuningCompactStyles,
   EyeThresholdValueStyles,
+  EyeThresholdValueCompactStyles,
 } from "../tracking-ui/threshold-styles"
 import { HelpTip } from "./components/help-tip"
 import type { ThresholdControlsProps } from "./threshold-controls.types"
-export function ThresholdControls({ tracker, update }: ThresholdControlsProps) {
+export function ThresholdControls({
+  tracker,
+  update,
+  compact = false,
+}: ThresholdControlsProps) {
+  const thresholdId = useId()
   const { settings, frame } = tracker
   const spatial = settings.format === "spatial"
   const manual = !spatial || settings.thresholdMode === "manual"
@@ -31,10 +42,12 @@ export function ThresholdControls({ tracker, update }: ThresholdControlsProps) {
   }
   return (
     <section
-      className={`eye-threshold-controls ${EyeThresholdControlsStyles}`}
+      className={`eye-threshold-controls ${compact ? EyeThresholdControlsCompactStyles : EyeThresholdControlsStyles}`}
       aria-label="Threshold adjustment"
     >
-      <div className={`eye-threshold-heading ${EyeThresholdHeadingStyles}`}>
+      <div
+        className={`eye-threshold-heading ${compact ? EyeThresholdHeadingCompactStyles : EyeThresholdHeadingStyles}`}
+      >
         <div className={`eye-threshold-title ${EyeThresholdTitleStyles}`}>
           <strong>Threshold</strong>
         </div>
@@ -47,10 +60,12 @@ export function ThresholdControls({ tracker, update }: ThresholdControlsProps) {
           }
         />
       </div>
-      <div className={`eye-threshold-tuning ${EyeThresholdTuningStyles}`}>
+      <div
+        className={`eye-threshold-tuning ${compact ? EyeThresholdTuningCompactStyles : EyeThresholdTuningStyles}`}
+      >
         {spatial && (
           <div
-            className={`eye-threshold-modes ${EyeThresholdModesStyles}`}
+            className={`eye-threshold-modes ${EyeThresholdModesStyles} ${compact ? "max-[480px]:p-0.5 max-[480px]:[&_button]:w-7" : ""}`}
             role="group"
             aria-label="Threshold mode"
           >
@@ -90,16 +105,16 @@ export function ThresholdControls({ tracker, update }: ThresholdControlsProps) {
           </div>
         )}
         <div
-          className={`eye-threshold-control-row ${EyeThresholdControlRowStyles}`}
+          className={`eye-threshold-control-row ${compact ? EyeThresholdControlRowCompactStyles : EyeThresholdControlRowStyles}`}
         >
           <label
-            className={`eye-threshold-field-label ${EyeThresholdFieldLabelStyles}`}
-            htmlFor="eye-threshold-range"
+            className={`eye-threshold-field-label ${compact ? EyeThresholdFieldLabelCompactStyles : EyeThresholdFieldLabelStyles}`}
+            htmlFor={thresholdId}
           >
             {manual ? "Cutoff" : "Bias"}
           </label>
           <input
-            id="eye-threshold-range"
+            id={thresholdId}
             className={`eye-threshold-slider ${EyeThresholdSliderStyles}`}
             type="range"
             aria-label={manual ? "Pupil threshold" : "Auto threshold bias"}
@@ -116,7 +131,7 @@ export function ThresholdControls({ tracker, update }: ThresholdControlsProps) {
             }}
           />
           <input
-            className={`eye-threshold-value ${EyeThresholdValueStyles}`}
+            className={`eye-threshold-value ${compact ? EyeThresholdValueCompactStyles : EyeThresholdValueStyles}`}
             type="number"
             aria-label="Threshold value"
             min={minimum}

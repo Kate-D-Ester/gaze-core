@@ -18,6 +18,10 @@ export type FailedSceneCandidate = {
 }
 
 export type SceneSessionSnapshot = {
+  depthSweep?: "ready" | "recording" | null
+  depthSweepSamples?: number
+  binocular?: boolean
+  distancePass?: "near" | "move-farther" | "far" | null
   failedCandidate?: FailedSceneCandidate | null
   method: CalibrationMethod
   calibration: SceneCalibration | null

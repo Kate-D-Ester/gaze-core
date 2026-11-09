@@ -156,6 +156,20 @@ describe("near-eye translation compensation", () => {
     )
   })
 
+  it.each([-3, 3])(
+    "automatically compensates a small vertical shift of %p pixels",
+    (shift) => {
+      const baseline = lock("classic")
+      sweep([0, shift])
+      const corrected = observe(pupil(0, [0, shift]))
+      expect(corrected.slippage?.status).toBe("compensated")
+      expect(Math.abs(corrected.slippage!.offset[1] - shift)).toBeLessThan(0.2)
+      expect(
+        Math.abs(corrected.gaze!.direction[1] - baseline.gaze!.direction[1])
+      ).toBeLessThan(0.005)
+    }
+  )
+
   it("requires diverse gaze directions instead of learning a fixation or line as slippage", () => {
     lock()
     for (let index = 0; index < 144; index++) {

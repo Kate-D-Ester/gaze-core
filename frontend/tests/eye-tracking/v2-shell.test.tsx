@@ -12,6 +12,8 @@ const { EyeTrackingWorkspace } =
 const { default: nextConfig } = await import("../../apps/web/next.config")
 const { DashboardPage } =
   await import("../../apps/web/src/screens/dashboard-page")
+const { CameraResolutionControls } =
+  await import("../../apps/web/src/features/eye-tracking/components/camera-source-type")
 
 const host = document.createElement("div")
 let root: ReturnType<typeof createRoot>
@@ -23,6 +25,59 @@ afterEach(async () => {
   localStorage.removeItem("v2-shell-test-theme")
   localStorage.removeItem("gazecore-theme")
   localStorage.removeItem("theme")
+})
+
+test("resolution controls show crop-and-scale confirmation next to the apply button", async () => {
+  let settings = { width: 1152, height: 720, resizeMode: "none" }
+  let applied = 0
+  const track = {
+    id: "scene",
+    getSettings: () => settings,
+    getCapabilities: () => ({
+      width: { min: 96, max: 1536 },
+      height: { min: 96, max: 1536 },
+      resizeMode: ["none", "crop-and-scale"],
+    }),
+    getConstraints: () => ({}),
+    async applyConstraints(constraints: MediaTrackConstraints) {
+      if (
+        (
+          constraints as MediaTrackConstraints & {
+            resizeMode?: { exact?: string }
+          }
+        ).resizeMode?.exact === "none"
+      )
+        throw new DOMException("No native mode", "OverconstrainedError")
+      settings = { width: 800, height: 600, resizeMode: "crop-and-scale" }
+    },
+  } as unknown as MediaStreamTrack
+  document.body.append(host)
+  await act(async () => {
+    root = createRoot(host)
+    root.render(
+      createElement(CameraResolutionControls, {
+        label: "Scene camera",
+        track,
+        onApplied: () => applied++,
+      })
+    )
+  })
+  const picker = host.querySelector<HTMLSelectElement>(
+    'select[aria-label="Scene camera resolution"]'
+  )!
+  await act(async () => {
+    picker.value = "800x600"
+    picker.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  const button = [...host.querySelectorAll("button")].find(
+    (item) => item.textContent === "Apply resolution"
+  )!
+  await act(async () => button.click())
+  expect(applied).toBe(1)
+  expect(button.nextElementSibling?.textContent).toContain(
+    "browser crop and scale"
+  )
+  expect(host.textContent).toContain("Current · 800 × 600")
 })
 
 test("the app defaults to dark even when an old light preference exists", async () => {
@@ -140,6 +195,10 @@ test("threshold and preview render as separate sibling cards", async () => {
   )
   expect(thresholdCard.parentElement).toBe(column)
   expect(previewCard.parentElement).toBe(column)
+  expect(
+    thresholdCard.nextElementSibling?.classList.contains("eye-preview-card")
+  ).toBe(true)
+  expect(previewCard.querySelector(".eye-preview-heading .sr-only")).toBeNull()
   expect(previewCard.querySelector(".eye-preview")).not.toBeNull()
   expect(comparison).not.toBeNull()
   expect(comparison?.parentElement).toBe(previewCard)
@@ -161,6 +220,41 @@ test("threshold and preview render as separate sibling cards", async () => {
   ])
   expect(host.querySelectorAll(".eye-viewfinder-corner")).toHaveLength(0)
 })
+
+test.each([false, true])(
+  "near-eye workspace (scene: %p) switches between one and two camera feeds",
+  async (sceneMode) => {
+    let workers = 0
+    ;(globalThis as any).Worker = class {
+      constructor() {
+        workers++
+      }
+      postMessage() {}
+      terminate() {
+        workers--
+      }
+    }
+    globalThis.requestAnimationFrame = () => 1
+    globalThis.cancelAnimationFrame = () => {}
+    document.body.append(host)
+    await act(async () => {
+      root = createRoot(host)
+      root.render(createElement(EyeTrackingWorkspace, { sceneMode }))
+    })
+    const mode = host.querySelector('[aria-label="Eye camera count"]')!
+    const [single, two] = [...mode.querySelectorAll("button")]
+    expect(single.getAttribute("aria-pressed")).toBe("true")
+    expect(workers).toBe(1)
+    await act(async () => two.click())
+    expect(host.querySelectorAll(".eye-preview-card")).toHaveLength(2)
+    expect(host.querySelector('[aria-label="Left eye camera"]')).not.toBeNull()
+    expect(host.querySelector('[aria-label="Right eye camera"]')).not.toBeNull()
+    expect(workers).toBe(2)
+    await act(async () => single.click())
+    expect(host.querySelectorAll(".eye-preview-card")).toHaveLength(1)
+    expect(workers).toBe(1)
+  }
+)
 
 test("the screen tracker has a public Next page and a permanent v2 redirect", async () => {
   const source = await Bun.file(

@@ -56,6 +56,25 @@ function parseNetworkUrl(input: string): URL {
   }
   return url
 }
+export function isExcludedStreamUrl(
+  input: string,
+  excluded: readonly string[]
+): boolean {
+  if (!excluded.length) {
+    return false
+  }
+  try {
+    const url = parseNetworkUrl(input)
+    url.hash = ""
+    return excluded.some((value) => {
+      const other = parseNetworkUrl(value)
+      other.hash = ""
+      return other.href === url.href
+    })
+  } catch {
+    return false
+  }
+}
 function getEsp32StreamFallback(url: URL): URL | null {
   if (url.protocol !== "http:" || url.port || url.pathname !== "/stream") {
     return null

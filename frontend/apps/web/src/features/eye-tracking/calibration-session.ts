@@ -76,9 +76,17 @@ function calibrationSample(
     target: [...target],
     measurements: observations.map((reading) => ({
       feature: [...reading.feature],
+      ...(reading.secondEye
+        ? { secondEye: [...reading.secondEye] as Point }
+        : {}),
       timestamp: reading.timestamp,
       headPose: reading.headPose,
     })),
+  }
+  if (observations.every((reading) => reading.secondEye)) {
+    sample.secondEye = averageFeature(
+      observations.map((reading) => reading.secondEye!)
+    )
   }
   if (headEnabled && observations.every((reading) => reading.headPose)) {
     sample.headPose = averagePose(observations)
@@ -103,7 +111,7 @@ export class CalibrationSession {
   private lastEyeId = -1
   private targetStarted = 0
   private burstStarted = 0
-  private readonly guide: ScreenCalibrationGuide
+  private guide: ScreenCalibrationGuide
   private readonly orientation: GazeOrientation
   private readonly options: CalibrationSessionOptions
   constructor(options: CalibrationSessionOptions) {
@@ -173,7 +181,13 @@ export class CalibrationSession {
     return SCREEN_FIXATION_HOLD
   }
   start(now: number): void {
-    if (this.snapshot.phase === "intro") {
+    if (this.snapshot.phase === "distance") {
+      this.guide = new ScreenCalibrationGuide([
+        this.orientation.horizontal,
+        this.orientation.vertical,
+      ])
+    }
+    if (this.snapshot.phase === "intro" || this.snapshot.phase === "distance") {
       this.beginFixation(now)
     }
   }
@@ -228,7 +242,12 @@ export class CalibrationSession {
   }
   observe(observation: CalibrationObservation | null, now: number): void {
     const phase = this.snapshot.phase
-    if (phase === "intro" || phase === "complete" || phase === "error") {
+    if (
+      phase === "intro" ||
+      phase === "distance" ||
+      phase === "complete" ||
+      phase === "error"
+    ) {
       return
     }
     if (phase === "burst") {
@@ -268,10 +287,17 @@ export class CalibrationSession {
       now - observation.timestamp > SCREEN_ACCEPTED_FRAME_MAX_AGE_MS ||
       now < observation.timestamp
     ) {
-      this.interruptCollection("Eye lost. Keep your pupil visible.")
+      this.interruptCollection(
+        this.options.binocular
+          ? "Keep both pupils visible and check both feeds."
+          : "Eye lost. Keep your pupil visible."
+      )
       return
     }
-    if (!observation.feature.every(Number.isFinite)) {
+    if (
+      !observation.feature.every(Number.isFinite) ||
+      (this.options.binocular && !observation.secondEye?.every(Number.isFinite))
+    ) {
       this.interruptCollection("Waiting for a clear eye reading")
       return
     }
@@ -338,7 +364,8 @@ export class CalibrationSession {
       observation.timestamp >= this.targetStarted + SCREEN_CAPTURE_SETTLE_MS &&
       now >= observation.timestamp &&
       now - observation.timestamp <= CALIBRATION_READING_MAX_AGE_MS &&
-      observation.feature.every(Number.isFinite)
+      observation.feature.every(Number.isFinite) &&
+      (!this.options.binocular || observation.secondEye?.every(Number.isFinite))
     ) {
       this.lastEyeId = observation.id
       if (observation.timestamp - previousTimestamp > SCREEN_FRAME_MAX_AGE_MS) {
@@ -372,15 +399,18 @@ export class CalibrationSession {
       this.resetCollection("Look toward the dot from the center")
       return
     }
-    const recent = this.observations.slice(-5).map((reading) => reading.feature)
-    recent.push(feature)
-    const mean = averageFeature(recent)
-    const variance =
-      recent.reduce(
-        (sum, point) =>
-          sum + (point[0] - mean[0]) ** 2 + (point[1] - mean[1]) ** 2,
-        0
-      ) / recent.length
+    const recent = [...this.observations.slice(-5), observation]
+    const scatter = (eye: "feature" | "secondEye") => {
+      const points = recent.map((reading) => reading[eye]!)
+      const mean = averageFeature(points)
+      return Math.sqrt(
+        points.reduce(
+          (sum, point) =>
+            sum + (point[0] - mean[0]) ** 2 + (point[1] - mean[1]) ** 2,
+          0
+        ) / points.length
+      )
+    }
     let headMoved = false
     const firstPose = this.observations[0]?.headPose
     if (firstPose && observation.headPose) {
@@ -391,7 +421,11 @@ export class CalibrationSession {
           (value, axis) => Math.abs(value) > SPATIAL_HEAD_MOTION_LIMITS[axis]
         )
     }
-    if (Math.sqrt(variance) > 0.025 || headMoved) {
+    if (
+      scatter("feature") > 0.025 ||
+      (this.options.binocular && scatter("secondEye") > 0.025) ||
+      headMoved
+    ) {
       this.resetCollection(
         headMoved ? "Hold your head steady" : "Hold your gaze steady"
       )

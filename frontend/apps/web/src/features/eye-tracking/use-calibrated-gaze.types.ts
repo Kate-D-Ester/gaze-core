@@ -6,6 +6,7 @@ import type { HeadPose } from "./head-tracking/head-pose.types"
 export type UseCalibratedGazeOptions = {
   calibration: Calibration | null
   eye: MutableRefObject<TrackingFrame | null>
+  secondEye?: MutableRefObject<TrackingFrame | null>
   head: MutableRefObject<HeadPose | null>
   headHistory?: MutableRefObject<HeadPose[]>
   onDiagnosticReading?: (reading: DiagnosticReadingInput) => void

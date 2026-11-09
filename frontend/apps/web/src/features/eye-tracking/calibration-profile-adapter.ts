@@ -6,6 +6,26 @@ import {
   isVector,
 } from "../tracking-calibration/runtime-validation"
 import type { Calibration } from "./calibration.types"
+import type { BinocularMapping } from "./calibration-mapping.types"
+
+export function isBinocularMapping(value: unknown): value is BinocularMapping {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, [
+      "coefficients",
+      "mean",
+      "scale",
+      "denominator",
+      "secondEyeAlignment",
+    ]) &&
+    isMatrix(value.coefficients, 2, 5) &&
+    isMatrix(value.secondEyeAlignment, 2, 3) &&
+    isVector(value.mean, 4) &&
+    isVector(value.scale, 4) &&
+    value.scale.every((scale) => scale > 0) &&
+    (value.denominator === undefined || isVector(value.denominator, 2))
+  )
+}
 
 function isHeadModel(value: unknown): boolean {
   if (
@@ -122,12 +142,20 @@ export function isScreenCalibration(value: unknown): value is Calibration {
       "validationError",
       "quadraticMapping",
       "headCompensation",
+      "binocular",
     ]) ||
     !isMatrix(value.coefficients, 2, 3) ||
     !isFiniteNumber(value.validationError) ||
     value.validationError < 0
   ) {
     return false
+  }
+  if (value.binocular !== undefined) {
+    return (
+      value.quadraticMapping === undefined &&
+      value.headCompensation === undefined &&
+      isBinocularMapping(value.binocular)
+    )
   }
   if (value.quadraticMapping !== undefined) {
     const mapping = value.quadraticMapping

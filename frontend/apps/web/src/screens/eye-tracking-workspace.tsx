@@ -42,6 +42,7 @@ import { EyeTooltipLayer } from "@/features/eye-tracking/components/eye-tooltip-
 import { PipelinePreviews } from "@/features/eye-tracking/components/pipeline-previews"
 import { SetupStepNavigation } from "@/features/eye-tracking/components/setup-step-navigation"
 import { SetupStepPanel } from "@/features/eye-tracking/components/setup-step-panel"
+import { SpherePreview } from "@/features/eye-tracking/components/sphere-preview"
 import { getTrackerModelLockStatus } from "@/features/eye-tracking/eye-model"
 import type {
   Calibration,
@@ -64,20 +65,33 @@ import { ThresholdControls } from "@/features/eye-tracking/threshold-controls"
 import { useCalibratedGaze } from "@/features/eye-tracking/use-calibrated-gaze"
 import { useGazeAdjustment } from "@/features/eye-tracking/use-gaze-adjustment"
 import { useTracker } from "@/features/eye-tracking/use-tracker"
+import type { TrackerController } from "@/features/eye-tracking/use-tracker.types"
 import {
   SceneWorkspace,
   type SceneStatus,
 } from "@/features/scene-eye-tracking/scene-workspace"
 import { ArrowLeft, ArrowRight, Eye, ScanEye } from "lucide-react"
 import Link from "next/link"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
+import {
+  DualEyePreviewCardStyles,
+  DualEyePreviewColumnStyles,
+  DualEyeWorkspaceStyles,
   EyeAppStyles,
   EyeBottomBarStyles,
   EyeFormatsStyles,
   EyeLocalStyles,
   EyePreviewCardStyles,
   EyePreviewColumnStyles,
+  EyePreviewStackStyles,
   EyeTitleRowStyles,
   EyeWorkspaceStyles,
   StatusLightStyles,
@@ -129,6 +143,113 @@ const SCENE_STEP_HELP = [
   "Choose a hand, marker, or one-point reference to calibrate the scene.",
   "View, adjust, and record scene gaze.",
 ] as const
+const EYE_NAMES = ["Left eye", "Right eye"] as const
+
+function useEyeSetup(
+  tracker: TrackerController,
+  step: number,
+  previewActive: boolean,
+  clearCalibration: () => void,
+  setNotice: (message: string) => void,
+  onRegionChanged: () => void,
+  onSourceChanged: () => void
+) {
+  const { configure, frame, settings, source, setPreviewMasksEnabled } = tracker
+  const [corner, setCorner] = useState<Point | null>(null)
+  const [manualCornerMode, setManualCornerMode] =
+    useState<ManualCornerMode | null>(null)
+  const [pipelineOpen, setPipelineOpen] = useState(false)
+  const [thresholdViewOpen, setThresholdViewOpen] = useState(false)
+  const cornerMode =
+    step === 2 && settings.format === "classic" && !settings.locked
+      ? (manualCornerMode ?? (settings.corners ? "edit" : "create"))
+      : null
+  useEffect(() => {
+    setPreviewMasksEnabled(
+      previewActive &&
+        !!source &&
+        (thresholdViewOpen || (pipelineOpen && step >= 2))
+    )
+  }, [
+    pipelineOpen,
+    previewActive,
+    setPreviewMasksEnabled,
+    source,
+    step,
+    thresholdViewOpen,
+  ])
+  const update = useCallback(
+    (next: Partial<FrameSettings>) => {
+      configure(next)
+      clearCalibration()
+    },
+    [configure, clearCalibration]
+  )
+  function resetCorners() {
+    setCorner(null)
+    setManualCornerMode(null)
+  }
+  function resetSource() {
+    resetCorners()
+    onSourceChanged()
+  }
+  function chooseRegion(roi: Rect) {
+    if (
+      roi.x === settings.roi.x &&
+      roi.y === settings.roi.y &&
+      roi.width === settings.roi.width &&
+      roi.height === settings.roi.height
+    ) {
+      return
+    }
+    update({ roi, corners: null })
+    resetCorners()
+    onRegionChanged()
+  }
+  function chooseCorner(point: Point) {
+    if (!corner) {
+      setCorner(point)
+      setNotice("")
+      return
+    }
+    if (Math.hypot(point[0] - corner[0], point[1] - corner[1]) < 12) {
+      setNotice("Place the corners farther apart.")
+      return
+    }
+    update({ corners: [corner, point] })
+    setCorner(null)
+    setManualCornerMode("edit")
+  }
+  function changeCornerMode(mode: ManualCornerMode) {
+    if (mode === "edit" && !settings.corners) {
+      return
+    }
+    setCorner(null)
+    setNotice("")
+    setManualCornerMode(mode)
+  }
+  return {
+    tracker,
+    corner,
+    cornerMode,
+    resetCorners,
+    resetSource,
+    chooseRegion,
+    chooseCorner,
+    changeCornerMode,
+    setCorner,
+    update,
+    pipelineOpen,
+    setPipelineOpen,
+    setThresholdViewOpen,
+    modelLockStatus: getTrackerModelLockStatus(
+      settings,
+      tracker.dimensions,
+      frame?.model ?? null
+    ),
+  }
+}
+
 export function EyeTrackingWorkspace({
   sceneMode = false,
 }: EyeTrackingWorkspaceProps) {
@@ -152,9 +273,14 @@ export function EyeTrackingWorkspace({
   const [fitting, setFitting] = useState(false)
   useEffect(() => () => pendingFit.current?.abort(), [])
   const screenGeometry = useScreenGeometry()
+  const [dual, setDual] = useState(false)
   const tracker = useTracker()
-  const { settings, configure, source, frame, setPreviewMasksEnabled } = tracker
-  const head = useHeadTracking(!sceneMode && (!!source || settings.locked))
+  const secondary = useTracker(dual, "second-eye")
+  const secondTracker = dual ? secondary : undefined
+  const { settings, configure, source, frame } = tracker
+  const head = useHeadTracking(
+    !sceneMode && !dual && (!!source || settings.locked)
+  )
   const [orientation, setOrientation] = useState<GazeOrientation>(
     DEFAULT_GAZE_ORIENTATION
   )
@@ -163,12 +289,20 @@ export function EyeTrackingWorkspace({
     activeOrientation = SAMPLE_GAZE_ORIENTATION
   }
   const [step, setStep] = useState(0)
+  const previewWorkspace = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const workspace = previewWorkspace.current
+    if (!dual || !workspace) {
+      return
+    }
+    workspace.scrollTop = 0
+    for (const panel of workspace.querySelectorAll(
+      ".eye-preview-column, .eye-controls-body"
+    )) {
+      panel.scrollTop = 0
+    }
+  }, [dual, step])
   const [regionStepComplete, setRegionStepComplete] = useState(false)
-  const [pipelineOpen, setPipelineOpen] = useState(false)
-  const [thresholdViewOpen, setThresholdViewOpen] = useState(false)
-  const [corner, setCorner] = useState<Point | null>(null)
-  const [manualCornerMode, setManualCornerMode] =
-    useState<ManualCornerMode | null>(null)
   const [calibration, setCalibration] = useState<Calibration | null>(null)
   const [previewCandidate, setPreviewCandidate] = useState<Calibration | null>(
     null
@@ -184,17 +318,6 @@ export function EyeTrackingWorkspace({
   const [notice, setNotice] = useState("")
   const [savedGazeGrid, setSavedGazeGrid] = useState<CalibrationSample[]>([])
   const [retryHeadPass, setRetryHeadPass] = useState(false)
-  let activeCornerMode: ManualCornerMode | null = null
-  if (step === 2 && settings.format === "classic" && !settings.locked) {
-    activeCornerMode = manualCornerMode
-    if (activeCornerMode === null) {
-      if (settings.corners) {
-        activeCornerMode = "edit"
-      } else {
-        activeCornerMode = "create"
-      }
-    }
-  }
   const resetCalibrationState = useCallback(() => {
     setEyeRevision((revision) => revision + 1)
     setFitting(false)
@@ -214,16 +337,29 @@ export function EyeTrackingWorkspace({
     diagnostics.clear()
     resetCalibrationState()
   }, [diagnostics, resetCalibrationState])
-  if (calibration && !settings.locked) {
+  const modelsLocked = settings.locked && (!dual || secondary.settings.locked)
+  const camerasConnected = !!source && (!dual || !!secondary.source)
+  if (dual && step >= 3 && !modelsLocked) {
+    setStep(camerasConnected ? 2 : 0)
+    resetCalibrationState()
+  } else if (calibration && !modelsLocked) {
     resetCalibrationState()
   }
   useEffect(() => {
-    if (!settings.locked) {
+    if (!modelsLocked) {
       pendingFit.current?.abort()
       diagnostics.clear()
     }
-  }, [settings.locked, diagnostics])
-  const measuredGeometry = cameraGeometryIdentity(source, tracker.dimensions)
+  }, [modelsLocked, diagnostics])
+  const primaryGeometry = cameraGeometryIdentity(source, tracker.dimensions)
+  const secondaryGeometry = cameraGeometryIdentity(
+    secondary.source,
+    secondary.dimensions
+  )
+  const measuredGeometry =
+    dual && secondaryGeometry
+      ? JSON.stringify([primaryGeometry, secondaryGeometry])
+      : primaryGeometry
   const [calibrationGeometry, setCalibrationGeometry] =
     useState(measuredGeometry)
   const geometry = measuredGeometry ?? calibrationGeometry
@@ -235,45 +371,61 @@ export function EyeTrackingWorkspace({
     pendingFit.current?.abort()
     diagnostics.clear()
   }, [diagnostics, geometry])
-  useEffect(() => {
-    setPreviewMasksEnabled(
-      !!source &&
-        (!sceneMode || step < 3) &&
-        (thresholdViewOpen || (pipelineOpen && step >= 2))
-    )
-  }, [
-    pipelineOpen,
-    sceneMode,
-    setPreviewMasksEnabled,
-    source,
-    step,
-    thresholdViewOpen,
-  ])
-  const update = useCallback(
-    (next: Partial<FrameSettings>) => {
-      configure(next)
-      clearCalibration()
-    },
-    [configure, clearCalibration]
-  )
-  const resetSource = () => {
+  function onRegionChanged() {
+    setStep(1)
+    setRegionStepComplete(false)
+  }
+  function onSourceChanged() {
     head.stop()
     clearCalibration()
     setRegionStepComplete(false)
-    setCorner(null)
-    setManualCornerMode(null)
   }
-  const usable =
-    !!frame?.detection.ellipse &&
-    (settings.format === "classic" || frame.detection.tracking === "tracking")
-  const modelLockStatus = getTrackerModelLockStatus(
-    settings,
-    tracker.dimensions,
-    frame?.model ?? null
+  const firstSetup = useEyeSetup(
+    tracker,
+    step,
+    !sceneMode || step < 3,
+    clearCalibration,
+    setNotice,
+    onRegionChanged,
+    onSourceChanged
   )
+  const secondSetup = useEyeSetup(
+    secondary,
+    step,
+    dual && (!sceneMode || step < 3),
+    clearCalibration,
+    setNotice,
+    onRegionChanged,
+    onSourceChanged
+  )
+  const eyeSetups = dual ? [firstSetup, secondSetup] : [firstSetup]
+  // Opening the first USB feed can reveal labels and IDs in this browser.
+  const devices = tracker.devices.some((device) => device.deviceId)
+    ? tracker.devices
+    : secondary.devices
+  function changeCameraCount(next: boolean) {
+    if (dual === next) {
+      return
+    }
+    if (!next) {
+      secondary.stop()
+    }
+    secondSetup.resetSource()
+    setDual(next)
+  }
+  const usable = eyeSetups.every(
+    ({ tracker: eye }) =>
+      !!eye.frame?.detection.ellipse &&
+      (eye.settings.format === "classic" ||
+        eye.frame.detection.tracking === "tracking")
+  )
+  const modelLockStatus =
+    eyeSetups.find((setup) => !setup.modelLockStatus.ready)?.modelLockStatus ??
+    firstSetup.modelLockStatus
   const gazeReading = useCalibratedGaze({
-    calibration: settings.locked ? calibration : null,
+    calibration: modelsLocked ? calibration : null,
     eye: tracker.latest,
+    secondEye: secondTracker?.latest,
     head: head.latest,
     headHistory: head.history,
     onDiagnosticReading: recordDiagnosticReading,
@@ -283,11 +435,24 @@ export function EyeTrackingWorkspace({
   const cameraIdentity = useCameraIdentity(
     source?.deviceId ?? source?.url ?? ""
   )
+  const secondCameraIdentity = useCameraIdentity(
+    secondTracker?.source?.deviceId ?? secondTracker?.source?.url ?? ""
+  )
+  const secondEyeModel = secondTracker?.frame?.model
   const headDeviceId =
     head.stream?.getVideoTracks()[0]?.getSettings().deviceId ?? ""
   const headIdentity = useCameraIdentity(
     head.enabled ? headDeviceId : "eye-only"
   )
+  const headCaptureSize =
+    head.enabled && head.captureSize
+      ? `${head.captureSize.width}x${head.captureSize.height}`
+      : undefined
+  const eyeCaptureSize =
+    source?.captureSize?.width === tracker.dimensions.width &&
+    source.captureSize.height === tracker.dimensions.height
+      ? undefined
+      : source?.captureSize
   let eyeModelKey = ""
   if (frame?.model?.ready && settings.locked) {
     eyeModelKey = JSON.stringify({
@@ -302,16 +467,17 @@ export function EyeTrackingWorkspace({
       source?.kind === "video" ||
       !eyeModelKey ||
       !cameraIdentity ||
+      (dual && (!secondCameraIdentity || !secondEyeModel?.ready)) ||
       !headIdentity ||
       tracker.dimensions.width <= 0 ||
-      !settings.locked
+      !modelsLocked
     ) {
       return null
     }
     return {
       version: 1,
       tracker: "screen",
-      featureVersion: "near-eye-v1",
+      featureVersion: dual ? "near-eye-binocular-v1" : "near-eye-v1",
       cameraIdentity,
       width: tracker.dimensions.width,
       height: tracker.dimensions.height,
@@ -320,6 +486,7 @@ export function EyeTrackingWorkspace({
       screenAspect: screenGeometry.aspectRatio,
       setupKey: JSON.stringify({
         eyeModel: eyeModelKey,
+        captureSize: eyeCaptureSize,
         viewport: [screenGeometry.width, screenGeometry.height],
         format: settings.format,
         roi: settings.roi,
@@ -328,19 +495,40 @@ export function EyeTrackingWorkspace({
         radius: settings.radiusMm,
         orientation: activeOrientation,
         headIdentity,
+        headCaptureSize,
         headTransform: head.enabled ? head.transform : null,
+        ...(secondTracker && secondEyeModel
+          ? {
+              secondEye: {
+                cameraIdentity: secondCameraIdentity,
+                dimensions: secondTracker.dimensions,
+                captureSize: secondTracker.source?.captureSize,
+                transform: secondTracker.transform,
+                settings: secondTracker.settings,
+                center: secondEyeModel.center,
+                radius: secondEyeModel.radius,
+              },
+            }
+          : {}),
       }),
       geometryId: null,
     }
   }, [
     sceneMode,
     source?.kind,
+    eyeCaptureSize,
     screenGeometry.width,
     screenGeometry.height,
     screenGeometry.aspectRatio,
     cameraIdentity,
+    dual,
+    modelsLocked,
+    secondCameraIdentity,
+    secondEyeModel,
+    secondTracker,
     eyeModelKey,
     headIdentity,
+    headCaptureSize,
     tracker.dimensions,
     tracker.transform,
     settings,
@@ -357,8 +545,12 @@ export function EyeTrackingWorkspace({
     payload: profilePayload,
     offset,
     alignment,
-    ready: !!source && settings.locked,
+    ready: camerasConnected && modelsLocked,
     disabled: !!capture || fitting || sceneMode,
+    loadIssue: (payload) =>
+      payload.kind === "screen" && !!payload.model.binocular !== dual
+        ? "Select the same number of eye cameras used for this profile."
+        : "",
     onIncompatible: clearCalibration,
     onLoaded: (payload, savedOffset, savedAlignment) => {
       if (payload.kind !== "screen") {
@@ -382,23 +574,23 @@ export function EyeTrackingWorkspace({
   const onscreen = screenPoint && screenPoint.every((v) => v >= 0 && v <= 1)
   let allowed = [
     true,
-    !!source,
-    regionStepComplete && !!source,
-    settings.locked && !!source,
-    settings.locked &&
-      !!source &&
-      (!head.enabled || head.status === "tracking"),
-    !!calibration && !!source,
+    camerasConnected,
+    regionStepComplete && camerasConnected,
+    !dual && modelsLocked && camerasConnected,
+    modelsLocked &&
+      camerasConnected &&
+      (dual || !head.enabled || head.status === "tracking"),
+    !!calibration && camerasConnected && modelsLocked,
   ]
   if (sceneMode) {
     allowed = [
       true,
-      !!source,
-      regionStepComplete && !!source,
-      settings.locked && !!source,
-      settings.locked && !!source && sceneStatus.connected,
-      settings.locked &&
-        !!source &&
+      camerasConnected,
+      regionStepComplete && camerasConnected,
+      modelsLocked && camerasConnected,
+      modelsLocked && camerasConnected && sceneStatus.connected,
+      modelsLocked &&
+        camerasConnected &&
         sceneStatus.connected &&
         sceneStatus.calibrated,
     ]
@@ -412,7 +604,7 @@ export function EyeTrackingWorkspace({
   }
   let continueDisabled = false
   if (step === 0) {
-    continueDisabled = !source
+    continueDisabled = !camerasConnected
   } else if (step === 2) {
     continueDisabled = !modelLockStatus.ready
   } else if (step === 3) {
@@ -421,6 +613,16 @@ export function EyeTrackingWorkspace({
   const headRangeSupported = gazeReading.status !== "head-outside-range"
   let focusTitle = "Gaze outside this view"
   let stepDescription = stepHelp[step]
+  if (dual && step === 0) {
+    stepDescription =
+      "Connect the camera facing your left eye, then connect the one facing your right eye."
+  } else if (dual && step === 1) {
+    stepDescription =
+      "Frame each eye separately. Keep the pupil’s full movement inside each box."
+  } else if (dual && step === 4 && !sceneMode) {
+    stepDescription =
+      "Follow the dots with both eyes. One calibration covers your near and far viewing positions."
+  }
   if (!screenPoint || !headRangeSupported) {
     focusTitle = gazeReading.message
   } else if (onscreen) {
@@ -638,46 +840,6 @@ export function EyeTrackingWorkspace({
     window.addEventListener("resize", resized)
     return () => window.removeEventListener("resize", resized)
   }, [calibration, capture, focus, clearCalibration])
-  function chooseRegion(roi: Rect) {
-    if (
-      roi.x === settings.roi.x &&
-      roi.y === settings.roi.y &&
-      roi.width === settings.roi.width &&
-      roi.height === settings.roi.height
-    ) {
-      return
-    }
-    update({ roi, corners: null })
-    setStep(1)
-    setRegionStepComplete(false)
-    setCorner(null)
-    setManualCornerMode(null)
-  }
-  function chooseCorner(point: Point) {
-    if (!corner) {
-      setCorner(point)
-      setNotice("")
-      return
-    }
-    if (Math.hypot(point[0] - corner[0], point[1] - corner[1]) < 12) {
-      setNotice("Place the corners farther apart.")
-      return
-    }
-    update({ corners: [corner, point] })
-    setCorner(null)
-    setManualCornerMode("edit")
-  }
-  function changeManualCornerMode(mode: ManualCornerMode) {
-    if (mode === "edit" && !settings.corners) {
-      return
-    }
-    setCorner(null)
-    setNotice("")
-    setManualCornerMode(mode)
-  }
-  function moveCorners(corners: [Point, Point]) {
-    update({ corners })
-  }
   function exportResult() {
     if (!frame && !diagnosticsAvailable) {
       return
@@ -758,11 +920,11 @@ export function EyeTrackingWorkspace({
                 if (format === settings.format) {
                   return
                 }
-                update({ format })
+                firstSetup.update({ format })
+                secondary.configure({ format })
                 setStep(0)
                 setRegionStepComplete(false)
-                setCorner(null)
-                setManualCornerMode(null)
+                eyeSetups.forEach((setup) => setup.resetCorners())
               }}
             >
               {i === 0 ? (
@@ -795,6 +957,7 @@ export function EyeTrackingWorkspace({
       {sceneMode && (
         <SceneWorkspace
           tracker={tracker}
+          secondTracker={secondTracker}
           step={step - 3}
           onStepChange={(next) => setStep(next + 3)}
           onStatus={setSceneStatus}
@@ -802,69 +965,97 @@ export function EyeTrackingWorkspace({
         />
       )}
       <div
-        className={`eye-workspace ${EyeWorkspaceStyles}`}
+        className={`eye-workspace ${EyeWorkspaceStyles} ${dual ? DualEyeWorkspaceStyles : ""}`}
+        ref={previewWorkspace}
         hidden={sceneMode && step >= 3}
       >
         <section
-          className={`eye-preview-column ${EyePreviewColumnStyles}`}
+          className={`eye-preview-column ${dual ? DualEyePreviewColumnStyles : EyePreviewColumnStyles}`}
           aria-label="Eye preview and tuning"
         >
-          <ThresholdControls tracker={tracker} update={update} />
-          <div
-            className={`eye-preview-card ${EyePreviewCardStyles} ${source ? "has-source" : "is-empty"}`}
-          >
-            <EyePreview
-              tracker={tracker}
-              showModel={step >= 2}
-              selectRegion={step === 1}
-              cornerMode={activeCornerMode}
-              pendingCorner={corner}
-              onRegion={chooseRegion}
-              onCorner={chooseCorner}
-              onCornerModeChange={changeManualCornerMode}
-              onMoveCorners={moveCorners}
-              onMovePendingCorner={setCorner}
-              onEditRegion={() => {
-                setStep(1)
-                setNotice("")
-              }}
-              onThresholdViewChange={setThresholdViewOpen}
-              transformDisabled={sceneStatus.recording}
-              onTransformChange={() => {
-                resetSource()
-                setStep(1)
-                setNotice(
-                  "Camera orientation changed. Select the eye region and rebuild the eye model."
-                )
-              }}
-            />
-            <details
-              className={`eye-details ${EyeDetailsStyles} eye-pipeline-details ${EyePipelineDetailsStyles}`}
-              hidden={!source || step < 2}
-              onToggle={(event) => setPipelineOpen(event.currentTarget.open)}
-            >
-              <summary>
-                {settings.format === "spatial"
-                  ? "Threshold comparison"
-                  : "Pupil segmentation"}
-                <span>
-                  {frame?.detection.ellipse
-                    ? Math.round(frame.detection.ellipse.confidence * 100) +
-                      "% fit"
-                    : "No pupil"}
-                </span>
-              </summary>
-              {pipelineOpen && source && step >= 2 && (
-                <PipelinePreviews frame={frame} />
-              )}
-            </details>
-          </div>
+          {eyeSetups.map((setup, index) => {
+            const eye = setup.tracker
+            const threshold = (!dual || eye.source) && (
+              <ThresholdControls
+                tracker={eye}
+                update={setup.update}
+                compact={dual}
+              />
+            )
+            const preview = (
+              <div
+                className={`eye-preview-card ${dual ? DualEyePreviewCardStyles : EyePreviewCardStyles} ${eye.source ? "has-source" : "is-empty"}`}
+              >
+                <EyePreview
+                  tracker={eye}
+                  compact={dual}
+                  cameraLabel={dual ? `${EYE_NAMES[index]} camera` : undefined}
+                  showModel={step >= 2}
+                  selectRegion={step === 1}
+                  cornerMode={setup.cornerMode}
+                  pendingCorner={setup.corner}
+                  onRegion={setup.chooseRegion}
+                  onCorner={setup.chooseCorner}
+                  onCornerModeChange={setup.changeCornerMode}
+                  onMoveCorners={(corners) => setup.update({ corners })}
+                  onMovePendingCorner={setup.setCorner}
+                  onEditRegion={() => {
+                    setStep(1)
+                    setNotice("")
+                  }}
+                  onThresholdViewChange={setup.setThresholdViewOpen}
+                  transformDisabled={sceneStatus.recording}
+                  onTransformChange={() => {
+                    setup.resetSource()
+                    setStep(1)
+                    setNotice(
+                      "Camera orientation changed. Select the eye region and rebuild the eye model."
+                    )
+                  }}
+                />
+                <details
+                  className={`eye-details ${EyeDetailsStyles} eye-pipeline-details ${EyePipelineDetailsStyles}`}
+                  hidden={!eye.source || step < 2}
+                  onToggle={(event) =>
+                    setup.setPipelineOpen(event.currentTarget.open)
+                  }
+                >
+                  <summary>
+                    {eye.settings.format === "spatial"
+                      ? "Threshold comparison"
+                      : "Pupil segmentation"}
+                    <span>
+                      {eye.frame?.detection.ellipse
+                        ? Math.round(
+                            eye.frame.detection.ellipse.confidence * 100
+                          ) + "% fit"
+                        : "No pupil"}
+                    </span>
+                  </summary>
+                  {setup.pipelineOpen && eye.source && step >= 2 && (
+                    <PipelinePreviews frame={eye.frame} />
+                  )}
+                </details>
+              </div>
+            )
+            return dual ? (
+              <div className={EyePreviewStackStyles} key={index}>
+                {preview}
+                {threshold}
+              </div>
+            ) : (
+              <Fragment key={index}>
+                {threshold}
+                {preview}
+              </Fragment>
+            )
+          })}
         </section>
         {(!sceneMode || step < 3) && (
           <SetupStepPanel
             stepName={steps[step]}
             description={stepDescription}
-            error={tracker.error}
+            error={tracker.error || secondTracker?.error}
             message={notice}
           >
             {previewCandidate && (
@@ -886,25 +1077,120 @@ export function EyeTrackingWorkspace({
               <HeadPreview head={head} inline />
             )}
             {step === 0 && (
-              <SourceControls
-                tracker={tracker}
-                excludedDeviceId={sceneMode ? sceneStatus.deviceId : undefined}
-                role={sceneMode ? "scene-eye" : "eye"}
-                resetSource={resetSource}
-              />
+              <div
+                className="flex flex-wrap gap-2"
+                role="group"
+                aria-label="Eye camera count"
+              >
+                {[false, true].map((two) => (
+                  <button
+                    key={String(two)}
+                    type="button"
+                    className={`eye-button ${EyeButtonStyles} ${dual === two ? "primary" : "secondary"}`}
+                    aria-pressed={dual === two}
+                    disabled={sceneStatus.recording}
+                    onClick={() => changeCameraCount(two)}
+                  >
+                    {two ? "Two cameras" : "Single camera"}
+                  </button>
+                ))}
+              </div>
             )}
-            {step === 1 && (
-              <RegionControls tracker={tracker} chooseRegion={chooseRegion} />
+            {dual && step === 2 && (
+              <figure
+                aria-label="Left and right eye models"
+                className="relative mx-auto mb-4 grid w-full max-w-64 grid-cols-2 gap-3 px-8 pt-6 pb-8"
+              >
+                <svg
+                  viewBox="0 0 256 160"
+                  preserveAspectRatio="none"
+                  fill="none"
+                  stroke="currentColor"
+                  className="pointer-events-none absolute inset-0 size-full text-[var(--dim)] opacity-60"
+                  aria-hidden="true"
+                >
+                  <path d="M128 6 C60 6 32 28 32 62 C32 104 68 152 128 152 C188 152 224 104 224 62 C224 28 196 6 128 6Z" />
+                  <path d="M128 56 L121 80 Q128 84 135 80 M113 123 Q128 128 143 123" />
+                </svg>
+                {eyeSetups.map(({ tracker: eye }, index) => (
+                  <SpherePreview
+                    key={EYE_NAMES[index]}
+                    eye={EYE_NAMES[index]}
+                    frame={eye.frame}
+                  />
+                ))}
+              </figure>
             )}
-            {step === 2 && (
-              <ModelControls
-                tracker={tracker}
-                corner={corner}
-                update={update}
-                setNotice={setNotice}
-              />
-            )}
-            {step === 3 && (
+            {step < 3 &&
+              eyeSetups.map(
+                (
+                  { tracker: eye, resetSource, chooseRegion, corner, update },
+                  index
+                ) => {
+                  const other = index === 0 ? secondTracker : tracker
+                  const label = dual ? EYE_NAMES[index] : undefined
+                  const roles = sceneMode
+                    ? (["scene-eye", "scene-second-eye"] as const)
+                    : (["eye", "second-eye"] as const)
+                  let controls
+                  if (step === 0) {
+                    controls = (
+                      <SourceControls
+                        tracker={eye}
+                        devices={dual ? devices : undefined}
+                        excludedDeviceId={
+                          dual
+                            ? [
+                                other?.source?.deviceId ?? "",
+                                sceneStatus.deviceId ?? "",
+                              ]
+                            : sceneStatus.deviceId
+                        }
+                        excludedUrls={
+                          dual
+                            ? [
+                                other?.source?.url ?? "",
+                                sceneStatus.url ?? "",
+                              ].filter(Boolean)
+                            : undefined
+                        }
+                        label={label ? `${label} camera` : undefined}
+                        role={roles[index]}
+                        disabled={!!other?.busy || (index === 1 && !source)}
+                        resetSource={resetSource}
+                      />
+                    )
+                  } else if (step === 1) {
+                    controls = (
+                      <RegionControls
+                        tracker={eye}
+                        chooseRegion={chooseRegion}
+                      />
+                    )
+                  } else {
+                    controls = (
+                      <ModelControls
+                        tracker={eye}
+                        showPreview={!dual}
+                        corner={corner}
+                        update={update}
+                        setNotice={setNotice}
+                      />
+                    )
+                  }
+                  return dual ? (
+                    <fieldset className="grid min-w-0 gap-2" key={index}>
+                      <legend className="mb-2 text-sm font-medium">
+                        {label}
+                      </legend>
+                      {controls}
+                    </fieldset>
+                  ) : (
+                    <Fragment key={index}>{controls}</Fragment>
+                  )
+                }
+              )}
+            {step === 3 && !dual && (
               <HeadControls
                 head={head}
                 devices={tracker.devices}
@@ -936,7 +1222,7 @@ export function EyeTrackingWorkspace({
             {step === 4 && (
               <CalibrationControls
                 usable={usable}
-                locked={settings.locked}
+                locked={modelsLocked}
                 headReady={!head.enabled || head.status === "tracking"}
                 headEnabled={head.enabled}
                 onExportDiagnostics={
@@ -1020,7 +1306,9 @@ export function EyeTrackingWorkspace({
           {step > 0 && (
             <button
               className={`eye-button ${EyeButtonStyles} secondary`}
-              onClick={() => setStep(step - 1)}
+              onClick={() =>
+                setStep(dual && !sceneMode && step === 4 ? 2 : step - 1)
+              }
             >
               <ArrowLeft size={15} />
               Back
@@ -1043,7 +1331,8 @@ export function EyeTrackingWorkspace({
               {modelLockStatus.blocker === "radius" &&
                 "Check the eye region, then rebuild"}
               {modelLockStatus.blocker === "fit" && "Keep gaze steady"}
-              {modelLockStatus.blocker === "ready" && "Model ready"}
+              {modelLockStatus.blocker === "ready" &&
+                (dual ? "Both eye models ready" : "Model ready")}
             </span>
           )}
           {(step < 3 || (!sceneMode && step === 3)) && (
@@ -1059,11 +1348,13 @@ export function EyeTrackingWorkspace({
                 }
                 if (step === 2) {
                   configure({ locked: true }, false)
+                  secondTracker?.configure({ locked: true }, false)
                 }
-                setStep((s) => s + 1)
+                setStep(step === 2 && dual && !sceneMode ? 4 : step + 1)
               }}
             >
-              {step === 2 ? "Lock model" : "Continue"}
+              {step !== 2 && "Continue"}
+              {step === 2 && (dual ? "Lock both models" : "Lock model")}
               <ArrowRight size={16} />
             </button>
           )}
@@ -1073,6 +1364,7 @@ export function EyeTrackingWorkspace({
         <CalibrationOverlay
           key={capture}
           tracker={tracker}
+          secondTracker={secondTracker}
           head={head}
           calibration={calibration}
           validation={capture !== "calibration"}

@@ -1,8 +1,12 @@
 import type { CameraSourceRole } from "../use-camera-source-preferences.types"
-import type { TrackerController } from "../use-tracker.types"
+import type { ExcludedDeviceIds, TrackerController } from "../use-tracker.types"
 
 export type SourceControlsProps = {
-  excludedDeviceId?: string
+  excludedDeviceId?: ExcludedDeviceIds
+  excludedUrls?: readonly string[]
+  label?: string
+  disabled?: boolean
+  devices?: MediaDeviceInfo[]
   tracker: TrackerController
   role?: CameraSourceRole
   resetSource: () => void

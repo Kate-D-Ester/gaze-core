@@ -7,6 +7,7 @@ import {
 } from "../../tracking-ui/control-styles"
 import { EyeHeadSetupStyles } from "../../tracking-ui/head-tracking-styles"
 import { EyeActionButton } from "../components/eye-action-button"
+import { CameraResolutionControls } from "../components/camera-source-type"
 import { SavedCameraOption } from "../components/saved-camera-option"
 import { useCameraSourcePreferences } from "../use-camera-source-preferences"
 import type { HeadCameraTransform } from "./head-camera-transform.types"
@@ -103,6 +104,12 @@ export function HeadControls({
       <HeadOrientationControls
         value={head.transform}
         onChange={changeOrientation}
+      />
+      <CameraResolutionControls
+        label="Front camera"
+        track={head.stream?.getVideoTracks()[0]}
+        disabled={head.status === "loading"}
+        onApplied={onConfigurationChange}
       />
       {head.enabled && <HeadPreview head={head} inline />}
       {(!head.enabled || head.error) && (

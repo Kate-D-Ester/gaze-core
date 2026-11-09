@@ -2,11 +2,16 @@ import { MAX_FRAME_AGE_MS } from "./calibration"
 import type { StableHandResult } from "./hand-stability.types"
 import type { HandObservation, Landmark } from "./scene.types"
 const PALM = [0, 5, 9, 13, 17]
+const CALIBRATION_LANDMARKS = [...PALM, 8]
 const distance = (a: Landmark, b: Landmark, hand: HandObservation) =>
   Math.hypot((a.x - b.x) * hand.scene.width, (a.y - b.y) * hand.scene.height) /
   Math.min(hand.scene.width, hand.scene.height)
 const movement = (a: HandObservation, b: HandObservation) =>
-  Math.max(...a.landmarks[0].map((p, i) => distance(p, b.landmarks[0][i], a)))
+  Math.max(
+    ...CALIBRATION_LANDMARKS.map((i) =>
+      distance(a.landmarks[0][i], b.landmarks[0][i], a)
+    )
+  )
 const rejected = (hand: HandObservation, reason: string) => ({
   ...hand,
   landmarks: [],
@@ -90,14 +95,14 @@ export class HandStability {
     let preview = hand
     if (!resetPreview && previous && oldPreview) {
       const elapsed = (scene.timestamp - previous.scene.timestamp) / 1000
-      const speed = movement(hand, previous) / elapsed
-      const tau = speed > 0.5 ? 0.008 : 0.04
-      const alpha = 1 - Math.exp(-elapsed / tau)
       preview = {
         ...hand,
         landmarks: [
           joints.map((p, i) => {
             const old = oldPreview.landmarks[0][i]
+            const speed = distance(p, previous.landmarks[0][i], hand) / elapsed
+            const tau = speed > 0.5 ? 0.008 : 0.08
+            const alpha = 1 - Math.exp(-elapsed / tau)
             return {
               x: old.x + alpha * (p.x - old.x),
               y: old.y + alpha * (p.y - old.y),

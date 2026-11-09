@@ -17,6 +17,7 @@ import { CameraSourceType } from "../eye-tracking/components/camera-source-type"
 import { GazeOffsetControls } from "../eye-tracking/components/gaze-offset-controls"
 import { SavedCameraOption } from "../eye-tracking/components/saved-camera-option"
 import { useCameraSourcePreferences } from "../eye-tracking/use-camera-source-preferences"
+import { isExcludedCameraDevice } from "../eye-tracking/video-source"
 import { CameraSpinnerStyles } from "../tracking-ui/camera-styles"
 import {
   EyeActionIconStyles,
@@ -54,6 +55,7 @@ export function SceneSourceControls({
   camera,
   state,
   eyeDeviceId,
+  eyeUrls,
   onConnected,
   active = true,
 }: SceneSourceControlsProps) {
@@ -90,7 +92,11 @@ export function SceneSourceControls({
     if (kind === "usb") {
       await camera.startCamera(deviceId, eyeDeviceId)
     } else {
-      await camera.startNetworkStream(url)
+      if (eyeUrls?.length) {
+        await camera.startNetworkStream(url, eyeUrls)
+      } else {
+        await camera.startNetworkStream(url)
+      }
     }
   }
   return (
@@ -113,10 +119,12 @@ export function SceneSourceControls({
               <option
                 key={d.deviceId || i}
                 value={d.deviceId}
-                disabled={!!eyeDeviceId && d.deviceId === eyeDeviceId}
+                disabled={isExcludedCameraDevice(d.deviceId, eyeDeviceId)}
               >
                 {d.label.trim() || `Camera ${i + 1}`}
-                {d.deviceId === eyeDeviceId ? " (eye camera)" : ""}
+                {isExcludedCameraDevice(d.deviceId, eyeDeviceId)
+                  ? " (eye camera)"
+                  : ""}
               </option>
             ))}
           </select>
@@ -131,7 +139,8 @@ export function SceneSourceControls({
             onChange={(e) => setUrl(e.target.value)}
           />
           <small className={`eye-muted ${EyeMutedStyles}`}>
-            Paste an HTTP(S) MJPEG URL or a video stream URL this browser can play.
+            Paste an HTTP(S) MJPEG URL or a video stream URL this browser can
+            play.
           </small>
         </label>
       )}
@@ -185,9 +194,22 @@ export function FingerControls({
 }: FingerControlsProps) {
   const marker = state.method === "marker"
   const onePoint = state.method === "one-point"
-  const calibrationCount = onePoint ? 1 : 9
+  let calibrationCount = 9
+  if (onePoint) {
+    calibrationCount = 1
+  }
   const required = state.capture === "validation" ? 5 : calibrationCount
   const done = state.collection?.holds.length ?? 0
+  const movingFarther = state.distancePass === "move-farther"
+  let distanceHint = ""
+  if (state.binocular && state.capture === "calibration") {
+    distanceHint = marker
+      ? `Point ${done + 1}: move ${done % 2 === 0 ? "closer to" : "farther from"} the display.`
+      : `Point ${done + 1}: hold your fingertip at the ${done % 2 === 0 ? "closer" : "farther"} distance.`
+  }
+  if (state.capture === "validation") {
+    distanceHint = "Check at your usual working distance."
+  }
   const finishing = useRef(false)
   useEffect(() => {
     if (state.capture) {
@@ -284,6 +306,7 @@ export function FingerControls({
   return (
     <>
       <CalibrationMethodControls
+        binocular={state.binocular}
         value={state.method}
         onChange={(method) => session.setMethod(method)}
         disabled={!!state.capture}
@@ -404,8 +427,74 @@ export function FingerControls({
           prepare={feedback.prepare}
         />
       )}
-      {state.capture ? (
+      {movingFarther && (
         <>
+          <p role="status">
+            {marker
+              ? "Move farther from the display."
+              : "Move your fingertip to your farther working distance."}{" "}
+            Keep the headset in place.
+          </p>
+          <button
+            className={`eye-button ${EyeButtonStyles} primary`}
+            disabled={!canCapture}
+            onClick={() => session.continueAtFartherDistance()}
+          >
+            Continue calibration
+          </button>
+          <button
+            className={`eye-button ${EyeButtonStyles} secondary`}
+            onClick={() => session.cancelCapture()}
+          >
+            <X size={16} aria-hidden="true" /> Cancel
+          </button>
+        </>
+      )}
+      {state.depthSweep && (
+        <div className="grid gap-3">
+          <p>
+            Keep looking at your fingertip near the center. Move it slowly
+            closer, then farther, while keeping it visible. Its actual position
+            is recorded.
+          </p>
+          {state.depthSweep === "ready" ? (
+            <button
+              type="button"
+              className={`eye-button ${EyeButtonStyles} primary`}
+              disabled={!canCapture}
+              onClick={() => session.startDepthSweep()}
+            >
+              Start depth sweep
+            </button>
+          ) : (
+            <>
+              <small role="status">
+                Fresh paired samples: {state.depthSweepSamples ?? 0}
+              </small>
+              <button
+                type="button"
+                className={`eye-button ${EyeButtonStyles} primary`}
+                disabled={(state.depthSweepSamples ?? 0) < 12}
+                onClick={() => session.finishDepthSweep()}
+              >
+                Finish depth sweep
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className={`eye-button ${EyeButtonStyles} secondary`}
+            onClick={() => session.cancelCapture()}
+          >
+            Cancel calibration
+          </button>
+        </div>
+      )}
+      {!movingFarther && !state.depthSweep && state.capture && (
+        <>
+          {state.binocular && (
+            <p className={`eye-muted ${EyeMutedStyles}`}>{distanceHint}</p>
+          )}
           <div className={`scene-capture-count ${SceneCaptureCountStyles}`}>
             <span>{captureStageLabel}</span>
             <strong>
@@ -460,7 +549,8 @@ export function FingerControls({
             <X size={16} aria-hidden="true" /> Cancel
           </button>
         </>
-      ) : (
+      )}
+      {!state.capture && (
         <button
           className={`eye-button ${EyeButtonStyles} primary`}
           disabled={!canCapture}
@@ -534,6 +624,24 @@ export function SceneLiveControls({
   sceneDimensions,
 }: SceneLiveControlsProps) {
   const p = state.measurement?.position
+  const relativeDistance = state.measurement?.geometry3D?.relativeDistance
+  let relativeDistanceMessage = "About the same distance"
+  if (relativeDistance === undefined) {
+    relativeDistanceMessage = "Waiting for valid gaze from both eyes."
+    if (!state.calibration?.geometry) {
+      relativeDistanceMessage = "Requires a reliable 3D calibration."
+    } else if (state.calibration.geometry.referenceDistance === undefined) {
+      relativeDistanceMessage =
+        "Recalibrate using your fingertip to set the reference."
+    } else if (!hasCurrentAccuracyCheck(state)) {
+      relativeDistanceMessage =
+        "Complete the accuracy check to see the estimate."
+    }
+  } else if (relativeDistance < 0.95) {
+    relativeDistanceMessage = "Closer than reference"
+  } else if (relativeDistance > 1.05) {
+    relativeDistanceMessage = "Farther than reference"
+  }
   const [gainEditing, setGainEditing] = useState<SceneOffsetInput | null>(null)
   if (
     state.validation &&
@@ -578,6 +686,7 @@ export function SceneLiveControls({
     <>
       {onMethodChange && (
         <CalibrationMethodControls
+          binocular={state.binocular}
           value={state.method}
           disabled={recording}
           onChange={onMethodChange}
@@ -599,7 +708,10 @@ export function SceneLiveControls({
               onePointLabel
             ) : (
               <>
-                {state.calibration?.model} ·{" "}
+                {state.calibration?.geometry
+                  ? "3D binocular"
+                  : state.calibration?.model}{" "}
+                ·{" "}
                 {(
                   (state.calibration?.trainingRms ??
                     state.calibration?.crossValidationRms ??
@@ -633,6 +745,32 @@ export function SceneLiveControls({
           <small title="Largest error at a fresh validation location">
             Worst {state.validation.maxPixelError.toFixed(1)} px
           </small>
+        )}
+        {state.validation?.angularRmsDegrees !== undefined &&
+          state.validation.maxAngularDegrees !== undefined && (
+            <small title="Estimated using the scene camera's horizontal field of view">
+              Estimated angle {state.validation.angularRmsDegrees.toFixed(2)}°
+              RMS · worst {state.validation.maxAngularDegrees.toFixed(2)}°
+            </small>
+          )}
+        {state.measurement?.geometry3D && (
+          <small title="Approximate distance from the scene camera. Automatic calibration assumes an average distance between the eyes; the accuracy check does not measure depth accuracy.">
+            Estimated distance ≈{" "}
+            {Math.round(state.measurement.geometry3D.distanceMm / 50) * 5} cm ·
+            vergence {state.measurement.geometry3D.vergenceDegrees.toFixed(1)}°
+          </small>
+        )}
+        {state.binocular && (
+          <div title="Estimated distance from between your eyes compared with the first steady fingertip position. A value of 1.00× means the reference distance. Depth accuracy is not checked by the five-point test.">
+            <span>Relative distance</span>
+            <strong>
+              {relativeDistance !== undefined
+                ? `${relativeDistance.toFixed(2)}×`
+                : "Unavailable"}
+            </strong>
+            <small>First fingertip position = 1.00× · estimate</small>
+            <small>{relativeDistanceMessage}</small>
+          </div>
         )}
       </div>
       {dimensions && (

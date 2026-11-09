@@ -8,14 +8,29 @@ export const EyeThresholdControlsStyles = `
   [@container(max-width:_900px)]:[grid-column:1] [@container(max-width:_900px)]:[grid-row:1] [@container(max-width:_900px)]:[grid-template-rows:auto_auto]
 `
 
+export const EyeThresholdControlsCompactStyles = `
+  min-w-0 flex items-center gap-2 px-3 py-2
+  max-[480px]:gap-1.5 max-[480px]:px-2
+  [border:1px_solid_var(--line)] [border-radius:10px] [background:var(--card)]
+`
+
 export const EyeThresholdHeadingStyles = `
   flex items-center justify-between [gap:12px]
   [min-height:44px] [padding:8px_14px] [border-bottom:1px_solid_var(--line)]
 `
 
+export const EyeThresholdHeadingCompactStyles = `
+  flex shrink-0 items-center gap-2
+  max-[480px]:gap-1
+`
+
 export const EyeThresholdTuningStyles = `
   grid [align-content:center] [gap:20px] [padding:16px]
   [@container(max-width:_900px)]:[grid-template-columns:auto_minmax(0,_1fr)] [@container(max-width:_900px)]:items-center [@container(max-width:_900px)]:[gap:10px] [@container(max-width:_900px)]:[padding:10px]
+`
+
+export const EyeThresholdTuningCompactStyles = `
+  flex min-w-0 flex-1 items-center gap-2
 `
 
 export const EyeThresholdTitleStyles = `
@@ -39,9 +54,19 @@ export const EyeThresholdControlRowStyles = `
   [@container(max-width:_900px)]:[grid-template-areas:"slider_value"] [@container(max-width:_900px)]:[column-gap:8px] [@container(max-width:_900px)]:[row-gap:0]
 `
 
+export const EyeThresholdControlRowCompactStyles = `
+  grid min-w-0 flex-1 items-center gap-2
+  [grid-template-columns:minmax(0,_1fr)_58px] [grid-template-areas:"slider_value"]
+  max-[480px]:[grid-template-columns:minmax(0,_1fr)_44px]
+`
+
 export const EyeThresholdFieldLabelStyles = `
   [grid-area:label] [color:var(--dim)] [font-size:11px] [white-space:nowrap]
   [@container(max-width:_900px)]:hidden
+`
+
+export const EyeThresholdFieldLabelCompactStyles = `
+  sr-only
 `
 
 export const EyeThresholdSliderStyles = `
@@ -60,4 +85,12 @@ export const EyeThresholdValueStyles = `
   [border:1px_solid_var(--line)] [border-radius:6px] [color:var(--ink)] [background:#0d0e0d]
   [font-size:11px] tabular-nums text-center [&::-webkit-inner-spin-button]:[opacity:0.55]
   [&::-webkit-outer-spin-button]:[opacity:0.55] max-[480px]:[width:58px] [@container(max-width:_900px)]:[width:58px]
+`
+
+export const EyeThresholdValueCompactStyles = `
+  [grid-area:value] [width:58px] [height:32px] [padding:5px_7px]
+  [border:1px_solid_var(--line)] [border-radius:6px] [color:var(--ink)] [background:#0d0e0d]
+  [font-size:11px] tabular-nums text-center [&::-webkit-inner-spin-button]:[opacity:0.55]
+  max-[480px]:w-11 max-[480px]:px-1
+  [&::-webkit-outer-spin-button]:[opacity:0.55]
 `

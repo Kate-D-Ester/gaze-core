@@ -1,4 +1,5 @@
 import { VideoFrameClock } from "../video-frame-clock"
+import { restoreCameraResolution } from "../video-source"
 import {
   DEFAULT_HEAD_CAMERA_TRANSFORM,
   normalizeHeadCameraTransform,
@@ -31,7 +32,12 @@ export class HeadCamera {
     this.callbacks = callbacks
   }
   private publish(state: HeadCameraState): void {
-    this.callbacks.onState(state)
+    const video = this.video
+    const captureSize =
+      video?.videoWidth && video.videoHeight
+        ? { width: video.videoWidth, height: video.videoHeight }
+        : undefined
+    this.callbacks.onState(captureSize ? { ...state, captureSize } : state)
   }
   setTransform(value: HeadCameraTransform): void {
     const next = normalizeHeadCameraTransform(value)
@@ -43,6 +49,9 @@ export class HeadCamera {
       return
     }
     this.transform = next
+    this.invalidatePose()
+  }
+  private invalidatePose(): void {
     this.transformVersion++
     this.lastPoseTimestamp = null
     this.lastVideoTime = -1
@@ -114,6 +123,10 @@ export class HeadCamera {
         return
       }
       this.stream = stream
+      await restoreCameraResolution(stream.getVideoTracks()[0])
+      if (generation !== this.generation) {
+        return
+      }
       const video = document.createElement("video")
       video.muted = true
       video.playsInline = true
@@ -124,6 +137,11 @@ export class HeadCamera {
       if (generation !== this.generation) {
         return
       }
+      video.addEventListener("resize", () => {
+        if (generation === this.generation) {
+          this.invalidatePose()
+        }
+      })
       stream.getVideoTracks().forEach((track) => {
         track.addEventListener("ended", () => {
           if (generation === this.generation) {

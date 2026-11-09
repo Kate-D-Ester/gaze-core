@@ -9,6 +9,7 @@ import type {
   SessionState,
 } from "./session.types"
 import { videoFrameTimestamp } from "../eye-tracking/video-frame-clock"
+import { restoreCameraResolution } from "../eye-tracking/video-source"
 export type { SessionEnvironment, SessionState } from "./session.types"
 const initialState = (): SessionState => ({
   status: "idle",
@@ -110,6 +111,7 @@ export class RemoteSession {
   private removeMediaEvents: (() => void) | undefined
   private resetReplay: (() => void) | undefined
   private lastResult = 0
+  private resizedAt = -Infinity
   private lastCapture: RemoteFrameTiming | null = null
   private lastVideoTime = -1
   private lastPresentedFrame = -1
@@ -256,6 +258,7 @@ export class RemoteSession {
     this.worker = null
     this.modelReady = this.busy = false
     this.lastResult = 0
+    this.resizedAt = -Infinity
     this.lastCapture = null
     this.lastVideoTime = -1
     this.lastPresentedFrame = -1
@@ -287,6 +290,7 @@ export class RemoteSession {
       fps: 0,
       source: null,
       cameraDeviceId: "",
+      cameraTrack: undefined,
       sourceName: "",
       cameraAccess:
         this.state.cameraAccess === "requesting"
@@ -318,6 +322,9 @@ export class RemoteSession {
           clearTimeout(this.frameTimer)
         }
         this.frameTimer = null
+        if (message.observation.timestamp < this.resizedAt) {
+          return
+        }
         if (
           this.state.source === "video" &&
           (this.video.seeking || this.video.ended)
@@ -404,6 +411,7 @@ export class RemoteSession {
         return
       }
       this.stream = stream
+      const cameraTrack = stream.getVideoTracks()[0]
       for (const track of stream.getVideoTracks()) {
         track.addEventListener(
           "ended",
@@ -415,17 +423,37 @@ export class RemoteSession {
           { once: true }
         )
       }
+      await restoreCameraResolution(cameraTrack)
+      if (generation !== this.generation) {
+        return
+      }
       this.update({
-        cameraDeviceId:
-          stream.getVideoTracks()[0]?.getSettings?.().deviceId ??
-          deviceId ??
-          "",
+        cameraDeviceId: cameraTrack?.getSettings?.().deviceId ?? deviceId ?? "",
+        cameraTrack,
       })
       this.video.srcObject = stream
       await this.video.play()
       if (generation !== this.generation) {
         return
       }
+      let captureWidth = this.video.videoWidth
+      let captureHeight = this.video.videoHeight
+      const syncCaptureSize = () => {
+        const { videoWidth: width, videoHeight: height } = this.video
+        if (generation !== this.generation || !width || !height) {
+          return
+        }
+        if (captureWidth === width && captureHeight === height) {
+          return
+        }
+        captureWidth = width
+        captureHeight = height
+        this.resizedAt = performance.now()
+        this.update({ observation: null })
+      }
+      this.video.addEventListener?.("resize", syncCaptureSize)
+      this.removeMediaEvents = () =>
+        this.video.removeEventListener?.("resize", syncCaptureSize)
       this.mediaReady = true
       this.activate(generation)
       this.update({ cameraAccess: "granted", cameraError: "" })

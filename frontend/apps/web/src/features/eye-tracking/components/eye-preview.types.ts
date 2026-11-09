@@ -15,6 +15,8 @@ export type EyePreviewDrawingOptions = {
 
 export type EyePreviewProps = {
   tracker: TrackerController
+  compact?: boolean
+  cameraLabel?: string
   selectRegion: boolean
   cornerMode: ManualCornerMode | null
   pendingCorner: Point | null

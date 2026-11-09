@@ -14,6 +14,11 @@ import {
   sceneProfileSetupIssue,
 } from "../../apps/web/src/features/scene-eye-tracking/calibration-profiles"
 import { DEFAULT_CAMERA_TRANSFORM } from "../../apps/web/src/features/eye-tracking/camera-transform"
+import {
+  fitSceneCalibration,
+  mapSceneGaze,
+} from "../../apps/web/src/features/scene-eye-tracking/calibration"
+import type { Point } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
 import type { SceneProfileSetup } from "../../apps/web/src/features/scene-eye-tracking/calibration-profiles.types"
 
 if (typeof localStorage === "undefined") GlobalRegistrator.register()
@@ -34,6 +39,96 @@ function draft() {
     delayMs: 30,
   }
 }
+
+test("a binocular scene profile keeps its paired mapping and requires the same rig", () => {
+  const base = draft()
+  const holds = [0.45, 0.9].flatMap((distance) =>
+    base.calibration.holds.map((hold) => {
+      const [x, y] = hold.target.map((coordinate) => coordinate - 0.5)
+      const feature: Point = [x + 0.032 / distance, y]
+      const secondEye: Point = [x - 0.032 / distance, y]
+      return { ...hold, feature, secondEye }
+    })
+  )
+  const calibration = fitSceneCalibration(holds)!
+  const dualSetup = {
+    ...setup,
+    binocular: true,
+    fingerprint: "two-eyes-and-scene",
+  }
+  saveSceneProfile("Two eye cameras", { ...base, calibration }, dualSetup)
+  const saved = readSceneProfiles().profiles[0]
+  expect(sceneProfileSetupIssue(saved, dualSetup)).toBe("")
+  expect(sceneProfileSetupIssue(saved, setup)).toMatch(/number of eye cameras/)
+  expect(
+    sceneProfileSetupIssue(saved, {
+      ...dualSetup,
+      fingerprint: "replacement-eye",
+    })
+  ).toMatch(/same two eye cameras/)
+  const gaze = mapSceneGaze(saved.calibration, [0.25, -0.1], [0.15, -0.1])!
+  expect(gaze[0]).toBeCloseTo(0.7, 2)
+  expect(gaze[1]).toBeCloseTo(0.4, 2)
+  expect(mapSceneGaze(saved.calibration, [0.25, -0.1])).toBeNull()
+})
+
+test("a nine-point binocular profile can be saved and restored", () => {
+  const base = draft()
+  const holds = base.calibration.holds.map((hold, index) => {
+    const [x, y] = hold.target.map((coordinate) => coordinate - 0.5)
+    const depth = index % 2 ? 1.2 : 0.45
+    return {
+      ...hold,
+      feature: [x + 0.032 / depth, y] as Point,
+      secondEye: [x - 0.032 / depth, y] as Point,
+    }
+  })
+  const calibration = fitSceneCalibration(holds)!
+  expect(calibration).not.toBeNull()
+  const dualSetup = {
+    ...setup,
+    binocular: true,
+    fingerprint: "two-eyes-and-scene",
+  }
+  saveSceneProfile("Nine points", { ...base, calibration }, dualSetup)
+  const saved = readSceneProfiles().profiles[0]
+  expect(saved.calibration.holds).toHaveLength(9)
+  expect(sceneProfileSetupIssue(saved, dualSetup)).toBe("")
+})
+
+test("3D scene profiles retain valid poses but reject corrupt transforms", () => {
+  const base = draft()
+  const holds = base.calibration.holds.map((hold, index) => {
+    const [x, y] = hold.target.map((coordinate) => coordinate - 0.5)
+    const depth = index % 2 ? 1.2 : 0.45
+    return {
+      ...hold,
+      feature: [x + 0.032 / depth, y] as Point,
+      secondEye: [x - 0.032 / depth, y] as Point,
+    }
+  })
+  const calibration = fitSceneCalibration(holds)!
+  calibration.geometry = {
+    horizontalFov: 60,
+    assumedEyeSpacingMm: 63,
+    referenceDistance: 465,
+    first: { rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], translation: [-78, 0, 0] },
+    second: { rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], translation: [-15, 0, 0] },
+  }
+  const rig = { ...setup, binocular: true, fingerprint: "3d-rig" }
+  saveSceneProfile("3D", { ...base, calibration }, rig)
+  expect(readSceneProfiles().profiles[0].calibration.geometry).toEqual(
+    calibration.geometry
+  )
+  const raw = JSON.parse(localStorage.getItem(SCENE_PROFILE_STORAGE_KEY)!)
+  raw.profiles[0].calibration.geometry.referenceDistance = 0
+  localStorage.setItem(SCENE_PROFILE_STORAGE_KEY, JSON.stringify(raw))
+  expect(readSceneProfiles().profiles).toHaveLength(0)
+  raw.profiles[0].calibration.geometry.referenceDistance = 465
+  raw.profiles[0].calibration.geometry.first.rotation[0] = 5
+  localStorage.setItem(SCENE_PROFILE_STORAGE_KEY, JSON.stringify(raw))
+  expect(readSceneProfiles().profiles).toHaveLength(0)
+})
 
 test("different users retain independent named mappings and offsets after reload", () => {
   const kate = saveSceneProfile("Kate", draft(), setup)

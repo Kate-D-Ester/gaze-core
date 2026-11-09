@@ -377,6 +377,64 @@ test("a cancelled accuracy check still labels fresh provisional gaze as unverifi
   expect(host.textContent).toContain("50.0%, 50.0%")
   expect(s.getSnapshot().measurement?.valid).toBe(false)
 })
+test("live binocular controls show the unit-free reference and explain when it is unavailable", async () => {
+  const { s } = calibrate()
+  const initial = s.getSnapshot()
+  const state = {
+    ...initial,
+    binocular: true,
+    measurement: {
+      ...initial.measurement!,
+      geometry3D: {
+        distanceMm: 500,
+        vergenceDegrees: 5,
+        separationMm: 1,
+        relativeDistance: 2,
+      },
+    },
+  }
+  host = document.createElement("div")
+  document.body.append(host)
+  root = createRoot(host)
+  const render = async (snapshot: typeof state) =>
+    act(async () =>
+      root!.render(
+        createElement(SceneLiveControls, {
+          session: s,
+          state: snapshot,
+          canValidate: true,
+          onCalibrate() {},
+        })
+      )
+    )
+  await render(state)
+  expect(host.textContent).toContain("Relative distance")
+  expect(host.textContent).toContain("2.00×")
+  expect(host.textContent).toContain("Farther than reference")
+  await render({
+    ...state,
+    measurement: {
+      ...state.measurement,
+      geometry3D: { ...state.measurement.geometry3D, relativeDistance: 0.5 },
+    },
+  })
+  expect(host.textContent).toContain("0.50×")
+  expect(host.textContent).toContain("Closer than reference")
+  await render({
+    ...state,
+    measurement: {
+      ...state.measurement,
+      geometry3D: { ...state.measurement.geometry3D, relativeDistance: 1 },
+    },
+  })
+  expect(host.textContent).toContain("About the same distance")
+  await render({
+    ...state,
+    measurement: { ...state.measurement, geometry3D: undefined as never },
+  })
+  expect(host.textContent).toContain("Relative distance")
+  expect(host.textContent).toContain("Unavailable")
+})
 async function mountRecordingControls(session: SceneSession) {
   const canvas = document.createElement("canvas")
   canvas.width = 640

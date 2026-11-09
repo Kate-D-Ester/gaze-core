@@ -16,6 +16,7 @@ import type { Point } from "../eye-tracking.types"
 import type { ModelControlsProps } from "./model-controls.types"
 export function ModelControls({
   tracker,
+  showPreview = true,
   corner,
   update,
   setNotice,
@@ -65,7 +66,7 @@ export function ModelControls({
   }
   return (
     <>
-      <SpherePreview frame={frame} />
+      {showPreview && <SpherePreview frame={frame} />}
       {settings.format === "classic" ? (
         <>
           <div className={`eye-guidance-row ${EyeGuidanceRowStyles}`}>

@@ -7,9 +7,13 @@ import {
   type CameraTransform,
 } from "../eye-tracking/camera-transform"
 import { NetworkCamera } from "../eye-tracking/network-camera"
+import { isExcludedStreamUrl } from "../eye-tracking/network-source"
+import type { ExcludedDeviceIds } from "../eye-tracking/use-tracker.types"
 import { videoFrameTimestamp } from "../eye-tracking/video-frame-clock"
 import {
   getCameraErrorMessage,
+  isExcludedCameraDevice,
+  restoreCameraResolution,
   waitForVideoDimensions,
 } from "../eye-tracking/video-source"
 import type { SceneCameraSnapshot, SceneSource } from "./scene-camera.types"
@@ -103,6 +107,7 @@ export class SceneCamera {
     this.lastPresentedFrames = -1
     this.update({
       source: null,
+      cameraTrack: null,
       busy: false,
       error,
       frame: null,
@@ -118,7 +123,7 @@ export class SceneCamera {
       this.refreshDevices
     )
   }
-  async startCamera(deviceId: string, excludedDeviceId?: string) {
+  async startCamera(deviceId: string, excludedDeviceId?: ExcludedDeviceIds) {
     this.stop()
     this.update({ busy: true })
     const epoch = this.generation
@@ -143,10 +148,14 @@ export class SceneCamera {
       this.stream = stream
       const track = stream.getVideoTracks()[0]
       const actualId = track?.getSettings().deviceId
-      if (excludedDeviceId && actualId === excludedDeviceId) {
+      if (isExcludedCameraDevice(actualId || deviceId, excludedDeviceId)) {
         throw new Error(
           "Choose a different USB device for the scene camera and the eye camera."
         )
+      }
+      await restoreCameraResolution(track)
+      if (epoch !== this.generation) {
+        return
       }
       const video = document.createElement("video")
       video.muted = true
@@ -167,6 +176,9 @@ export class SceneCamera {
         },
         epoch
       )
+      if (epoch === this.generation) {
+        this.update({ cameraTrack: track ?? null })
+      }
       track?.addEventListener(
         "ended",
         () => {
@@ -193,7 +205,14 @@ export class SceneCamera {
     this.latest = null
     this.update({ transform, frame: null })
   }
-  async startNetworkStream(input: string) {
+  async startNetworkStream(
+    input: string,
+    excludedUrls: readonly string[] = []
+  ) {
+    if (isExcludedStreamUrl(input, excludedUrls)) {
+      this.update({ error: "Choose a different stream for the scene camera." })
+      return
+    }
     this.stop()
     const epoch = this.generation
     const url = input.trim()
@@ -231,7 +250,14 @@ export class SceneCamera {
           return
         }
         if (!this.snapshot.source) {
-          this.update({ source, error: "", busy: false })
+          this.update({
+            source: {
+              ...source,
+              captureSize: { width: frame.width, height: frame.height },
+            },
+            error: "",
+            busy: false,
+          })
         }
       },
     })
@@ -246,6 +272,22 @@ export class SceneCamera {
   ) {
     if (!inputWidth || !inputHeight) {
       return
+    }
+    const previousSource = this.snapshot.source
+    const previousSize = previousSource?.captureSize
+    let source = previousSource
+    if (
+      previousSource &&
+      (previousSize?.width !== inputWidth ||
+        previousSize?.height !== inputHeight)
+    ) {
+      if (previousSize) {
+        this.observationGeneration++
+      }
+      source = {
+        ...previousSource,
+        captureSize: { width: inputWidth, height: inputHeight },
+      }
     }
     const { width, height } = cameraFrameGeometry(
       inputWidth,
@@ -283,7 +325,7 @@ export class SceneCamera {
       height,
       generation: this.observationGeneration,
     }
-    this.update({ frame: this.latest, connection: "live" })
+    this.update({ frame: this.latest, connection: "live", source })
   }
   private activate(source: SceneSource, epoch: number) {
     this.lastArrival = performance.now()

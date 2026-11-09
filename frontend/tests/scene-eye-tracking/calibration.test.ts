@@ -11,7 +11,13 @@ import {
   inspectSceneCalibration,
   mapSceneGaze,
   validateSceneCalibration,
+  fitBinocularSceneGeometry,
+  fitAutomaticBinocularSceneGeometry,
+  fingertipReferenceDistance,
+  projectBinocularSceneGeometry,
 } from "../../apps/web/src/features/scene-eye-tracking/calibration"
+import type { Vector3 } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
+import { rotateHeadVector } from "../../apps/web/src/features/eye-tracking/head-tracking/head-geometry"
 import type {
   CalibrationPair,
   CalibrationHold,
@@ -79,6 +85,244 @@ function holds(quadratic = false): CalibrationHold[] {
   })
 }
 
+test("calibrates two local eye rays into a scene-camera frame across viewing depths", () => {
+  const centers: [Vector3, Vector3] = [
+    [-78, 10, -15],
+    [-15, 10, -15],
+  ]
+  const rotations: [Vector3, Vector3] = [
+    [0.15, Math.PI - 0.12, 0.2],
+    [-0.1, Math.PI + 0.18, 2.8],
+  ]
+  const sample = (x: number, y: number, z: number): CalibrationPair => {
+    const scenePoint: Vector3 = [(x - 0.5) * z, (y - 0.5) * z * 0.75, z]
+    const localRay = (center: Vector3, rotation: Vector3) => ({
+      origin: [0, 0, 60] as Vector3,
+      direction: (
+        [
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ] as Vector3[]
+      ).map((axis) => {
+        const rotated = rotateHeadVector(axis, rotation)
+        return rotated.reduce(
+          (sum, value, i) => sum + value * (scenePoint[i] - center[i]),
+          0
+        )
+      }) as Vector3,
+    })
+    const first = localRay(centers[0], rotations[0]),
+      second = localRay(centers[1], rotations[1])
+    const feature = (direction: Vector3): [number, number] => [
+      direction[0] / -direction[2],
+      direction[1] / -direction[2],
+    ]
+    return {
+      ...pair(1, 1000, x, y),
+      feature: feature(first.direction),
+      secondEye: feature(second.direction),
+      rays: { first, second },
+    }
+  }
+  const samples = [0.15, 0.5, 0.85].flatMap((y, row) =>
+    [0.15, 0.5, 0.85].map((x, column) =>
+      sample(x, y, (row + column) % 2 ? 900 : 450)
+    )
+  )
+  const sweep = [350, 450, 750, 1000].map((z) => sample(0.5, 0.5, z))
+  const model = fitBinocularSceneGeometry([...samples, ...sweep], {
+    horizontalFov: (2 * Math.atan(0.5) * 180) / Math.PI,
+    firstEye: centers[0],
+    secondEye: centers[1],
+  })
+  expect(model).not.toBeNull()
+  const unseen = sample(0.72, 0.31, 1250)
+  const automatic = fitAutomaticBinocularSceneGeometry([...samples, ...sweep])
+  expect(automatic).not.toBeNull()
+  const automaticResult = projectBinocularSceneGeometry(
+    automatic!,
+    unseen.rays!,
+    640,
+    480
+  )
+  expect(automaticResult).not.toBeNull()
+  expect(automaticResult!.position[0]).toBeCloseTo(0.72, 2)
+  expect(automaticResult!.position[1]).toBeCloseTo(0.31, 2)
+  expect(automatic!.horizontalFov).toBeCloseTo(
+    (2 * Math.atan(0.5) * 180) / Math.PI,
+    0
+  )
+  const knownFov = (2 * Math.atan(0.5) * 180) / Math.PI
+  const automaticWithFov = fitAutomaticBinocularSceneGeometry(
+    [...samples, ...sweep],
+    knownFov
+  )
+  expect(automaticWithFov).not.toBeNull()
+  expect(automaticWithFov!.horizontalFov).toBeCloseTo(knownFov, 8)
+  const noisy = [...samples, ...sweep].map((value, index) => {
+    const noise = (direction: Vector3, sign: number): Vector3 => {
+      const length = Math.hypot(...direction)
+      return [
+        direction[0] / length + sign * 0.0005 * Math.sin(index * 1.7),
+        direction[1] / length + 0.0005 * Math.cos(index * 0.9),
+        direction[2] / length,
+      ]
+    }
+    return {
+      ...value,
+      rays: {
+        first: {
+          ...value.rays!.first,
+          direction: noise(value.rays!.first.direction, 1),
+        },
+        second: {
+          ...value.rays!.second,
+          direction: noise(value.rays!.second.direction, -1),
+        },
+      },
+    }
+  })
+  const noisyModel = fitAutomaticBinocularSceneGeometry(noisy)
+  const noisyResult =
+    noisyModel &&
+    projectBinocularSceneGeometry(noisyModel, unseen.rays!, 640, 480)
+  expect(noisyResult).not.toBeNull()
+  expect(
+    Math.hypot(noisyResult!.position[0] - 0.72, noisyResult!.position[1] - 0.31)
+  ).toBeLessThan(0.03)
+  const result = projectBinocularSceneGeometry(model!, unseen.rays!, 640, 480)
+  expect(result).not.toBeNull()
+  expect(result!.position[0]).toBeCloseTo(0.72, 2)
+  expect(result!.position[1]).toBeCloseTo(0.31, 2)
+  expect(result!.point[2]).toBeCloseTo(1250, -1)
+  expect(result!.vergenceDegrees).toBeGreaterThan(1)
+  const referenceSamples = Array.from({ length: 6 }, () =>
+    sample(0.5, 0.5, 450)
+  )
+  const hold = {
+    region: 4,
+    feature: referenceSamples[0].feature,
+    secondEye: referenceSamples[0].secondEye,
+    target: [0.5, 0.5] as [number, number],
+    pairs: referenceSamples,
+  }
+  expect(fingertipReferenceDistance(model!, hold)).toBeCloseTo(
+    Math.hypot(46.5, -10, 465),
+    1
+  )
+  const invalid = {
+    ...hold,
+    pairs: referenceSamples.map((pair, index) =>
+      index < 4 ? { ...pair, rays: undefined } : pair
+    ),
+  }
+  expect(fingertipReferenceDistance(model!, invalid)).toBeNull()
+  const mapped = mapSceneGaze(
+    {
+      model: "affine",
+      coefficients: [
+        [0, 0, 0],
+        [0, 0, 0],
+      ],
+      mean: [0, 0],
+      scale: [1, 1],
+      geometry: model!,
+    },
+    [0, 0],
+    [0, 0],
+    unseen.rays,
+    640,
+    480
+  )
+  expect(mapped![0]).toBeCloseTo(0.72, 2)
+  expect(mapped![1]).toBeCloseTo(0.31, 2)
+  expect(
+    mapSceneGaze(
+      {
+        model: "affine",
+        coefficients: [
+          [0, 0, 0],
+          [0, 0, 0],
+        ],
+        mean: [0, 0],
+        scale: [1, 1],
+        geometry: model!,
+      },
+      [0, 0],
+      [0, 0]
+    )
+  ).toBeNull()
+  const collected = samples.map((p, i) => ({
+    region: i,
+    feature: p.feature,
+    secondEye: p.secondEye,
+    target: p.target,
+    pairs: [p],
+  }))
+  const automaticallyCalibrated = inspectSceneCalibration(
+    collected,
+    sweep
+  ).calibration
+  expect(automaticallyCalibrated?.geometry?.assumedEyeSpacingMm).toBe(63)
+  const calibrated = inspectSceneCalibration(collected, sweep, {
+    horizontalFov: (2 * Math.atan(0.5) * 180) / Math.PI,
+    firstEye: centers[0],
+    secondEye: centers[1],
+  }).calibration
+  expect(calibrated?.geometry).toBeDefined()
+  const actual = mapSceneGaze(
+    calibrated!,
+    unseen.feature,
+    unseen.secondEye,
+    unseen.rays,
+    unseen.width,
+    unseen.height
+  )
+  expect(actual![0]).toBeCloseTo(unseen.target[0], 2)
+  expect(actual![1]).toBeCloseTo(unseen.target[1], 2)
+  const corrupted = collected.map((hold, i) =>
+    i !== 3
+      ? hold
+      : {
+          ...hold,
+          pairs: hold.pairs.map((p) => ({
+            ...p,
+            rays: {
+              ...p.rays!,
+              first: { ...p.rays!.first, direction: [1, 1, -1] as Vector3 },
+            },
+          })),
+        }
+  )
+  const rejected = inspectSceneCalibration(corrupted, sweep, {
+    horizontalFov: (2 * Math.atan(0.5) * 180) / Math.PI,
+    firstEye: centers[0],
+    secondEye: centers[1],
+  }).calibration
+  expect(rejected?.geometry).toBeUndefined()
+  const sameDepth = [0.15, 0.5, 0.85].flatMap((y) =>
+    [0.15, 0.5, 0.85].map((x) => sample(x, y, 600))
+  )
+  expect(
+    fitAutomaticBinocularSceneGeometry([...sameDepth, ...sweep])
+  ).toBeNull()
+})
+
+test("scene reference pairing preserves both complete eye rays", () => {
+  const rays = {
+    first: { origin: [1, 2, 3] as Vector3, direction: [0, 0, -1] as Vector3 },
+    second: { origin: [4, 5, 6] as Vector3, direction: [0, 0, -1] as Vector3 },
+  }
+  const paired = pairObservation(
+    [{ ...eye, secondEye: [0, 0], rays }],
+    hand(),
+    0,
+    1000
+  )
+  expect(paired?.rays).toEqual(rays)
+})
+
 test("pairs nearest fresh eye evidence after relative camera delay adjustment", () => {
   expect(
     pairObservation([eye, { ...eye, id: 2, timestamp: 1100 }], hand(), 0, 1100)
@@ -88,6 +332,127 @@ test("pairs nearest fresh eye evidence after relative camera delay adjustment", 
     pairObservation([{ ...eye, timestamp: 850 }], hand(), 150, 1100)?.eyeId
   ).toBe(1)
   expect(pairObservation([eye], hand(), NaN, 1100)).toBeNull()
+})
+
+test("scene calibration corrects projection from an offset camera at a new depth", () => {
+  const samples = [0.45, 1.2].flatMap((depth) =>
+    holds().map((hold) => {
+      const x = (hold.target[0] - 0.5) * (depth - 0.06) + 0.08
+      const y = (hold.target[1] - 0.5) * (depth - 0.06) - 0.04
+      return {
+        ...hold,
+        feature: [(x + 0.032) / depth, y / depth] as [number, number],
+        secondEye: [(x - 0.032) / depth, y / depth] as [number, number],
+      }
+    })
+  )
+  const calibration = fitSceneCalibration(samples)!
+  const depth = 0.75
+  const left: [number, number] = [(0.22 + 0.032) / depth, 0.1 / depth]
+  const right: [number, number] = [(0.22 - 0.032) / depth, 0.1 / depth]
+  const point = mapSceneGaze(calibration, left, right)!
+  expect(point[0]).toBeCloseTo(0.703, 2)
+  expect(point[1]).toBeCloseTo(0.703, 2)
+  expect(mapSceneGaze(calibration, left)).toBeNull()
+})
+
+test("scene validation reports angular displacement when the camera field of view is known", () => {
+  const calibration = fitSceneCalibration(holds())!
+  const points = holds()
+    .slice(0, 5)
+    .map((hold) => ({
+      ...hold,
+      pairs: hold.pairs.map((item) => ({
+        ...item,
+        target: [item.target[0] + 0.01, item.target[1]] as [number, number],
+      })),
+    }))
+  const result = validateSceneCalibration(calibration, points, [0, 0], 90)!
+  expect(result.angularRmsDegrees).toBeGreaterThan(0.5)
+  expect(result.angularRmsDegrees).toBeLessThan(1.2)
+  expect(result.maxAngularDegrees).toBeGreaterThanOrEqual(
+    result.angularRmsDegrees!
+  )
+  expect(
+    validateSceneCalibration(calibration, points)?.angularRmsDegrees
+  ).toBeUndefined()
+})
+
+test("nine paired locations estimate scene gaze between the sampled distances", () => {
+  const samples = holds().map((hold, index) => {
+    const depth = index % 2 ? 1.2 : 0.45
+    const x = (hold.target[0] - 0.5) * (depth - 0.06) + 0.08
+    const y = (hold.target[1] - 0.5) * (depth - 0.06) - 0.04
+    return {
+      ...hold,
+      feature: [(x + 0.032) / depth, y / depth] as [number, number],
+      secondEye: [(x - 0.032) / depth, y / depth] as [number, number],
+    }
+  })
+  const calibration = fitSceneCalibration(samples)!
+  expect(calibration).not.toBeNull()
+  for (const depth of [0.65, 0.9]) {
+    for (const target of [
+      [0.3, 0.3],
+      [0.7, 0.7],
+      [0.3, 0.7],
+      [0.7, 0.3],
+    ]) {
+      const x = (target[0] - 0.5) * (depth - 0.06) + 0.08
+      const y = (target[1] - 0.5) * (depth - 0.06) - 0.04
+      const prediction = mapSceneGaze(
+        calibration,
+        [(x + 0.032) / depth, y / depth],
+        [(x - 0.032) / depth, y / depth]
+      )!
+      expect(
+        Math.hypot(prediction[0] - target[0], prediction[1] - target[1])
+      ).toBeLessThan(0.03)
+    }
+  }
+})
+
+test("nine scene points at one distance do not claim a depth-aware binocular fit", () => {
+  const samples = holds().map((hold) => {
+    const [x, y] = hold.feature
+    return {
+      ...hold,
+      feature: [x + 0.04, y] as [number, number],
+      secondEye: [x - 0.04, y] as [number, number],
+    }
+  })
+  expect(fitSceneCalibration(samples)).toBeNull()
+})
+test("center sweep samples contribute depth variation to the nine-point scene fit", () => {
+  function observation(target: [number, number], depth: number) {
+    const x = (target[0] - 0.5) * (depth - 0.06) + 0.08
+    const y = (target[1] - 0.5) * (depth - 0.06) - 0.04
+    return {
+      feature: [(x + 0.032) / depth, y / depth] as [number, number],
+      secondEye: [(x - 0.032) / depth, y / depth] as [number, number],
+    }
+  }
+  const samples = holds().map((hold) => ({
+    ...hold,
+    ...observation(hold.target, 1.2),
+  }))
+  const sweep = [0.45, 0.55, 0.7, 0.9, 1.05, 1.2].map((depth, index) => ({
+    ...pair(index + 1, index * 100, 0.5, 0.5),
+    ...observation([0.5, 0.5], depth),
+  }))
+  expect(inspectSceneCalibration(samples).calibration).toBeNull()
+  const calibrated = inspectSceneCalibration(samples, sweep).calibration
+  expect(calibrated).not.toBeNull()
+  const target: [number, number] = [0.7, 0.3]
+  const reading = observation(target, 0.75)
+  const prediction = mapSceneGaze(
+    calibrated!,
+    reading.feature,
+    reading.secondEye
+  )!
+  expect(
+    Math.hypot(prediction[0] - target[0], prediction[1] - target[1])
+  ).toBeLessThan(0.04)
 })
 test("rejects stale, low-confidence, invalid, ambiguous and out-of-frame observations", () => {
   expect(pairObservation([eye], hand(), 0, 1300)).toBeNull()
@@ -133,6 +498,19 @@ test("the lock action stays available during a brief hand miss without recording
   expect(c.holds).toHaveLength(0)
   expect(c.pending).toHaveLength(0)
   expect(collectPair(c, null, 600).canLock).toBe(false)
+})
+test("a hand target may be anywhere in the highlighted section and saves the measured fingertip position", () => {
+  const collector = createCollector("calibration")
+  collector.regionTarget = true
+  const reference = pair(1, 100, 0.64, 0.55)
+  expect(collectPair(collector, reference).canLock).toBe(true)
+  lockCalibrationPoint(collector)
+  for (let id = 2; id < 35; id++) {
+    collectPair(collector, pair(id, id * 50, 0.64, 0.55))
+  }
+  expect(collector.holds).toHaveLength(1)
+  expect(collector.holds[0].target[0]).toBeCloseTo(0.64)
+  expect(collector.holds[0].target[1]).toBeCloseTo(0.55)
 })
 test("a grossly inconsistent calibration location is rejected instead of accepting a loose fit", () => {
   const samples = holds()

@@ -3,6 +3,7 @@ import type { NetworkConnectionState } from "../eye-tracking/network-camera"
 import type { CameraTransform } from "../eye-tracking/camera-transform"
 
 import type { SceneObservation } from "./scene.types"
+import type { FrameDimensions } from "../eye-tracking/eye-tracking.types"
 
 export type SceneSource = {
   kind: "camera" | "network"
@@ -10,6 +11,7 @@ export type SceneSource = {
   key: string
   deviceId?: string
   url?: string
+  captureSize?: FrameDimensions
 }
 
 export type SceneCameraSnapshot = {
@@ -21,4 +23,5 @@ export type SceneCameraSnapshot = {
   connection: NetworkConnectionState
   retryAttempt: number
   transform: CameraTransform
+  cameraTrack?: MediaStreamTrack | null
 }

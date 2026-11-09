@@ -83,7 +83,44 @@ function draw() {
 draw()
 Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
   configurable: true,
-  value: async () => raw.captureStream(30),
+  value: async () => {
+    const stream = raw.captureStream(30)
+    const track = stream.getVideoTracks()[0]
+    Object.defineProperties(track, {
+      getCapabilities: {
+        value: () => ({
+          width: { min: 640, max: 960 },
+          height: { min: 480, max: 540 },
+          resizeMode: ["none"],
+        }),
+      },
+      getSettings: {
+        value: () => ({
+          width: raw.width,
+          height: raw.height,
+          deviceId: "fixture-scene",
+        }),
+      },
+      applyConstraints: {
+        value: async (constraints: MediaTrackConstraints) => {
+          const width = (constraints.width as ConstrainULongRange | undefined)
+            ?.exact
+          const height = (constraints.height as ConstrainULongRange | undefined)
+            ?.exact
+          if (width === 640 && height === 480) {
+            raw.width = width
+            raw.height = height
+          } else if (width === 960 && height === 540) {
+            raw.width = width
+            raw.height = height
+          } else {
+            throw new Error("Fixture supports 640 × 480 and 960 × 540.")
+          }
+        },
+      },
+    })
+    return stream
+  },
 })
 Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
   configurable: true,
@@ -586,6 +623,18 @@ export function Fixture() {
       </div>
       <SceneWorkspace
         tracker={tracker}
+        secondTracker={
+          new URLSearchParams(location.search).has("dual")
+            ? {
+                ...tracker,
+                source: {
+                  kind: "camera",
+                  name: "Synthetic right eye",
+                  deviceId: "fixture-right-eye",
+                },
+              }
+            : undefined
+        }
         step={step}
         onStepChange={setStep}
         onStatus={status}

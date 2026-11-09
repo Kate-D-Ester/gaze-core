@@ -6,7 +6,12 @@ import type {
   Sphere,
   Vector3,
 } from "./eye-tracking.types"
-import type { EyeCenterFit, EyeRayLine } from "./geometry.types"
+import type {
+  EyeCenterFit,
+  EyeRayLine,
+  Ray3D,
+  RigidTransform3D,
+} from "./geometry.types"
 export const dot = (a: number[], b: number[]) =>
   a.reduce((sum, v, i) => sum + v * b[i], 0)
 export const finite = (values: number[]) => values.every(Number.isFinite)
@@ -15,6 +20,78 @@ export function normalize(v: Vector3): Vector3 | null {
   return finite(v) && length > 1e-10
     ? (v.map((x) => x / length) as Vector3)
     : null
+}
+/** Apply a calibrated camera-to-scene transform to both the sphere center and direction. */
+export function transformRay(ray: Ray3D, pose: RigidTransform3D): Ray3D | null {
+  if (
+    !finite([
+      ...ray.origin,
+      ...ray.direction,
+      ...pose.rotation,
+      ...pose.translation,
+    ])
+  ) {
+    return null
+  }
+  const r = pose.rotation
+  const rows = [r.slice(0, 3), r.slice(3, 6), r.slice(6, 9)]
+  if (
+    rows.some((row, i) =>
+      rows.some(
+        (other, j) => Math.abs(dot(row, other) - (i === j ? 1 : 0)) > 1e-4
+      )
+    )
+  ) {
+    return null
+  }
+  const determinant =
+    r[0] * (r[4] * r[8] - r[5] * r[7]) -
+    r[1] * (r[3] * r[8] - r[5] * r[6]) +
+    r[2] * (r[3] * r[7] - r[4] * r[6])
+  if (Math.abs(determinant - 1) > 1e-4) {
+    return null
+  }
+  const origin = rows.map(
+    (row, i) => dot(row, ray.origin) + pose.translation[i]
+  ) as Vector3
+  const direction = normalize(
+    rows.map((row) => dot(row, ray.direction)) as Vector3
+  )
+  return direction ? { origin, direction } : null
+}
+/** Midpoint of closest forward rays. Near-parallel rays have unstable depth. */
+export function intersectBinocularRays(
+  first: Ray3D,
+  second: Ray3D
+): { point: Vector3; separation: number; angleDegrees: number } | null {
+  if (!finite([...first.origin, ...second.origin])) {
+    return null
+  }
+  const a = normalize(first.direction)
+  const b = normalize(second.direction)
+  if (!a || !b) {
+    return null
+  }
+  const cosine = Math.max(-1, Math.min(1, dot(a, b)))
+  const denominator = 1 - cosine * cosine
+  if (denominator < Math.sin(Math.PI / 720) ** 2 || cosine <= 0) {
+    return null
+  }
+  const delta = first.origin.map((value, i) => value - second.origin[i])
+  const da = dot(a, delta)
+  const db = dot(b, delta)
+  const t = (cosine * db - da) / denominator
+  const u = (db - cosine * da) / denominator
+  if (t <= 0 || u <= 0 || !finite([t, u])) {
+    return null
+  }
+  const p = first.origin.map((value, i) => value + t * a[i])
+  const q = second.origin.map((value, i) => value + u * b[i])
+  return {
+    point: p.map((value, i) => (value + q[i]) / 2) as Vector3,
+    separation: Math.hypot(...p.map((value, i) => value - q[i])),
+    angleDegrees: (Math.acos(cosine) * 180) / Math.PI,
+  }
 }
 export function cameraIntrinsics(
   width: number,

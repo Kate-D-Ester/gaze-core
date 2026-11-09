@@ -4,21 +4,24 @@ import {
 } from "../eye-tracking/camera-transform"
 import type { Point } from "../eye-tracking/eye-tracking.types"
 import {
+  BINOCULAR_CALIBRATION_TARGETS,
   CALIBRATION_TARGETS,
   collectPair,
   createCollector,
   eyeEvidenceIssue,
-  gazeAngle,
+  fingertipReferenceDistance,
   inspectReferenceObservation,
   inspectSceneCalibration,
   lockCalibrationPoint,
   mapSceneGaze,
+  projectBinocularSceneGeometry,
   MAX_EYE_MOVEMENT_RAD,
   MAX_FRAME_AGE_MS,
   MAX_HAND_GAP_MS,
   MAX_HAND_RECOVERY_MS,
   MAX_PAIR_SKEW_MS,
   MIN_EYE_CONFIDENCE,
+  pairedEyeMovement,
   repeatCollectedPoint,
   sceneRegion,
   validateSceneCalibration,
@@ -28,6 +31,8 @@ import { fitOnePointCalibration } from "./one-point-calibration"
 import type { SceneSessionSnapshot } from "./scene-session.types"
 import type {
   CalibrationMethod,
+  CalibrationHold,
+  CalibrationPair,
   CameraOrientation,
   Collector,
   EyeObservation,
@@ -55,6 +60,29 @@ export function canUseSceneCalibration(state: SceneSessionSnapshot) {
   )
 }
 export class SceneSession {
+  private horizontalFov: number | undefined
+  setHorizontalFov(value: number | undefined) {
+    if (value === this.horizontalFov) {
+      return
+    }
+    this.horizontalFov = value
+    if (this.snapshot.calibration?.geometry) {
+      this.invalidate("Scene camera field of view changed. Calibrate again.")
+      return
+    }
+    const validation = this.snapshot.validation
+    if (validation?.angularRmsDegrees !== undefined) {
+      this.update({
+        validation: {
+          ...validation,
+          angularRmsDegrees: undefined,
+          maxAngularDegrees: undefined,
+        },
+        notice:
+          "Camera field of view changed. Check accuracy again for updated angles.",
+      })
+    }
+  }
   private snapshot: SceneSessionSnapshot = {
     method: "hand",
     calibration: null,
@@ -79,6 +107,9 @@ export class SceneSession {
   private scenes: SceneObservation[] = []
   private captureBaseline: SceneSessionSnapshot | null = null
   private previousMapping: SceneCalibration | null = null
+  private nearHolds: CalibrationHold[] = []
+  private depthSweepPairs: CalibrationPair[] = []
+  private depthSweepDone = false
   private eyeMovementSince: number | null = null
   private orientation: CameraOrientation = {
     eye: DEFAULT_CAMERA_TRANSFORM,
@@ -115,7 +146,10 @@ export class SceneSession {
       !!anchor &&
       !issue &&
       !!eye.feature &&
-      gazeAngle(eye.feature, anchor.feature) > MAX_EYE_MOVEMENT_RAD
+      pairedEyeMovement(
+        { feature: eye.feature, secondEye: eye.secondEye },
+        anchor
+      ) > MAX_EYE_MOVEMENT_RAD
     if (!moved) {
       this.eyeMovementSince = null
     }
@@ -163,6 +197,9 @@ export class SceneSession {
   ) {
     const hadMapping = !!this.snapshot.calibration || !!this.snapshot.capture
     this.collector = null
+    this.nearHolds = []
+    this.depthSweepPairs = []
+    this.depthSweepDone = false
     this.eyes = []
     this.lastHandId = -1
     this.lastMeasuredEyeId = -1
@@ -177,6 +214,9 @@ export class SceneSession {
       calibration: null,
       validation: null,
       capture: null,
+      distancePass: null,
+      depthSweep: null,
+      depthSweepSamples: 0,
       collection: null,
       measurement: null,
       trace: [],
@@ -188,7 +228,10 @@ export class SceneSession {
     })
   }
   restoreCalibration(profile: SceneProfileCalibration) {
-    if (this.snapshot.capture) {
+    if (
+      this.snapshot.capture ||
+      !!profile.calibration.binocular !== !!this.snapshot.binocular
+    ) {
       return
     }
     this.invalidate("")
@@ -203,10 +246,24 @@ export class SceneSession {
       notice: "",
     })
   }
+  setBinocular(binocular: boolean) {
+    if (binocular === !!this.snapshot.binocular) {
+      return
+    }
+    this.invalidate()
+    this.update({
+      binocular,
+      method:
+        binocular && this.snapshot.method === "one-point"
+          ? "hand"
+          : this.snapshot.method,
+    })
+  }
   setMethod(method: CalibrationMethod) {
     if (
       !["hand", "marker", "one-point"].includes(method) ||
-      method === this.snapshot.method
+      method === this.snapshot.method ||
+      (this.snapshot.binocular && method === "one-point")
     ) {
       return
     }
@@ -391,13 +448,71 @@ export class SceneSession {
     if (!this.captureBaseline && this.snapshot.calibration) {
       this.captureBaseline = this.snapshot
     }
+    this.nearHolds = []
+    if (mode === "calibration") {
+      this.depthSweepPairs = []
+      this.depthSweepDone = false
+    }
+    this.beginCapture(mode, null)
+  }
+  continueAtFartherDistance() {
+    if (this.snapshot.distancePass === "move-farther") {
+      this.beginCapture("calibration", "far")
+    }
+  }
+  startDepthSweep() {
+    if (this.snapshot.depthSweep !== "ready") {
+      return
+    }
+    this.depthSweepPairs = []
+    this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity
+    this.update({ depthSweep: "recording", depthSweepSamples: 0, notice: "" })
+  }
+  finishDepthSweep() {
+    if (this.snapshot.depthSweep !== "recording") {
+      return
+    }
+    const pairs = this.depthSweepPairs
+    const first = pairs[0]
+    const last = pairs.at(-1)
+    const span = first && last ? last.sceneTimestamp - first.sceneTimestamp : 0
+    const movement = first
+      ? Math.max(...pairs.map((pair) => pairedEyeMovement(first, pair)))
+      : 0
+    if (pairs.length < 12 || span < 800 || movement < 0.003) {
+      this.update({
+        notice:
+          "Keep looking at your fingertip while moving it slowly nearer and farther, then finish.",
+      })
+      return
+    }
+    // Limit the sweep's influence relative to the nine stationary points.
+    this.depthSweepPairs = Array.from(
+      { length: 6 },
+      (_, i) => pairs[Math.round((i * (pairs.length - 1)) / 5)]
+    )
+    this.depthSweepDone = true
+    this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity
+    this.update({
+      depthSweep: null,
+      notice: "Depth movement saved. Continue the nine points.",
+    })
+  }
+  private beginCapture(
+    mode: Collector["mode"],
+    distancePass: SceneSessionSnapshot["distancePass"]
+  ) {
     this.collector = createCollector(mode)
     this.configureCollector(mode)
     this.lastHandId = -1
     this.pendingHands = []
-    this.continuityAfter = -Infinity
+    this.continuityAfter =
+      distancePass === "far"
+        ? (this.eyes.at(-1)?.timestamp ?? -Infinity)
+        : -Infinity
     this.update({
       capture: mode,
+      distancePass,
       collection: collectPair(this.collector, null),
       notice: "",
       fitFailure: null,
@@ -408,6 +523,11 @@ export class SceneSession {
       return
     }
     this.collector.automatic = this.snapshot.method === "marker"
+    this.collector.regionTarget =
+      this.snapshot.method === "hand" && !!this.snapshot.binocular
+    if (mode === "calibration" && this.snapshot.binocular) {
+      this.collector.targets = BINOCULAR_CALIBRATION_TARGETS
+    }
     if (mode === "calibration" && this.snapshot.method === "one-point") {
       this.collector.targets = [[0.5, 0.5]]
       this.collector.freeTarget = true
@@ -416,6 +536,7 @@ export class SceneSession {
   lockPoint() {
     if (
       !this.collector ||
+      this.snapshot.depthSweep ||
       (!this.snapshot.collection?.canLock && !this.collector.freeTarget)
     ) {
       return
@@ -441,9 +562,15 @@ export class SceneSession {
     const baseline = this.captureBaseline
     this.captureBaseline = null
     this.collector = null
+    this.nearHolds = []
+    this.depthSweepPairs = []
+    this.depthSweepDone = false
     this.pendingHands = []
     this.update({
       capture: null,
+      depthSweep: null,
+      depthSweepSamples: 0,
+      distancePass: null,
       collection: null,
       ...(baseline ? this.restoredMapping(baseline) : {}),
       notice: this.snapshot.fitFailure?.reason ?? "Collection cancelled.",
@@ -529,8 +656,36 @@ export class SceneSession {
       now
     )
     let pair = result.pair
-    if (pair && pair.eyeTimestamp <= this.continuityAfter) {
+    if (
+      pair &&
+      (pair.eyeTimestamp <= this.continuityAfter ||
+        (this.snapshot.binocular && !pair.secondEye))
+    ) {
       pair = null
+    }
+    if (this.snapshot.depthSweep) {
+      if (
+        this.snapshot.depthSweep === "recording" &&
+        pair?.secondEye &&
+        Math.abs(
+          pair.sceneTimestamp - this.snapshot.delayMs - pair.eyeTimestamp
+        ) <= 35
+      ) {
+        const previous = this.depthSweepPairs.at(-1)
+        if (
+          !previous ||
+          (pair.eyeId > previous.eyeId &&
+            pair.sceneId > previous.sceneId &&
+            pair.sceneTimestamp - previous.sceneTimestamp >= 70)
+        ) {
+          this.depthSweepPairs.push(pair)
+          if (this.depthSweepPairs.length > 120) {
+            this.depthSweepPairs.shift()
+          }
+          this.update({ depthSweepSamples: this.depthSweepPairs.length })
+        }
+      }
+      return
     }
     if (
       pair &&
@@ -562,22 +717,47 @@ export class SceneSession {
       MAX_HAND_RECOVERY_MS
     )
     if (!collection.complete) {
-      this.update({ collection })
+      if (
+        collection.status === "saved" &&
+        collection.holds.length === 1 &&
+        this.snapshot.binocular &&
+        this.snapshot.method === "hand" &&
+        this.snapshot.capture === "calibration" &&
+        !this.depthSweepDone
+      ) {
+        this.update({ collection, depthSweep: "ready", depthSweepSamples: 0 })
+      } else {
+        this.update({ collection })
+      }
       return
     }
     // Publish the last saved hold before fitting can start validation or a retry.
     this.update({ collection })
+    if (this.snapshot.distancePass === "near") {
+      this.nearHolds = [...collection.holds]
+      this.collector = null
+      this.pendingHands = []
+      this.update({ distancePass: "move-farther" })
+      return
+    }
     if (this.snapshot.capture === "validation" && this.snapshot.calibration) {
       const validation = validateSceneCalibration(
         this.snapshot.calibration,
         collection.holds,
-        this.snapshot.offset
+        this.snapshot.offset,
+        this.horizontalFov ?? this.snapshot.calibration.geometry?.horizontalFov
       )
       let notice = "Accuracy could not be measured. Check again."
       if (validation) {
         notice = `${validation.pixelRms.toFixed(1)} px RMS · worst ${validation.maxPixelError.toFixed(1)} px. Not verified.`
         if (validation.passed) {
-          notice = `Accuracy checked · ${validation.pixelRms.toFixed(1)} px RMS.`
+          notice = `Accuracy checked · ${validation.pixelRms.toFixed(1)} px RMS · worst ${validation.maxPixelError.toFixed(1)} px. Check again at your working distance.`
+        }
+        if (
+          validation.angularRmsDegrees !== undefined &&
+          validation.maxAngularDegrees !== undefined
+        ) {
+          notice += ` Estimated scene-camera angle: ${validation.angularRmsDegrees.toFixed(2)}° RMS · worst ${validation.maxAngularDegrees.toFixed(2)}°.`
         }
       }
       const baseline = this.captureBaseline
@@ -633,8 +813,31 @@ export class SceneSession {
         this.captureBaseline = null
         return
       }
-      const result = inspectSceneCalibration(collection.holds)
+      const holds = [...this.nearHolds, ...collection.holds]
+      this.nearHolds = []
+      const result = inspectSceneCalibration(
+        holds,
+        this.depthSweepPairs,
+        undefined,
+        this.horizontalFov
+      )
       const { calibration } = result
+      const firstHold = holds.find(
+        (hold) => hold.region === sceneRegion(BINOCULAR_CALIBRATION_TARGETS[0])
+      )
+      if (
+        calibration?.geometry &&
+        this.snapshot.method === "hand" &&
+        firstHold
+      ) {
+        const reference = fingertipReferenceDistance(
+          calibration.geometry,
+          firstHold
+        )
+        if (reference !== null) {
+          calibration.geometry.referenceDistance = reference
+        }
+      }
       this.update({
         calibration: calibration
           ? { ...calibration, method: this.snapshot.method }
@@ -642,17 +845,21 @@ export class SceneSession {
         validation: calibration ? null : this.snapshot.validation,
         offset: calibration ? [0, 0] : this.snapshot.offset,
         capture: null,
+        distancePass: null,
         collection,
         notice: calibration
           ? "Mapping fitted. Check five fresh points."
           : result.reason,
-        fitFailure: calibration
-          ? null
-          : { ...result, holds: [...collection.holds] },
+        fitFailure: calibration ? null : { ...result, holds },
       })
       if (calibration) {
         this.startCapture("validation")
-        this.update({ notice: "Check five fresh points." })
+        this.update({
+          notice:
+            this.snapshot.binocular && !calibration.geometry
+              ? "3D fit was not reliable; using the 2D mapping. Check five fresh points."
+              : "Check five fresh points.",
+        })
         return
       }
     }
@@ -694,6 +901,7 @@ export class SceneSession {
     )
     let reason = ""
     let position: Point | null = null
+    let geometry3D: GazeMeasurement["geometry3D"]
     if (
       !latestScene ||
       now - latestScene.timestamp > MAX_FRAME_AGE_MS ||
@@ -713,17 +921,50 @@ export class SceneSession {
       !eye ||
       !eye.valid ||
       !eye.feature ||
+      (calibration.binocular && !eye.secondEye) ||
       !Number.isFinite(eye.confidence) ||
       !Number.isFinite(eye.timestamp) ||
       now < eye.timestamp ||
       eye.confidence < MIN_EYE_CONFIDENCE ||
       now - eye.timestamp > MAX_FRAME_AGE_MS + Math.abs(this.snapshot.delayMs)
     ) {
-      reason = "Fresh pupil evidence unavailable"
+      reason = calibration.binocular
+        ? "Waiting for fresh readings from both eyes"
+        : "Fresh pupil evidence unavailable"
     } else if (Math.abs(eye.timestamp - time) > MAX_PAIR_SKEW_MS) {
       reason = "Camera frames could not be paired"
     } else {
-      position = mapSceneGaze(calibration, eye.feature)
+      if (calibration.geometry && eye.rays) {
+        const result = projectBinocularSceneGeometry(
+          calibration.geometry,
+          eye.rays,
+          scene.width,
+          scene.height
+        )
+        position = result?.position ?? null
+        if (result) {
+          geometry3D = {
+            distanceMm: Math.hypot(...result.point),
+            vergenceDegrees: result.vergenceDegrees,
+            separationMm: result.separation,
+            ...(calibration.geometry.referenceDistance
+              ? {
+                  relativeDistance:
+                    result.eyeDistance / calibration.geometry.referenceDistance,
+                }
+              : {}),
+          }
+        }
+      } else {
+        position = mapSceneGaze(
+          calibration,
+          eye.feature,
+          eye.secondEye,
+          eye.rays,
+          scene.width,
+          scene.height
+        )
+      }
     }
     const mapped = position
     if (position) {
@@ -782,6 +1023,9 @@ export class SceneSession {
       preview,
       reason,
       extrapolated,
+      ...(geometry3D && inFrame && verified && !this.snapshot.capture
+        ? { geometry3D }
+        : {}),
     }
     const trace = [...this.snapshot.trace, measurement]
       .filter((m) => now - m.timestamp <= 3000)

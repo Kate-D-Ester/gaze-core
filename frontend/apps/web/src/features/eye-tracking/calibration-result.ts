@@ -10,6 +10,21 @@ export function evaluateCalibration(
   orientation: GazeOrientation,
   screenAspectRatio: number
 ): CalibrationFitResult {
+  if (samples.some(({ secondEye }) => secondEye)) {
+    const calibration = fitCalibration(samples, orientation, screenAspectRatio)
+    return {
+      calibration,
+      issue:
+        !calibration || calibration.validationError > 0.16
+          ? {
+              code: "screen-fit",
+              message:
+                "The paired fixations did not give a consistent mapping. Keep both pupils visible and follow each point carefully.",
+              measuredError: calibration?.validationError,
+            }
+          : null,
+    }
+  }
   // The first nine fixations are the screen grid. Center-only movement holds
   // must never be mixed into an eye-only mapping.
   const grid = samples.slice(0, CALIBRATION_TARGETS.length)

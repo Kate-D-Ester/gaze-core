@@ -47,6 +47,7 @@ export function ScenePreview({
   trace,
   holds,
   capturing,
+  regionTarget = false,
   target,
   progress,
   connection,
@@ -125,21 +126,32 @@ export function ScenePreview({
         ctx.lineWidth = 2 * scale
         ctx.strokeStyle = "rgba(255,255,255,.6)"
         ctx.setLineDash([6 * scale, 5 * scale])
-        ctx.beginPath()
-        ctx.arc(target[0] * w, target[1] * h, radius, 0, Math.PI * 2)
-        ctx.stroke()
+        if (regionTarget && method === "hand") {
+          ctx.strokeRect(
+            (Math.floor(target[0] * 3) * w) / 3,
+            (Math.floor(target[1] * 3) * h) / 3,
+            w / 3,
+            h / 3
+          )
+        } else {
+          ctx.beginPath()
+          ctx.arc(target[0] * w, target[1] * h, radius, 0, Math.PI * 2)
+          ctx.stroke()
+        }
         ctx.setLineDash([])
-        ctx.strokeStyle = "#83d7b2"
-        ctx.lineWidth = 4 * scale
-        ctx.beginPath()
-        ctx.arc(
-          target[0] * w,
-          target[1] * h,
-          radius,
-          -Math.PI / 2,
-          -Math.PI / 2 + progress * Math.PI * 2
-        )
-        ctx.stroke()
+        if (!regionTarget || method !== "hand") {
+          ctx.strokeStyle = "#83d7b2"
+          ctx.lineWidth = 4 * scale
+          ctx.beginPath()
+          ctx.arc(
+            target[0] * w,
+            target[1] * h,
+            radius,
+            -Math.PI / 2,
+            -Math.PI / 2 + progress * Math.PI * 2
+          )
+          ctx.stroke()
+        }
       }
     }
     if (
@@ -225,6 +237,7 @@ export function ScenePreview({
     trace,
     holds,
     capturing,
+    regionTarget,
     target,
     progress,
   ])

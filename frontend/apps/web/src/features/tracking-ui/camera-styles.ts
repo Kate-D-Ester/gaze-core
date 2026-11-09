@@ -1,16 +1,23 @@
 /** Static Tailwind primitives for camera presentation. */
 
-export const EyePreviewStyles = `
-  relative [flex:1_1_auto] min-h-0 flex
+const EyePreviewSurfaceStyles = `
+  relative min-h-0 flex
   flex-col [border-radius:0] [background:var(--eye-preview)] [border:0]
-  overflow-hidden [box-shadow:none] [&.is-empty]:[flex:1_1_auto] [&.is-empty]:w-full
-  [&.is-empty]:h-full [&.is-empty]:min-h-0 [&.is-empty]:[align-self:stretch] [&.has-source]:[flex:1_1_auto]
-  [&.has-source]:w-full [&.has-source]:h-full [&.has-source]:[max-width:100%] [&.has-source]:[align-self:stretch]
+  overflow-hidden [box-shadow:none]
   [&_button:focus-visible]:[outline:2px_solid_var(--eye-sphere)] [&_button:focus-visible]:[outline-offset:2px]
 `
 
-export const EyePreviewHeadingStyles = `
-  [flex:0_0_auto] flex-wrap [gap:8px] relative
+export const EyePreviewStyles = `
+  ${EyePreviewSurfaceStyles} [flex:1_1_auto]
+  [&.is-empty]:[flex:1_1_auto] [&.is-empty]:w-full
+  [&.is-empty]:h-full [&.is-empty]:min-h-0 [&.is-empty]:[align-self:stretch] [&.has-source]:[flex:1_1_auto]
+  [&.has-source]:w-full [&.has-source]:h-full [&.has-source]:[max-width:100%] [&.has-source]:[align-self:stretch]
+`
+
+export const EyePreviewCompactStyles = `${EyePreviewSurfaceStyles} flex-1 min-w-0`
+
+export const EyePreviewHeadingCompactStyles = `
+  [flex:0_0_auto] [gap:8px] relative
   [z-index:4] flex items-center justify-between
   [color:var(--eye-preview-text)] [min-height:44px] [padding:8px_12px] [font-size:11px]
   [border-bottom:1px_solid_var(--eye-preview-line)] [&_>_span:first-child]:flex [&_>_span:first-child]:items-center [&_>_span:first-child]:[gap:8px]
@@ -18,27 +25,49 @@ export const EyePreviewHeadingStyles = `
   [@media(max-height:_760px)]:[padding:8px_10px]
 `
 
+export const EyePreviewHeadingStyles = `${EyePreviewHeadingCompactStyles} flex-wrap`
+
 export const EyePreviewStageStyles = `
   [flex:0_0_auto] min-h-0 w-auto [max-width:100%]
   [align-self:center] [margin-block:auto] flex items-center
   justify-center overflow-hidden
 `
 
-export const EyePreviewImageStyles = `
+export const EyePreviewStageCompactStyles = `
+  flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden [container-type:size]
+`
+
+const EyePreviewCanvasStyles = `
   [&_>_canvas]:w-full [&_>_canvas]:h-full [&_>_canvas]:[max-width:100%] [&_>_canvas]:[max-height:100%]
   [&_>_canvas]:object-contain [&_>_canvas]:block [&_>_canvas]:[touch-action:none] [&_>_canvas]:[background:var(--eye-preview)]
-  [&_>_canvas.selectable]:cursor-crosshair relative [flex:0_1_auto] w-full
-  h-full [max-width:none] [max-height:none] [margin-inline:auto]
+  [&_>_canvas.selectable]:cursor-crosshair relative
   [&_>_canvas.movable]:[cursor:move] [&_>_canvas:focus-visible]:[outline:2px_solid_var(--eye-sphere)] [&_>_canvas:focus-visible]:[outline-offset:-3px]
 `
 
-export const EyePreviewEmptyStyles = `
-  [flex:0_0_auto] [width:min(100%,_420px)] [aspect-ratio:1] min-h-0
-  flex flex-col items-center justify-center
-  [align-self:center] [margin-block:auto] relative [background:var(--eye-preview)]
+export const EyePreviewImageStyles = `
+  ${EyePreviewCanvasStyles}
+  [flex:0_1_auto] w-full h-full [max-width:none] [max-height:none] [margin-inline:auto]
+`
+
+export const EyePreviewImageCompactStyles = `
+  ${EyePreviewCanvasStyles}
+  flex-none min-h-0 min-w-0
+  [&_>_canvas]:absolute [&_>_canvas]:inset-0
+`
+
+const EyePreviewEmptyContentStyles = `
+  min-h-0 flex flex-col items-center justify-center
+  relative [background:var(--eye-preview)]
   [&_h2]:[font-size:17px] [&_h2]:[font-weight:450] [&_h2]:[letter-spacing:-0.4px] [&_h2]:[color:var(--eye-preview-text)]
   [&_p]:[color:var(--eye-preview-muted)] [&_p]:[font-size:11px] [&_p]:[margin-top:7px]
 `
+
+export const EyePreviewEmptyStyles = `
+  ${EyePreviewEmptyContentStyles}
+  [flex:0_0_auto] [width:min(100%,_420px)] [aspect-ratio:1] [align-self:center] [margin-block:auto]
+`
+
+export const EyePreviewEmptyCompactStyles = `${EyePreviewEmptyContentStyles} flex-1`
 
 export const EyeCameraOutlineStyles = `
   [width:65px] [height:65px] [border:1px_solid_var(--eye-preview-line)] [border-radius:18px]

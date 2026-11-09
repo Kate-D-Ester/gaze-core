@@ -8,6 +8,7 @@ import {
 import { expect, test } from "bun:test"
 import { SceneSession } from "../../apps/web/src/features/scene-eye-tracking/scene-session"
 import {
+  BINOCULAR_CALIBRATION_TARGETS,
   CALIBRATION_TARGETS,
   VALIDATION_TARGETS,
 } from "../../apps/web/src/features/scene-eye-tracking/calibration"
@@ -15,6 +16,7 @@ import type {
   SceneObservation,
   HandObservation,
 } from "../../apps/web/src/features/scene-eye-tracking/scene.types"
+import type { Vector3 } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
 import {
   createSessionLog,
   appendMeasurement,
@@ -22,6 +24,189 @@ import {
 } from "../../apps/web/src/features/scene-eye-tracking/session"
 
 import { calibrate, collectValidation } from "./fixtures"
+test("automatically fits and validates 3D binocular gaze without entering measurements", () => {
+  const session = new SceneSession()
+  session.setBinocular(true)
+  session.startCapture("calibration")
+  let id = 0
+  const feed = (x: number, y: number, depth: number) => {
+    const scenePoint: Vector3 = [
+      (x - 0.5) * depth,
+      (y - 0.5) * depth * 0.75,
+      depth,
+    ]
+    const ray = (center: Vector3) => ({
+      origin: [0, 0, 60] as Vector3,
+      direction: [
+        center[0] - scenePoint[0],
+        scenePoint[1] - center[1],
+        center[2] - scenePoint[2],
+      ] as Vector3,
+    })
+    const first = ray([-78, 10, -15])
+    const second = ray([-15, 10, -15])
+    const feature = (direction: Vector3): [number, number] => [
+      direction[0] / -direction[2],
+      direction[1] / -direction[2],
+    ]
+    const time = ++id * 50
+    session.addEye(
+      {
+        id,
+        timestamp: time,
+        feature: feature(first.direction),
+        secondEye: feature(second.direction),
+        rays: { first, second },
+        confidence: 0.95,
+        valid: true,
+      },
+      time
+    )
+    session.observeHand(handAt(id, time, x, y), time)
+    return time
+  }
+  const hold = (x: number, y: number, depth: number) => {
+    for (let frame = 0; frame < 35; frame++) {
+      feed(x, y, depth)
+      if (session.getSnapshot().collection?.canLock) session.lockPoint()
+    }
+  }
+  hold(0.5, 0.5, 450)
+  expect(session.getSnapshot().depthSweep).toBe("ready")
+  session.startDepthSweep()
+  for (let frame = 0; frame < 60; frame++)
+    feed(0.5, 0.5, 350 + 650 * (1 - Math.abs(frame - 30) / 30))
+  session.finishDepthSweep()
+  for (const [index, [x, y]] of BINOCULAR_CALIBRATION_TARGETS.entries()) {
+    if (index) hold(x, y, index % 2 ? 900 : 450)
+  }
+  expect(session.getSnapshot().calibration?.geometry?.assumedEyeSpacingMm).toBe(
+    63
+  )
+  expect(session.getSnapshot().capture).toBe("validation")
+  for (const [x, y] of VALIDATION_TARGETS) hold(x, y, 750)
+  expect(session.getSnapshot().validation?.passed).toBe(true)
+  expect(session.getSnapshot().validation?.angularRmsDegrees).toBeDefined()
+  const referenceTime = feed(0.5, 0.5, 450)
+  session.measure(handAt(id, referenceTime).scene, referenceTime)
+  expect(
+    session.getSnapshot().measurement?.geometry3D?.relativeDistance
+  ).toBeCloseTo(1, 3)
+  const nearTime = feed(0.5, 0.5, 225)
+  session.measure(handAt(id, nearTime).scene, nearTime)
+  const nearRatio =
+    session.getSnapshot().measurement?.geometry3D?.relativeDistance
+  expect(nearRatio).toBeCloseTo(
+    Math.hypot(46.5, -10, 240) / Math.hypot(46.5, -10, 465),
+    2
+  )
+  const farTime = feed(0.5, 0.5, 900)
+  session.measure(handAt(id, farTime).scene, farTime)
+  expect(
+    session.getSnapshot().measurement?.geometry3D?.relativeDistance
+  ).toBeCloseTo(Math.hypot(46.5, -10, 915) / Math.hypot(46.5, -10, 465), 2)
+  const time = feed(0.73, 0.41, 1000)
+  session.measure(handAt(id, time).scene, time)
+  expect(session.getSnapshot().measurement?.valid).toBe(true)
+  expect(
+    session.getSnapshot().measurement?.geometry3D?.distanceMm
+  ).toBeGreaterThan(0)
+  session.addEye({
+    id: ++id,
+    timestamp: time + 50,
+    feature: null,
+    confidence: 0,
+    valid: false,
+  })
+  session.measure(handAt(id, time + 50).scene, time + 50)
+  expect(
+    session.getSnapshot().measurement?.geometry3D?.relativeDistance
+  ).toBeUndefined()
+}, 20000)
+test("a single scene calibration collects nine paired points, checks five new points and pauses on pupil loss", () => {
+  const session = new SceneSession()
+  session.setBinocular(true)
+  session.startCapture("calibration")
+  let id = 0
+  function feed(depth: number, x: number, y: number) {
+    const time = ++id * 50
+    const horizontal = (x - 0.5) * (depth - 0.06) + 0.08
+    const vertical = (y - 0.5) * (depth - 0.06) - 0.04
+    session.addEye(
+      {
+        id,
+        timestamp: time,
+        feature: [(horizontal + 0.032) / depth, vertical / depth],
+        secondEye: [(horizontal - 0.032) / depth, vertical / depth],
+        confidence: 0.95,
+        valid: true,
+      },
+      time
+    )
+    return time
+  }
+  function collect(targets: readonly [number, number][], depth: number) {
+    for (const [x, y] of targets) {
+      for (let frame = 0; frame < 35; frame++) {
+        const time = feed(depth, x, y)
+        session.observeHand(handAt(id, time, x, y), time)
+        if (session.getSnapshot().collection?.canLock) session.lockPoint()
+      }
+    }
+  }
+  collect([[0.54, 0.53]], 0.45)
+  expect(session.getSnapshot().depthSweep).toBe("ready")
+  expect(session.getSnapshot().collection?.holds[0].target[0]).toBeCloseTo(0.54)
+  session.startDepthSweep()
+  session.finishDepthSweep()
+  expect(session.getSnapshot().depthSweep).toBe("recording")
+  for (let frame = 0; frame < 25; frame++) {
+    const time = feed(0.45, 0.54, 0.53)
+    session.observeHand(handAt(id, time, 0.54, 0.53), time)
+  }
+  session.finishDepthSweep()
+  expect(session.getSnapshot().depthSweep).toBe("recording")
+  for (let frame = 0; frame < 60; frame++) {
+    const depth = 0.45 + 0.75 * (1 - Math.abs(frame - 30) / 30)
+    const x = 0.5 + 0.025 * Math.sin(frame / 10)
+    const time = feed(depth, x, 0.5)
+    session.observeHand(handAt(id, time, x, 0.5), time)
+  }
+  expect(session.getSnapshot().depthSweepSamples).toBeGreaterThan(10)
+  session.finishDepthSweep()
+  expect(session.getSnapshot().depthSweep).toBeNull()
+  for (const [index, target] of BINOCULAR_CALIBRATION_TARGETS.entries()) {
+    if (index === 0) continue
+    collect([target], index % 2 ? 1.2 : 0.45)
+  }
+  expect(session.getSnapshot().calibration?.holds).toHaveLength(9)
+  expect(session.getSnapshot().capture).toBe("validation")
+  const checkTargets = VALIDATION_TARGETS.map(([x, y], index) =>
+    index === 0
+      ? ([x + 0.01, y] as [number, number])
+      : ([x, y] as [number, number])
+  )
+  collect(checkTargets, 0.75)
+  expect(session.getSnapshot().validation?.passed).toBe(true)
+  expect(session.getSnapshot().validation?.points?.[0].target[0]).toBeCloseTo(
+    0.31
+  )
+  expect(session.getSnapshot().capture).toBeNull()
+  const time = feed(0.9, 0.73, 0.41)
+  session.measure(handAt(id, time).scene, time)
+  expect(session.getSnapshot().measurement?.valid).toBe(true)
+  expect(session.getSnapshot().measurement?.position?.[0]).toBeCloseTo(0.73, 2)
+  session.addEye({
+    id: ++id,
+    timestamp: time + 50,
+    feature: null,
+    confidence: 0,
+    valid: false,
+  })
+  session.measure(handAt(id, time + 50).scene, time + 50)
+  expect(session.getSnapshot().measurement?.position).toBeNull()
+})
+
 test("a failed check retains a fresh unverified gaze preview but cannot mark it valid or hide pupil loss", () => {
   const { s, id } = calibrate(false)
   const collected = collectValidation(s, id, () => [0.06, -0.04])

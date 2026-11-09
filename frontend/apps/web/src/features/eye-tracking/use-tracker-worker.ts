@@ -10,10 +10,14 @@ import { VideoFrameClock } from "./video-frame-clock"
 export function useTrackerWorker(
   runtime: TrackerRuntime,
   sourceCanvas: MutableRefObject<HTMLCanvasElement | null>,
-  callbacks: UseTrackerWorkerCallbacks
+  callbacks: UseTrackerWorkerCallbacks,
+  enabled = true
 ): void {
   const workerInputs = useRef({ runtime, sourceCanvas, callbacks })
   useEffect(() => {
+    if (!enabled) {
+      return
+    }
     const { control, latest } = workerInputs.current.runtime
     const sourceCanvas = workerInputs.current.sourceCanvas
     const { clearFrame, setEngineReady, setError, setFrame, stop } =
@@ -275,5 +279,5 @@ export function useTrackerWorker(
         URL.revokeObjectURL(c.url)
       }
     }
-  }, [workerInputs])
+  }, [enabled, workerInputs])
 }

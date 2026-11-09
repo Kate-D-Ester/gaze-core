@@ -23,4 +23,12 @@ test("same camera geometry survives a reconnect epoch but not device or resoluti
     before
   )
   expect(cameraGeometryIdentity(null, dimensions)).toBeNull()
+  expect(
+    cameraGeometryIdentity(
+      { ...source, captureSize: { width: 1280, height: 960 } },
+      dimensions
+    )
+  ).not.toBe(
+    cameraGeometryIdentity({ ...source, captureSize: dimensions }, dimensions)
+  )
 })

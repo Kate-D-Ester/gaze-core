@@ -15,7 +15,7 @@ import {
   calibrationCancelTop,
 } from "../tracking-ui/calibration-styles"
 import { EyeHeadFloatingStyles } from "../tracking-ui/head-tracking-styles"
-import { gazeFeature, mapGaze } from "./calibration"
+import { BinocularFrameSynchronizer, gazeFeature, mapGaze } from "./calibration"
 import { CalibrationFeedback } from "./calibration-feedback"
 import type { CalibrationOverlayProps } from "./calibration-overlay.types"
 import {
@@ -32,6 +32,7 @@ import {
 } from "../tracking-calibration/screen-calibration-protocol"
 export function CalibrationOverlay({
   tracker,
+  secondTracker,
   targets,
   repairTargets,
   comfortableHold,
@@ -47,12 +48,15 @@ export function CalibrationOverlay({
   onCancel,
 }: CalibrationOverlayProps) {
   const needsHead =
-    head.enabled && (!validation || !!calibration?.headCompensation)
+    !secondTracker &&
+    head.enabled &&
+    (!validation || !!calibration?.headCompensation)
   const [session] = useState(
     () =>
       new CalibrationSession({
         screenAspectRatio: window.innerWidth / window.innerHeight,
         headEnabled: needsHead,
+        binocular: !!secondTracker,
         orientation,
         validation: validation ? calibration : null,
         seedSamples,
@@ -66,6 +70,7 @@ export function CalibrationOverlay({
   const submitted = useRef(false)
   const checkpointed = useRef(false)
   const { latest, setSampleTarget, source } = tracker
+  const secondLatest = secondTracker?.latest
   const headLatest = head.latest
   const headHistory = head.history
   useEffect(() => {
@@ -81,7 +86,11 @@ export function CalibrationOverlay({
       ?.focus()
   }, [snapshot.phase])
   useEffect(() => {
-    if (snapshot.phase === "intro" || snapshot.phase === "error") {
+    if (
+      snapshot.phase === "intro" ||
+      snapshot.phase === "distance" ||
+      snapshot.phase === "error"
+    ) {
       setSampleTarget(null)
     } else {
       setSampleTarget(snapshot.target)
@@ -90,6 +99,7 @@ export function CalibrationOverlay({
   }, [setSampleTarget, snapshot.phase, snapshot.target])
   useEffect(() => {
     const synchronizer = new GazeFrameSynchronizer()
+    const binocularSynchronizer = new BinocularFrameSynchronizer()
     const attempts: ValidationReading[] = []
     let targetStarted = performance.now()
     let previousTarget = session.snapshot.target
@@ -106,9 +116,14 @@ export function CalibrationOverlay({
         ? synchronizer.read(latest.current, headHistory.current, now)
         : null
       const frame = pair?.eye ?? latest.current
+      const binocular = secondLatest
+        ? binocularSynchronizer.read(frame, secondLatest.current, now)
+        : null
       const feature = frame?.gaze ? gazeFeature(frame.gaze.direction) : null
       let observation: CalibrationObservation | null = null
-      if (
+      if (secondLatest) {
+        observation = binocular
+      } else if (
         frame &&
         feature &&
         frame.detection.ellipse &&
@@ -122,6 +137,9 @@ export function CalibrationOverlay({
         }
       }
       const before = session.snapshot
+      const attemptTimestamp = secondLatest
+        ? binocular?.timestamp
+        : frame?.timestamp
       if (
         before.phase === "fixation" &&
         (previousPhase !== "fixation" || previousTarget !== before.target)
@@ -135,26 +153,34 @@ export function CalibrationOverlay({
         validation &&
         calibration &&
         before.phase === "fixation" &&
-        frame &&
-        frame.timestamp >= targetStarted + SCREEN_CAPTURE_SETTLE_MS &&
-        frame.timestamp > lastAttempt &&
-        frame.timestamp <= now &&
+        attemptTimestamp !== undefined &&
+        attemptTimestamp >= targetStarted + SCREEN_CAPTURE_SETTLE_MS &&
+        attemptTimestamp > lastAttempt &&
+        attemptTimestamp <= now &&
         attempts.length < 12000
       ) {
-        lastAttempt = frame.timestamp
+        lastAttempt = attemptTimestamp
         let point = null
         let reason: string | null = null
-        if (!observation || !feature) {
+        if (!observation) {
           reason = "eye-lost"
-        } else if (now - frame.timestamp > CALIBRATION_READING_MAX_AGE_MS) {
+        } else if (
+          now - observation.timestamp >
+          CALIBRATION_READING_MAX_AGE_MS
+        ) {
           reason = "stale-eye-reading"
         } else if (needsHead && !pair) {
           reason = "unpaired-head"
         } else {
-          point = mapGaze(calibration, feature, pair?.head)
+          point = mapGaze(
+            calibration,
+            observation.feature,
+            pair?.head,
+            observation.secondEye
+          )
         }
         attempts.push({
-          timestamp: frame.timestamp,
+          timestamp: attemptTimestamp,
           targetId,
           target: [...before.target],
           point,
@@ -165,7 +191,9 @@ export function CalibrationOverlay({
         validation &&
         before.phase === "fixation" &&
         now >= targetStarted + SCREEN_CAPTURE_SETTLE_MS &&
-        (!frame || now - frame.timestamp > CALIBRATION_READING_MAX_AGE_MS) &&
+        (secondLatest
+          ? !binocular
+          : !frame || now - frame.timestamp > CALIBRATION_READING_MAX_AGE_MS) &&
         now - lastOutage >= 200 &&
         attempts.length < 12000
       ) {
@@ -190,8 +218,13 @@ export function CalibrationOverlay({
       }
       if (before.phase !== "intro" && onDiagnosticReading) {
         let point = null
-        if (calibration && feature) {
-          point = mapGaze(calibration, feature, pair?.head)
+        if (calibration && observation) {
+          point = mapGaze(
+            calibration,
+            observation.feature,
+            pair?.head,
+            observation.secondEye
+          )
         }
         let status = "paired"
         if (!observation) {
@@ -224,6 +257,7 @@ export function CalibrationOverlay({
     headHistory,
     headLatest,
     latest,
+    secondLatest,
     session,
     onDiagnosticReading,
     calibration,
@@ -235,14 +269,25 @@ export function CalibrationOverlay({
     setSnapshot(session.snapshot)
   }
   const intro = snapshot.phase === "intro"
+  const changingDistance = snapshot.phase === "distance"
   const failed = snapshot.phase === "error"
-  const capturing = !intro && !failed && !fitting
+  const capturing = !intro && !changingDistance && !failed && !fitting
   const waiting =
     snapshot.progress === 0 && snapshot.instruction !== "Look at the dot"
   const headPass = !validation && needsHead && session.samples.length >= 9
   let title = "Look at each dot until it pops"
   let startLabel = "Start calibration"
   let introduction = screenCalibrationIntroduction(needsHead)
+  if (secondLatest) {
+    introduction =
+      "Sit at your usual working distance. Look at each dot with both eyes."
+  }
+  if (changingDistance) {
+    title = "Move farther from the screen"
+    startLabel = "Continue"
+    introduction =
+      "Keep the headset fixed and the screen centered. Stay at this distance for the remaining dots."
+  }
   if (seedSamples) {
     title = "Retry head movements"
     startLabel = "Start head pass"
@@ -289,7 +334,7 @@ export function CalibrationOverlay({
       }}
     >
       <div className={`eye-calibration-top ${EyeCalibrationTopStyles}`}>
-        <span>{intro || failed || fitting ? snapshot.label : ""}</span>
+        <span>{!capturing ? snapshot.label : ""}</span>
         <button
           className={`eye-icon-button ${EyeIconButtonStyles} ${capturing ? EyeCalibrationCaptureCancelStyles : ""}`}
           style={{
@@ -321,12 +366,12 @@ export function CalibrationOverlay({
           <HeadPreview head={head} compact />
         </div>
       )}
-      {(intro || failed || fitting) && (
+      {(intro || changingDistance || failed || fitting) && (
         <div
           className={`eye-calibration-welcome ${EyeCalibrationWelcomeStyles}`}
         >
           <h2>{fitting ? "Fitting calibration…" : title}</h2>
-          {intro && !fitting && <p>{introduction}</p>}
+          {(intro || changingDistance) && !fitting && <p>{introduction}</p>}
           {source?.kind === "sample" && (
             <p className={`eye-small ${EyeSmallStyles}`}>
               Synthetic sample · simulated results
@@ -374,7 +419,7 @@ export function CalibrationOverlay({
           )}
         </div>
       )}
-      {!intro && !failed && !fitting && (
+      {capturing && (
         <>
           <div
             className={`eye-calibration-target ${EyeCalibrationTargetStyles}`}

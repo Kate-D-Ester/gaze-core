@@ -2,6 +2,7 @@ import { CircleDot, Clock3, Eye, Hand, Wifi } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import type { GazeBubbleOverlaySnapshot } from "../gaze-bubble/gaze-bubble-overlay.types"
 import { CameraTransformControls } from "../eye-tracking/components/camera-transform-controls"
+import { CameraResolutionControls } from "../eye-tracking/components/camera-source-type"
 import { SetupStepPanel } from "../eye-tracking/components/setup-step-panel"
 import { NETWORK_CONNECTION_LABELS } from "../eye-tracking/network-camera"
 import { EyeFieldStyles } from "../tracking-ui/control-styles"
@@ -44,6 +45,7 @@ export type { SceneStatus } from "./scene-workspace.types"
 const NAMES = ["Scene camera", "Calibration", "Live scene gaze"]
 export function SceneWorkspace({
   tracker,
+  secondTracker,
   step,
   onStepChange,
   onStatus,
@@ -52,6 +54,8 @@ export function SceneWorkspace({
   const [correctionRequest, setCorrectionRequest] = useState(0)
   const requestCorrection = () => setCorrectionRequest((value) => value + 1)
   const [recording, setRecording] = useState(false)
+  const [orientationNotice, setOrientationNotice] = useState("")
+  const [sceneFov, setSceneFov] = useState("")
   const scenePreview = useRef<HTMLCanvasElement | null>(null)
   const gazePreview = useRef<GazeBubbleOverlaySnapshot | null>(null)
   const [eyeClock, setEyeClock] = useState(0)
@@ -75,28 +79,55 @@ export function SceneWorkspace({
       ? setupCache
       : { revision: eyeRevision, model: null, key: null }
   let model = cached.model
+  let secondModel = cached.secondModel ?? null
   if (tracker.settings.locked && tracker.frame?.model?.ready) {
     model = tracker.frame.model
   }
+  if (secondTracker?.settings.locked && secondTracker.frame?.model?.ready) {
+    secondModel = secondTracker.frame.model
+  }
   const setupKey =
     stableSceneSetupKey(tracker, scene.camera, model) ?? cached.key
+  const secondKey = secondTracker
+    ? (stableSceneSetupKey(secondTracker, scene.camera, secondModel) ??
+      cached.secondKey ??
+      null)
+    : null
   if (
     setupCache.revision !== eyeRevision ||
     setupCache.key !== setupKey ||
     setupCache.model?.radius !== model?.radius ||
     setupCache.model?.center[0] !== model?.center[0] ||
-    setupCache.model?.center[1] !== model?.center[1]
+    setupCache.model?.center[1] !== model?.center[1] ||
+    (setupCache.secondKey ?? null) !== secondKey ||
+    setupCache.secondModel?.radius !== secondModel?.radius ||
+    setupCache.secondModel?.center[0] !== secondModel?.center[0] ||
+    setupCache.secondModel?.center[1] !== secondModel?.center[1]
   ) {
-    setSetupCache({ revision: eyeRevision, model, key: setupKey })
+    setSetupCache({
+      revision: eyeRevision,
+      model,
+      key: setupKey,
+      secondModel,
+      secondKey,
+    })
   }
-  const identity = JSON.stringify([eyeRevision, setupKey])
-  const fingerprint = useCameraIdentity(setupKey ?? "")
-  const state = useSceneSession(tracker, scene.camera, identity)
+  let combinedKey = setupKey
+  if (secondTracker) {
+    combinedKey =
+      setupKey && secondKey ? JSON.stringify([setupKey, secondKey]) : null
+  }
+  const identity = JSON.stringify([eyeRevision, combinedKey])
+  const fingerprint = useCameraIdentity(combinedKey ?? "")
+  const state = useSceneSession(tracker, scene.camera, identity, secondTracker)
+  const modelsLocked =
+    tracker.settings.locked && (!secondTracker || secondTracker.settings.locked)
   const profiles = useCalibrationProfiles({
     session: state.session,
     state,
     setup: {
       trackerFormat: tracker.settings.format,
+      ...(secondTracker ? { binocular: true } : {}),
       fingerprint: fingerprint || undefined,
       orientation: { eye: tracker.transform, scene: scene.transform },
     },
@@ -104,7 +135,7 @@ export function SceneWorkspace({
       step >= 1 &&
       scene.connection === "live" &&
       !!scene.frame &&
-      tracker.settings.locked &&
+      modelsLocked &&
       !!fingerprint,
     disabled: recording || !!state.capture,
     onLoaded: () => onStepChange(2),
@@ -135,15 +166,17 @@ export function SceneWorkspace({
       connected: !!scene.source,
       calibrated,
       deviceId: scene.source?.deviceId,
+      url: scene.source?.url,
       recording,
     })
   }, [onStatus, recording, scene.source, calibrated])
   const canCapture =
     !!scene.source &&
     scene.connection === "live" &&
-    tracker.settings.locked &&
+    modelsLocked &&
     referenceTracker.status === "ready" &&
-    !!tracker.frame?.gaze
+    !!tracker.frame?.gaze &&
+    (!secondTracker || !!secondTracker.frame?.gaze)
   const active = Math.max(0, step)
   const showEye = step >= 0 && (active === 1 || !!state.capture)
   const eyeEvidence = sceneEyeEvidence(
@@ -151,6 +184,13 @@ export function SceneWorkspace({
     tracker.settings.locked,
     Math.max(eyeClock, tracker.frame?.timestamp ?? 0)
   )
+  const secondEyeEvidence =
+    secondTracker &&
+    sceneEyeEvidence(
+      secondTracker.frame,
+      secondTracker.settings.locked,
+      Math.max(eyeClock, secondTracker.frame?.timestamp ?? 0)
+    )
   const displayHand =
     !isMarker &&
     hands.previewHand &&
@@ -197,14 +237,31 @@ export function SceneWorkspace({
     calibrationDescription =
       "Look at your physical fingertip and press Space once. A prior verified mapping is reused when available; otherwise camera alignment is estimated. Adjust X/Y gain and offset in live view. One point cannot measure full-view accuracy."
   }
+  if (secondTracker) {
+    calibrationDescription = isMarker
+      ? "Look at the red center with both eyes. Move your head slowly across the view, alternating closer and farther positions for the nine points."
+      : "Place your fingertip anywhere in the highlighted section and look at it with both eyes. Alternate closer and farther distances between points. Press Space and hold steady to save the actual fingertip position."
+  }
   const description = [
-    "Choose USB or an MJPEG / video stream URL. Mount both cameras together and keep them fixed relative to your eye.",
+    secondTracker
+      ? "Connect the outward scene camera. Keep it and both eye cameras fixed on the headset."
+      : "Choose USB or an MJPEG / video stream URL. Mount both cameras together and keep them fixed relative to your eye.",
     calibrationDescription,
     "Map gaze to camera-image coordinates and check its accuracy.",
   ][active]
   const targetReady = isMarker
     ? !!markers.marker?.position
     : displayHand?.landmarks.length === 1
+  let previewTarget = state.collection?.target ?? null
+  if (
+    !state.capture ||
+    (state.method === "one-point" && state.capture !== "validation")
+  ) {
+    previewTarget = null
+  }
+  if (state.depthSweep) {
+    previewTarget = [0.5, 0.5]
+  }
   return (
     <section
       className={[
@@ -234,8 +291,26 @@ export function SceneWorkspace({
           <CameraTransformControls
             label="Scene camera"
             value={scene.transform}
-            disabled={recording || !!state.capture}
-            onChange={scene.camera.setTransform}
+            disabled={recording}
+            onChange={(next) => {
+              if (
+                next.rotation === scene.transform.rotation &&
+                next.mirrorX === scene.transform.mirrorX &&
+                next.mirrorY === scene.transform.mirrorY
+              ) {
+                return
+              }
+              if (state.capture) {
+                state.session.cancelCapture()
+              }
+              scene.camera.setTransform(next)
+              if (active >= 1) {
+                setOrientationNotice(
+                  "Scene camera orientation changed. Start calibration again."
+                )
+                onStepChange(1)
+              }
+            }}
           />
         </div>
         <ScenePreview
@@ -244,6 +319,7 @@ export function SceneWorkspace({
           camera={scene.camera}
           frame={scene.frame}
           hand={displayHand}
+          regionTarget={!!secondTracker}
           handRecovering={handRecovering}
           marker={isMarker ? markers.marker : null}
           hideMarkerPattern={isMarker && showEye}
@@ -272,12 +348,7 @@ export function SceneWorkspace({
           trace={state.trace}
           holds={state.collection?.holds ?? []}
           capturing={!!state.capture}
-          target={
-            state.capture &&
-            (state.method !== "one-point" || state.capture === "validation")
-              ? (state.collection?.target ?? null)
-              : null
-          }
+          target={previewTarget}
           progress={state.collection?.progress ?? 0}
           connection={scene.connection}
         />
@@ -294,7 +365,10 @@ export function SceneWorkspace({
           </span>
           <span
             className={
-              eyeEvidence.ready ? "scene-indicator ready" : "scene-indicator"
+              eyeEvidence.ready &&
+              (!secondEyeEvidence || secondEyeEvidence.ready)
+                ? "scene-indicator ready"
+                : "scene-indicator"
             }
             title={eyeEvidence.hint}
             aria-label={eyeEvidence.hint}
@@ -316,15 +390,34 @@ export function SceneWorkspace({
           </span>
         </div>
       </div>
-      {showEye && (
+      {showEye && !secondTracker && (
         <CalibrationEyePreview tracker={tracker} evidence={eyeEvidence} />
+      )}
+      {showEye && secondTracker && secondEyeEvidence && (
+        <div className="scene-eye-preview grid min-h-0 min-w-0 grid-rows-[repeat(2,minmax(134px,1fr))] gap-2 overflow-y-auto">
+          <CalibrationEyePreview
+            tracker={tracker}
+            evidence={eyeEvidence}
+            compact
+            label="Left eye"
+          />
+          <CalibrationEyePreview
+            tracker={secondTracker}
+            evidence={secondEyeEvidence}
+            compact
+            label="Right eye"
+          />
+        </div>
       )}
       <SetupStepPanel
         stepName={NAMES[active]}
         description={description}
         error={scene.error || referenceTracker.error}
         message={
-          state.validation && !state.validation.passed ? "" : state.notice
+          state.validation && !state.validation.passed
+            ? ""
+            : state.notice ||
+              (!state.capture && !state.calibration ? orientationNotice : "")
         }
         stage={
           isMarker && showEye ? (
@@ -333,13 +426,78 @@ export function SceneWorkspace({
         }
       >
         {active >= 1 && <CalibrationProfileControls controller={profiles} />}
+        <CameraResolutionControls
+          label="Scene camera"
+          track={scene.cameraTrack}
+          dimensions={scene.source?.captureSize}
+          network={scene.source?.kind === "network"}
+          disabled={recording || !!state.capture || scene.busy}
+          onApplied={() => {
+            state.session.invalidate()
+            if (active >= 1) {
+              onStepChange(1)
+            }
+          }}
+        />
+        {active >= 1 && (
+          <details className="mt-3 text-xs">
+            <summary className="cursor-pointer text-neutral-400">
+              Camera field of view (optional)
+            </summary>
+            <label className={`eye-field ${EyeFieldStyles}`}>
+              Scene camera horizontal field of view (degrees)
+              <input
+                type="number"
+                min={secondTracker ? 6 : 1}
+                max={secondTracker ? 149 : 179}
+                step="any"
+                value={sceneFov}
+                disabled={!!state.capture || recording}
+                onChange={(event) => {
+                  const value = event.target.value
+                  setSceneFov(value)
+                  const degrees = Number(value)
+                  state.session.setHorizontalFov(
+                    value &&
+                      degrees > (secondTracker ? 5 : 0) &&
+                      degrees < (secondTracker ? 150 : 180)
+                      ? degrees
+                      : undefined
+                  )
+                }}
+              />
+            </label>
+            <small>
+              {secondTracker
+                ? "If known, enter it before calibration. Otherwise the app estimates it from the calibration. "
+                : "Enter this before the accuracy check. "}
+              Use the horizontal field of view of the oriented camera image.
+              Angular error is an estimate and does not correct lens distortion.
+            </small>
+          </details>
+        )}
         {active === 0 && (
           <SceneSourceControls
             camera={scene.camera}
             state={scene}
-            eyeDeviceId={tracker.source?.deviceId}
+            eyeDeviceId={
+              secondTracker
+                ? [
+                    tracker.source?.deviceId ?? "",
+                    secondTracker.source?.deviceId ?? "",
+                  ]
+                : tracker.source?.deviceId
+            }
+            eyeUrls={
+              secondTracker
+                ? [
+                    tracker.source?.url ?? "",
+                    secondTracker.source?.url ?? "",
+                  ].filter(Boolean)
+                : undefined
+            }
             onConnected={() => onStepChange(1)}
-            active={step === 0 && tracker.settings.locked}
+            active={step === 0 && modelsLocked}
           />
         )}
         {(active === 1 || state.capture) && (

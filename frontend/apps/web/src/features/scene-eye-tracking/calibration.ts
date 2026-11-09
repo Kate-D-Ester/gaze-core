@@ -1,5 +1,21 @@
 import { pointDistance as distance } from "@/lib/tracking-math"
-import type { Point } from "../eye-tracking/eye-tracking.types"
+import type { Point, Vector3 } from "../eye-tracking/eye-tracking.types"
+import type {
+  BinocularRays,
+  RigidTransform3D,
+} from "../eye-tracking/geometry.types"
+import {
+  intersectBinocularRays,
+  normalize,
+  transformRay,
+} from "../eye-tracking/geometry"
+import { rotateHeadVector } from "../eye-tracking/head-tracking/head-geometry"
+import { fitNonlinearModel } from "../eye-tracking/head-tracking/nonlinear-fit"
+import {
+  fitAffineMapping,
+  fitBinocularMapping,
+  mapBinocularGaze,
+} from "../eye-tracking/calibration-mapping"
 import type {
   CalibrationFitResult,
   EvidenceIssue,
@@ -17,6 +33,8 @@ import type {
   SceneCalibration,
   ValidationPoint,
   ValidationResult,
+  BinocularSceneGeometry,
+  BinocularSceneRig,
 } from "./scene.types"
 export type { CalibrationFitResult } from "./calibration.types"
 export const MAX_FRAME_AGE_MS = 250
@@ -56,6 +74,10 @@ export const CALIBRATION_TARGETS: readonly Point[] = [
   [0.15, 0.85],
   [0.15, 0.5],
 ]
+// Alternate distance while distributing each distance across the scene.
+export const BINOCULAR_CALIBRATION_TARGETS: readonly Point[] = [
+  0, 1, 2, 4, 3, 6, 5, 8, 7,
+].map((index) => CALIBRATION_TARGETS[index])
 export const VALIDATION_TARGETS: readonly Point[] = [
   [0.3, 0.3],
   [0.7, 0.3],
@@ -64,6 +86,276 @@ export const VALIDATION_TARGETS: readonly Point[] = [
   [0.7, 0.7],
 ]
 const finite = (values: number[]) => values.every(Number.isFinite)
+
+/** Fit camera geometry from paired gaze rays and calibration targets.
+ * Automatic fitting assumes eye spacing; it does not measure metric scale. */
+export function fitAutomaticBinocularSceneGeometry(
+  samples: CalibrationPair[],
+  horizontalFov?: number
+) {
+  return fitBinocularSceneGeometry(samples, undefined, horizontalFov)
+}
+
+export function fitBinocularSceneGeometry(
+  samples: CalibrationPair[],
+  rig?: BinocularSceneRig,
+  knownFov?: number
+): BinocularSceneGeometry | null {
+  const automatic = !rig
+  const fitFov = automatic && knownFov === undefined
+  if (
+    samples.length < 8 ||
+    (knownFov !== undefined &&
+      (!Number.isFinite(knownFov) || knownFov <= 5 || knownFov >= 150)) ||
+    (rig &&
+      (!finite([rig.horizontalFov, ...rig.firstEye, ...rig.secondEye]) ||
+        rig.horizontalFov <= 5 ||
+        rig.horizontalFov >= 150 ||
+        Math.hypot(...rig.firstEye.map((v, i) => v - rig.secondEye[i])) <
+          20)) ||
+    samples.some(
+      (s) =>
+        !s.rays ||
+        !finite([
+          ...s.target,
+          s.width,
+          s.height,
+          ...s.rays.first.origin,
+          ...s.rays.first.direction,
+          ...s.rays.second.origin,
+          ...s.rays.second.direction,
+        ]) ||
+        s.width <= 0 ||
+        s.height <= 0
+    )
+  ) {
+    return null
+  }
+  // A known scale is not observable from these images alone. This baseline is
+  // a population estimate, so all distances from the automatic fit are approximate.
+  const assumedSpacing = 63
+  let depthOffset = 6
+  if (automatic) {
+    depthOffset = fitFov ? 10 : 9
+  }
+  const centersFor = (p: number[]): [Vector3, Vector3] => {
+    if (rig) {
+      return [rig.firstEye, rig.secondEye]
+    }
+    const right: Vector3 = [
+      p[6] * assumedSpacing,
+      p[7] * assumedSpacing,
+      p[8] * assumedSpacing,
+    ]
+    return [[right[0] - assumedSpacing, right[1], right[2]], right]
+  }
+  const tangentFor = (p: number[]) =>
+    rig || knownFov !== undefined
+      ? Math.tan(((rig?.horizontalFov ?? knownFov!) * Math.PI) / 360)
+      : Math.exp(p[9])
+  const eyeNames = ["first", "second"] as const
+  const localOrigins = eyeNames.map(
+    (name) =>
+      [0, 1, 2].map((axis) =>
+        median(samples.map((sample) => sample.rays![name].origin[axis]))
+      ) as Vector3
+  )
+  const directions = samples.map((sample) =>
+    eyeNames.map((name) => normalize(sample.rays![name].direction))
+  )
+  if (directions.some((pair) => pair.some((direction) => !direction))) {
+    return null
+  }
+  const evaluate = (p: number[]) => {
+    const residual: number[] = []
+    const centers = centersFor(p)
+    const tangent = tangentFor(p)
+    for (let i = 0; i < samples.length; i++) {
+      const sample = samples[i]
+      const sceneRay = normalize([
+        (sample.target[0] - 0.5) * 2 * tangent,
+        ((sample.target[1] - 0.5) * 2 * tangent * sample.height) / sample.width,
+        1,
+      ])!
+      const depth = Math.exp(p[depthOffset + i])
+      for (let eye = 0; eye < 2; eye++) {
+        const rotation = p.slice(eye * 3, eye * 3 + 3) as Vector3
+        const originDelta = samples[i].rays![eyeNames[eye]].origin.map(
+          (v, axis) => v - localOrigins[eye][axis]
+        ) as Vector3
+        const shifted = rotateHeadVector(originDelta, rotation)
+        const expected = normalize(
+          sceneRay.map(
+            (v, axis) => v * depth - centers[eye][axis] - shifted[axis]
+          ) as Vector3
+        )
+        if (!expected) {
+          return null
+        }
+        const actual = rotateHeadVector(directions[i][eye]!, rotation)
+        residual.push(...actual.map((v, axis) => v - expected[axis]))
+      }
+    }
+    return residual
+  }
+  const bounds = {
+    minimum: [
+      ...Array(6).fill(-2 * Math.PI),
+      ...(automatic ? [-2.5, -2.5, -2.5] : []),
+      ...(fitFov ? [Math.log(Math.tan((15 * Math.PI) / 180))] : []),
+      ...samples.map(() => Math.log(100)),
+    ],
+    maximum: [
+      ...Array(6).fill(2 * Math.PI),
+      ...(automatic ? [2.5, 2.5, 2.5] : []),
+      ...(fitFov ? [Math.log(Math.tan((65 * Math.PI) / 180))] : []),
+      ...samples.map(() => Math.log(20000)),
+    ],
+  }
+  let best: ReturnType<typeof fitNonlinearModel> = null
+  for (const start of [
+    [0, Math.PI, 0],
+    [Math.PI, 0, 0],
+    [0, Math.PI, Math.PI / 2],
+    [0, Math.PI, -Math.PI / 2],
+  ]) {
+    const fit = fitNonlinearModel(
+      [
+        ...start,
+        ...start,
+        ...(automatic ? [-15 / assumedSpacing, 0, -15 / assumedSpacing] : []),
+        ...(fitFov ? [Math.log(Math.tan((35 * Math.PI) / 180))] : []),
+        ...samples.map(() => Math.log(600)),
+      ],
+      bounds,
+      evaluate,
+      automatic ? 1000 : 140
+    )
+    if (
+      fit &&
+      fit.rank === fit.parameters.length &&
+      (!best || fit.error < best.error)
+    ) {
+      best = fit
+      if (best.error < 1e-5) {
+        break
+      }
+    }
+  }
+  if (!best || best.error > 0.025) {
+    return null
+  }
+  const centers = centersFor(best.parameters)
+  const pose = (eye: number): RigidTransform3D => {
+    const rotation = best!.parameters.slice(eye * 3, eye * 3 + 3) as Vector3
+    const columns = (
+      [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ] as Vector3[]
+    ).map((v) => rotateHeadVector(v, rotation))
+    const matrix = [0, 1, 2].flatMap((row) =>
+      columns.map((column) => column[row])
+    ) as RigidTransform3D["rotation"]
+    const origin = rotateHeadVector(localOrigins[eye], rotation)
+    return {
+      rotation: matrix,
+      translation: centers[eye].map((v, axis) => v - origin[axis]) as Vector3,
+    }
+  }
+  return {
+    first: pose(0),
+    second: pose(1),
+    horizontalFov:
+      rig?.horizontalFov ??
+      (2 * Math.atan(tangentFor(best.parameters)) * 180) / Math.PI,
+    ...(automatic ? { assumedEyeSpacingMm: assumedSpacing } : {}),
+  }
+}
+
+export function projectBinocularSceneGeometry(
+  model: BinocularSceneGeometry,
+  rays: BinocularRays,
+  width: number,
+  height: number
+): {
+  position: Point
+  point: Vector3
+  separation: number
+  vergenceDegrees: number
+  eyeDistance: number
+} | null {
+  if (
+    !finite([width, height, model.horizontalFov]) ||
+    width <= 0 ||
+    height <= 0 ||
+    model.horizontalFov <= 5 ||
+    model.horizontalFov >= 150
+  ) {
+    return null
+  }
+  const first = transformRay(rays.first, model.first)
+  const second = transformRay(rays.second, model.second)
+  const intersection = first && second && intersectBinocularRays(first, second)
+  if (
+    !first ||
+    !second ||
+    !intersection ||
+    intersection.point[2] <= 0 ||
+    intersection.separation > 25
+  ) {
+    return null
+  }
+  const tangent = Math.tan((model.horizontalFov * Math.PI) / 360)
+  const position: Point = [
+    0.5 + intersection.point[0] / intersection.point[2] / (2 * tangent),
+    0.5 +
+      intersection.point[1] /
+        intersection.point[2] /
+        ((2 * tangent * height) / width),
+  ]
+  return finite(position)
+    ? {
+        position,
+        point: intersection.point,
+        separation: intersection.separation,
+        vergenceDegrees: intersection.angleDegrees,
+        eyeDistance: Math.hypot(
+          ...intersection.point.map(
+            (value, axis) =>
+              value - (first.origin[axis] + second.origin[axis]) / 2
+          )
+        ),
+      }
+    : null
+}
+/** Preserve the first steady fingertip hold as a reference in the fitted model's units. */
+export function fingertipReferenceDistance(
+  model: BinocularSceneGeometry,
+  hold: CalibrationHold
+): number | null {
+  const distances = hold.pairs.flatMap((pair) => {
+    if (!pair.rays) {
+      return []
+    }
+    const point = projectBinocularSceneGeometry(
+      model,
+      pair.rays,
+      pair.width,
+      pair.height
+    )
+    return point &&
+      Number.isFinite(point.eyeDistance) &&
+      point.eyeDistance > 1e-6
+      ? [point.eyeDistance]
+      : []
+  })
+  if (distances.length < 3 || distances.length * 2 < hold.pairs.length) {
+    return null
+  }
+  return median(distances)
+}
 export function gazeAngle(a: Point, b: Point): number {
   if (!finite([...a, ...b])) {
     return Infinity
@@ -83,7 +375,12 @@ export function eyeEvidenceIssue(
     !eye ||
     !eye.valid ||
     !eye.feature ||
-    !finite([...eye.feature, eye.timestamp, eye.confidence]) ||
+    !finite([
+      ...eye.feature,
+      ...(eye.secondEye ?? []),
+      eye.timestamp,
+      eye.confidence,
+    ]) ||
     eye.confidence < 0 ||
     eye.confidence > 1
   ) {
@@ -213,6 +510,8 @@ export function inspectReferenceObservation(
       eyeTimestamp: eye.timestamp,
       sceneTimestamp: scene.timestamp,
       feature: eye.feature,
+      ...(eye.secondEye ? { secondEye: eye.secondEye } : {}),
+      ...(eye.rays ? { rays: eye.rays } : {}),
       target: [...position],
       handedness: reference.kind,
       width: scene.width,
@@ -284,7 +583,29 @@ function aggregate(pairs: CalibrationPair[]): CalibrationHold {
   const target = [0, 1].map((axis) =>
     median(pairs.map((p) => p.target[axis]))
   ) as Point
-  return { region: sceneRegion(target), feature, target, pairs: [...pairs] }
+  const secondEye = pairs.every((pair) => pair.secondEye)
+    ? ([0, 1].map((axis) =>
+        median(pairs.map((pair) => pair.secondEye![axis]))
+      ) as Point)
+    : undefined
+  return {
+    region: sceneRegion(target),
+    feature,
+    target,
+    pairs: [...pairs],
+    ...(secondEye ? { secondEye } : {}),
+  }
+}
+export function pairedEyeMovement(
+  first: Pick<CalibrationPair, "feature" | "secondEye">,
+  second: Pick<CalibrationPair, "feature" | "secondEye">
+) {
+  return Math.max(
+    gazeAngle(first.feature, second.feature),
+    first.secondEye && second.secondEye
+      ? gazeAngle(first.secondEye, second.secondEye)
+      : 0
+  )
 }
 export function collectPair(
   c: Collector,
@@ -309,12 +630,15 @@ export function collectPair(
     !!available &&
     (c.freeTarget ||
       (!!target &&
-        Math.hypot(
-          (available.target[0] - target[0]) * available.width,
-          (available.target[1] - target[1]) * available.height
-        ) <=
-          Math.min(available.width, available.height) * 0.1))
-  let hint = c.armed ? "Hold steady." : "Place fingertip in the ring."
+        (c.regionTarget
+          ? sceneRegion(available.target) === sceneRegion(target)
+          : Math.hypot(
+              (available.target[0] - target[0]) * available.width,
+              (available.target[1] - target[1]) * available.height
+            ) <=
+            Math.min(available.width, available.height) * 0.1)))
+  const regionHint = c.regionTarget ? "highlighted section" : "ring"
+  let hint = c.armed ? "Hold steady." : `Place fingertip in the ${regionHint}.`
   let saved = false
   if (!pair) {
     if (recovering) {
@@ -339,7 +663,7 @@ export function collectPair(
       clearHold(c)
       hint = nearTarget
         ? "Look at your fingertip. Press Space to lock."
-        : "Keep your fingertip in the ring."
+        : `Keep your fingertip in the ${regionHint}.`
     } else {
       if (gap > (c.paused ? c.recoveryLimitMs : MAX_HAND_GAP_MS)) {
         clearHold(c)
@@ -347,8 +671,7 @@ export function collectPair(
       const fingerMoved =
         !!c.anchor && distance(c.anchor.target, pair.target) > 0.025
       const gazeMoved =
-        !!c.anchor &&
-        gazeAngle(c.anchor.feature, pair.feature) > MAX_EYE_MOVEMENT_RAD
+        !!c.anchor && pairedEyeMovement(c.anchor, pair) > MAX_EYE_MOVEMENT_RAD
       if (!nearTarget || fingerMoved || gazeMoved) {
         // Detector jitter contributes neither a sample nor hold time. Keep
         // earlier evidence unless fresh movement persists for 200 ms.
@@ -364,7 +687,7 @@ export function collectPair(
             hint = "Settling gaze and fingertip…"
           } else {
             c.paused = true
-            hint = "Keep your fingertip in the ring."
+            hint = `Keep your fingertip in the ${regionHint}.`
           }
         }
       } else {
@@ -389,7 +712,7 @@ export function collectPair(
                 (sum, p) =>
                   sum +
                   (axis === "feature"
-                    ? gazeAngle(p.feature, hold.feature)
+                    ? pairedEyeMovement(p, hold)
                     : distance(p.target, hold.target)) **
                     2,
                 0
@@ -559,10 +882,33 @@ function solve(
 export function mapSceneGaze(
   calibration: Pick<
     SceneCalibration,
-    "coefficients" | "denominator" | "mean" | "scale" | "model"
+    | "coefficients"
+    | "denominator"
+    | "mean"
+    | "scale"
+    | "model"
+    | "binocular"
+    | "geometry"
   >,
-  feature: Point
+  feature: Point,
+  secondEye?: Point,
+  rays?: BinocularRays,
+  width?: number,
+  height?: number
 ): Point | null {
+  if (calibration.geometry) {
+    return rays && width && height
+      ? (projectBinocularSceneGeometry(
+          calibration.geometry,
+          rays,
+          width,
+          height
+        )?.position ?? null)
+      : null
+  }
+  if (calibration.binocular) {
+    return mapBinocularGaze(calibration.binocular, feature, secondEye)
+  }
   if (!finite(feature)) {
     return null
   }
@@ -629,7 +975,10 @@ export function fitSceneCalibration(
   return inspectSceneCalibration(holds).calibration
 }
 export function inspectSceneCalibration(
-  holds: CalibrationHold[]
+  holds: CalibrationHold[],
+  sweep: CalibrationPair[] = [],
+  rig?: BinocularSceneRig,
+  horizontalFov?: number
 ): CalibrationFitResult {
   const failure = (reason: string): CalibrationFitResult => ({
     calibration: null,
@@ -642,9 +991,15 @@ export function inspectSceneCalibration(
   if (holds.some((h) => !finite([...h.target, ...h.feature]))) {
     return failure("Invalid camera or gaze coordinates. Reconnect the cameras.")
   }
+  const binocular = holds.some((hold) => hold.secondEye)
   if (
-    holds.length !== 9 ||
-    new Set(holds.map((h) => h.region)).size !== 9 ||
+    (binocular
+      ? holds.length !== 9 && holds.length !== 18
+      : holds.length !== 9) ||
+    new Set(holds.slice(0, 9).map((h) => h.region)).size !== 9 ||
+    (binocular &&
+      holds.length === 18 &&
+      new Set(holds.slice(9).map((h) => h.region)).size !== 9) ||
     holds.some((h) => h.region !== sceneRegion(h.target))
   ) {
     return failure(
@@ -661,6 +1016,163 @@ export function inspectSceneCalibration(
     return failure(
       "Scene coverage is too small. Spread the points across the view."
     )
+  }
+  if (binocular) {
+    const fit = fitBinocularMapping(
+      holds,
+      holds.map(({ region }) => String(region)),
+      true,
+      sweep.map(({ feature, secondEye, target }) => ({
+        feature,
+        secondEye,
+        target,
+      })),
+      String(holds[0].region)
+    )
+    const coefficients = fitAffineMapping(holds)
+    if (!fit || !coefficients) {
+      return failure(
+        "Could not fit both eyes. Check the eye models and repeat at two distinct distances."
+      )
+    }
+    const maximum = Math.max(...fit.training)
+    const candidate: SceneCalibration = {
+      model: "affine",
+      coefficients,
+      binocular: fit.mapping,
+      mean: [0, 0],
+      scale: [1, 1],
+      bounds: { min, max },
+      holds: [...holds],
+      trainingRms: fit.trainingRms,
+      maxTrainingError: maximum,
+      crossValidationRms: fit.validationRms,
+      maxValidationError: Math.max(...fit.heldOut),
+    }
+    if (
+      holds.length === 9 &&
+      sweep.length >= 3 &&
+      holds.every(
+        (hold) => hold.pairs.length && hold.pairs.every((pair) => pair.rays)
+      ) &&
+      sweep.every((pair) => pair.rays)
+    ) {
+      const representative = holds.map((hold) => {
+        const ray = (name: "first" | "second", field: "origin" | "direction") =>
+          [0, 1, 2].map((axis) =>
+            median(hold.pairs.map((pair) => pair.rays![name][field][axis]))
+          ) as Vector3
+        return {
+          ...hold.pairs[0],
+          target: hold.target,
+          rays: {
+            first: {
+              origin: ray("first", "origin"),
+              direction: ray("first", "direction"),
+            },
+            second: {
+              origin: ray("second", "origin"),
+              direction: ray("second", "direction"),
+            },
+          },
+        }
+      })
+      const geometric = fitBinocularSceneGeometry(
+        [...representative, ...sweep],
+        rig,
+        horizontalFov
+      )
+      const training =
+        geometric &&
+        representative.map((sample) => {
+          const result = projectBinocularSceneGeometry(
+            geometric,
+            sample.rays,
+            sample.width,
+            sample.height
+          )
+          return result ? distance(result.position, sample.target) : Infinity
+        })
+      const sweepDepths =
+        geometric &&
+        sweep.map(
+          (sample) =>
+            projectBinocularSceneGeometry(
+              geometric,
+              sample.rays!,
+              sample.width,
+              sample.height
+            )?.point[2] ?? NaN
+        )
+      const variedDepth =
+        sweepDepths &&
+        sweepDepths.every(Number.isFinite) &&
+        Math.max(...sweepDepths) >= 1.15 * Math.min(...sweepDepths)
+      if (
+        geometric &&
+        training &&
+        variedDepth &&
+        Math.max(...training) <= MAX_CALIBRATION_POINT_ERROR
+      ) {
+        const heldOut = representative.map((sample, index) => {
+          const trainingSamples = representative.filter((_, i) => i !== index)
+          // The center sweep belongs to the center hold and must be withheld with it.
+          const folded = fitBinocularSceneGeometry(
+            holds[index].region === sceneRegion([0.5, 0.5])
+              ? trainingSamples
+              : [...trainingSamples, ...sweep],
+            rig,
+            horizontalFov
+          )
+          const result =
+            folded &&
+            projectBinocularSceneGeometry(
+              folded,
+              sample.rays,
+              sample.width,
+              sample.height
+            )
+          return result ? distance(result.position, sample.target) : Infinity
+        })
+        const rms = Math.sqrt(
+          heldOut.reduce((sum, value) => sum + value ** 2, 0) / heldOut.length
+        )
+        if (
+          Number.isFinite(rms) &&
+          rms <= MAX_CALIBRATION_RMS &&
+          rms <= fit.validationRms + 0.005 &&
+          Math.max(...heldOut) <= MAX_CALIBRATION_POINT_ERROR
+        ) {
+          candidate.geometry = geometric
+          candidate.trainingRms = Math.sqrt(
+            training.reduce((sum, value) => sum + value ** 2, 0) /
+              training.length
+          )
+          candidate.maxTrainingError = Math.max(...training)
+          candidate.crossValidationRms = rms
+          candidate.maxValidationError = Math.max(...heldOut)
+        }
+      }
+    }
+    if (maximum > MAX_CALIBRATION_POINT_ERROR) {
+      return {
+        ...failure(
+          "The paired holds were inconsistent. Repeat calibration at two steady viewing distances."
+        ),
+        previewCalibration: candidate,
+        rms: fit.trainingRms,
+        maximum,
+        pointErrors: fit.training,
+      }
+    }
+    return {
+      calibration: candidate,
+      reason: "",
+      retryIndex: null,
+      rms: fit.validationRms,
+      maximum: candidate.maxValidationError,
+      pointErrors: fit.heldOut,
+    }
   }
   const candidates = (["affine", "projective", "quadratic"] as const).flatMap(
     (model) => {
@@ -739,7 +1251,8 @@ export function inspectSceneCalibration(
 export function validateSceneCalibration(
   calibration: SceneCalibration,
   holds: CalibrationHold[],
-  offset: Point = [0, 0]
+  offset: Point = [0, 0],
+  horizontalFov?: number
 ): ValidationResult | null {
   if (holds.length < 5 || !finite(offset)) {
     return null
@@ -748,6 +1261,13 @@ export function validateSceneCalibration(
   let pixels = 0
   let maxNormalizedError = 0
   let maxPixelError = 0
+  let angularSquared = 0
+  let maxAngular = 0
+  const useAngular =
+    typeof horizontalFov === "number" &&
+    Number.isFinite(horizontalFov) &&
+    horizontalFov > 0 &&
+    horizontalFov < 180
   const points: ValidationPoint[] = []
   const residuals: ValidationResidual[] = []
   for (const [index, h] of holds.entries()) {
@@ -760,7 +1280,14 @@ export function validateSceneCalibration(
     const pixelDelta: Point = [0, 0]
     const target: Point = [0, 0]
     for (const pair of h.pairs) {
-      const mapped = mapSceneGaze(calibration, pair.feature)
+      const mapped = mapSceneGaze(
+        calibration,
+        pair.feature,
+        pair.secondEye,
+        pair.rays,
+        pair.width,
+        pair.height
+      )
       if (
         !mapped ||
         !finite(mapped) ||
@@ -781,6 +1308,23 @@ export function validateSceneCalibration(
         rawDelta[1] * pair.height
       )
       const weight = 1 / h.pairs.length
+      if (useAngular) {
+        const focal = 0.5 / Math.tan((horizontalFov! * Math.PI) / 360)
+        const ray = (point: Point) => [
+          (point[0] - 0.5) / focal,
+          ((point[1] - 0.5) * (pair.height / pair.width)) / focal,
+          1,
+        ]
+        const first = ray(pair.target)
+        const second = ray([mapped[0] + offset[0], mapped[1] + offset[1]])
+        const cosine =
+          (first[0] * second[0] + first[1] * second[1] + 1) /
+          (Math.hypot(...first) * Math.hypot(...second))
+        const angle =
+          (Math.acos(Math.max(-1, Math.min(1, cosine))) * 180) / Math.PI
+        angularSquared += (angle ** 2 * weight) / holds.length
+        maxAngular = Math.max(maxAngular, angle)
+      }
       holdNormalized += error ** 2 * weight
       holdPixels += pixelError ** 2 * weight
       maxNormalizedError = Math.max(maxNormalizedError, error)
@@ -854,6 +1398,12 @@ export function validateSceneCalibration(
     }
   }
   return {
+    ...(useAngular
+      ? {
+          angularRmsDegrees: Math.sqrt(angularSquared),
+          maxAngularDegrees: maxAngular,
+        }
+      : {}),
     normalizedRms,
     pixelRms: Math.sqrt(pixels / holds.length),
     maxNormalizedError,

@@ -13,6 +13,7 @@ export type SessionState = {
   source: "camera" | "video" | null
   /** Actual selected hardware identity; local preferences only, never diagnostics. */
   cameraDeviceId?: string
+  cameraTrack?: MediaStreamTrack
   sourceName: string
 }
 

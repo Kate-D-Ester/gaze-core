@@ -10,6 +10,7 @@ export type CalibrationObservation = {
   id: number
   timestamp: number
   feature: Point
+  secondEye?: Point
   headPose?: HeadPose
 }
 export type CalibrationSessionOptions = {
@@ -17,13 +18,14 @@ export type CalibrationSessionOptions = {
   targets?: Point[]
   comfortableHold?: boolean
   headEnabled: boolean
+  binocular?: boolean
   orientation?: GazeOrientation
   validation?: Calibration | null
   seedSamples?: CalibrationSample[]
 }
 export type CalibrationSessionSnapshot = {
   retryable?: boolean
-  phase: "intro" | "fixation" | "burst" | "complete" | "error"
+  phase: "intro" | "fixation" | "burst" | "distance" | "complete" | "error"
   target: Point
   progress: number
   instruction: string

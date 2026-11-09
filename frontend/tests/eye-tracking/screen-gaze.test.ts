@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { getScreenGaze } from "../../apps/web/src/features/eye-tracking/screen-gaze"
+import { BinocularFrameSynchronizer } from "../../apps/web/src/features/eye-tracking/calibration"
 import type {
   Calibration,
   TrackingFrame,
@@ -21,6 +22,43 @@ const frame = {
   timestamp: 1000,
   gaze: { direction: [0.1, -0.1, -1] },
 } as TrackingFrame
+
+test("pairing requires two fresh eyes and never counts one frame twice", () => {
+  const synchronizer = new BinocularFrameSynchronizer()
+  const eye = (id: number, timestamp: number) =>
+    ({
+      ...frame,
+      id,
+      timestamp,
+      detection: { tracking: "tracking", ellipse: { confidence: 0.9 } },
+    }) as TrackingFrame
+  expect(synchronizer.read(eye(1, 900), eye(1, 1000), 1005)).toBeNull()
+  const paired = synchronizer.read(eye(2, 990), eye(1, 1000), 1005)
+  expect(paired?.timestamp).toBe(990)
+  expect(synchronizer.read(eye(3, 1020), eye(1, 1000), 1025)).toBe(paired)
+  expect(synchronizer.read(eye(3, 1020), eye(2, 1030), 1035)?.id).toBe(3)
+  expect(synchronizer.read(eye(4, 1050), null, 1055)).toBeNull()
+  expect(synchronizer.read(eye(4, 1050), eye(2, 1030), 1055)).toBeNull()
+})
+
+test("synchronized binocular readings preserve both modeled eye rays", () => {
+  const eye = (id: number, origin: [number, number, number]) =>
+    ({
+      ...frame,
+      id,
+      gaze: { direction: [0.1, -0.1, -1], origin },
+      detection: { tracking: "tracking", ellipse: { confidence: 0.9 } },
+    }) as TrackingFrame
+  const reading = new BinocularFrameSynchronizer().read(
+    eye(1, [1, 2, 3]),
+    eye(2, [4, 5, 6]),
+    1000
+  )
+  expect(reading?.rays).toEqual({
+    first: { origin: [1, 2, 3], direction: [0.1, -0.1, -1] },
+    second: { origin: [4, 5, 6], direction: [0.1, -0.1, -1] },
+  })
+})
 
 const reference: HeadPose = {
   id: 1,

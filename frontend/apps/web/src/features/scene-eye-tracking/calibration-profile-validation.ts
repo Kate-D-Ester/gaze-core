@@ -1,4 +1,7 @@
 import type { Point } from "../eye-tracking/eye-tracking.types"
+import { isBinocularMapping } from "../eye-tracking/calibration-profile-adapter"
+import { transformRay } from "../eye-tracking/geometry"
+import type { RigidTransform3D } from "../eye-tracking/geometry.types"
 import type {
   SceneCalibrationProfile,
   SceneProfileSetup,
@@ -37,6 +40,8 @@ function isSetup(value: unknown): value is SceneProfileSetup {
   return (
     isRecord(value) &&
     (value.trackerFormat === "classic" || value.trackerFormat === "spatial") &&
+    (value.binocular === undefined || typeof value.binocular === "boolean") &&
+    (!value.binocular || typeof value.fingerprint === "string") &&
     isOrientation(value.orientation) &&
     (value.fingerprint === undefined ||
       (typeof value.fingerprint === "string" &&
@@ -44,11 +49,12 @@ function isSetup(value: unknown): value is SceneProfileSetup {
         value.fingerprint.length <= 20000))
   )
 }
-function isHold(value: unknown) {
+function isHold(value: unknown, binocular: boolean) {
   if (
     !isRecord(value) ||
     !Number.isInteger(value.region) ||
     !isPoint(value.feature) ||
+    (binocular && !isPoint(value.secondEye)) ||
     !isPoint(value.target)
   ) {
     return false
@@ -57,7 +63,12 @@ function isHold(value: unknown) {
     return false
   }
   const pair: unknown = value.pairs[0]
-  if (!isRecord(pair) || !isPoint(pair.feature) || !isPoint(pair.target)) {
+  if (
+    !isRecord(pair) ||
+    !isPoint(pair.feature) ||
+    !isPoint(pair.target) ||
+    (binocular && !isPoint(pair.secondEye))
+  ) {
     return false
   }
   return (
@@ -81,6 +92,59 @@ function isCalibration(value: unknown): value is SceneCalibration {
     return false
   }
   const coefficientCount = value.model === "quadratic" ? 6 : 3
+  const binocular = value.binocular !== undefined
+  if (value.geometry !== undefined) {
+    if (
+      !binocular ||
+      !isRecord(value.geometry) ||
+      !isNumber(value.geometry.horizontalFov) ||
+      value.geometry.horizontalFov <= 5 ||
+      value.geometry.horizontalFov >= 150
+    ) {
+      return false
+    }
+    if (
+      value.geometry.assumedEyeSpacingMm !== undefined &&
+      (!isNumber(value.geometry.assumedEyeSpacingMm) ||
+        value.geometry.assumedEyeSpacingMm < 20 ||
+        value.geometry.assumedEyeSpacingMm > 100)
+    ) {
+      return false
+    }
+    if (
+      value.geometry.referenceDistance !== undefined &&
+      (!isNumber(value.geometry.referenceDistance) ||
+        value.geometry.referenceDistance <= 1e-6)
+    ) {
+      return false
+    }
+    const validPose = (pose: unknown) => {
+      if (
+        !isRecord(pose) ||
+        !Array.isArray(pose.rotation) ||
+        pose.rotation.length !== 9 ||
+        !pose.rotation.every(isNumber) ||
+        !Array.isArray(pose.translation) ||
+        pose.translation.length !== 3 ||
+        !pose.translation.every(isNumber)
+      ) {
+        return false
+      }
+      return !!transformRay(
+        { origin: [0, 0, 0], direction: [0, 0, 1] },
+        pose as RigidTransform3D
+      )
+    }
+    if (!validPose(value.geometry.first) || !validPose(value.geometry.second)) {
+      return false
+    }
+  }
+  if (
+    binocular &&
+    (!isBinocularMapping(value.binocular) || value.onePoint !== undefined)
+  ) {
+    return false
+  }
   if (
     !Array.isArray(value.coefficients) ||
     value.coefficients.length !== 2 ||
@@ -128,8 +192,10 @@ function isCalibration(value: unknown): value is SceneCalibration {
   if (
     !Array.isArray(value.holds) ||
     value.holds.length < 1 ||
-    value.holds.length > 9 ||
-    !value.holds.every(isHold)
+    (binocular
+      ? value.holds.length !== 9 && value.holds.length !== 18
+      : value.holds.length > 9) ||
+    !value.holds.every((hold) => isHold(hold, binocular))
   ) {
     return false
   }
@@ -174,6 +240,7 @@ export function isSceneCalibrationProfile(
     (value.unverified === undefined || typeof value.unverified === "boolean") &&
     isCalibration(value.calibration) &&
     isSetup(value.setup) &&
+    !!value.calibration.binocular === !!value.setup.binocular &&
     isPoint(value.offset) &&
     value.offset.every((coordinate) => Math.abs(coordinate) <= 1) &&
     isNumber(value.delayMs) &&

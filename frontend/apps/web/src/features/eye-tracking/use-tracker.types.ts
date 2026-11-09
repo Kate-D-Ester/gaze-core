@@ -18,7 +18,9 @@ export type TrackerSource = {
   deviceId?: string
   url?: string
   key?: string
+  captureSize?: FrameDimensions
 }
+export type ExcludedDeviceIds = string | readonly string[]
 
 export type TrackerRuntimeState = {
   settings: FrameSettings
@@ -61,13 +63,17 @@ export type TrackerController = {
   frame: TrackingFrame | null
   latest: MutableRefObject<TrackingFrame | null>
   source: TrackerSource | null
+  cameraTrack?: MediaStreamTrack | null
   sourceCanvas: MutableRefObject<HTMLCanvasElement | null>
   busy: boolean
   error: string
   setError: Dispatch<SetStateAction<string>>
   engineReady: boolean
   devices: MediaDeviceInfo[]
-  startCamera: (deviceId: string, excludedDeviceId?: string) => Promise<void>
+  startCamera: (
+    deviceId: string,
+    excludedDeviceId?: ExcludedDeviceIds
+  ) => Promise<void>
   startNetworkStream: (input: string) => Promise<void>
   startVideo: (file: File) => Promise<void>
   startSample: () => void

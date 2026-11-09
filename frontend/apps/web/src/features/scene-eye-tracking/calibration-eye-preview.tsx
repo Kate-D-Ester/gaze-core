@@ -12,6 +12,8 @@ import type { CalibrationEyePreviewProps } from "./calibration-eye-preview.types
 const noEdit = () => {}
 export function CalibrationEyePreview({
   tracker,
+  compact,
+  label,
   evidence,
 }: CalibrationEyePreviewProps) {
   const confidence =
@@ -31,10 +33,14 @@ export function CalibrationEyePreview({
   return (
     <section
       className={`scene-main-preview ${SceneMainPreviewStyles} scene-eye-preview ${SceneEyePreviewStyles}`}
-      aria-label="Calibration eye camera"
+      aria-label={
+        label ? `${label} calibration preview` : "Calibration eye camera"
+      }
     >
       <EyePreview
         tracker={tracker}
+        compact={compact}
+        cameraLabel={label}
         readOnly
         showModel
         selectRegion={false}
@@ -54,6 +60,7 @@ export function CalibrationEyePreview({
           aria-label={`Pupil confidence ${confidence}`}
         >
           <Eye size={16} aria-hidden="true" /> {confidence}
+          {label && <span aria-hidden="true">{label}</span>}
         </span>
         <span
           className={`scene-eye-state ${SceneEyeStateStyles} ${evidence.ready ? "ready" : "waiting"}`}

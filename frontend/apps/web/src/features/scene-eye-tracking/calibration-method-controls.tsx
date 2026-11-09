@@ -29,6 +29,7 @@ const METHODS = [
 export function CalibrationMethodControls({
   value,
   disabled,
+  binocular,
   onChange,
 }: CalibrationMethodControlsProps) {
   return (
@@ -46,9 +47,17 @@ export function CalibrationMethodControls({
           data-calibration-shortcut
           aria-checked={value === method}
           aria-label={`${label} calibration`}
-          title={help}
-          data-tooltip={help}
-          disabled={disabled}
+          title={
+            binocular && method === "one-point"
+              ? "Use Hand or Marker to measure both distances."
+              : help
+          }
+          data-tooltip={
+            binocular && method === "one-point"
+              ? "Use Hand or Marker to measure both distances."
+              : help
+          }
+          disabled={disabled || (binocular && method === "one-point")}
           onClick={() => {
             onChange(method)
             rememberCalibrationMethod(method)

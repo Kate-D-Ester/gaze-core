@@ -13,6 +13,7 @@ export type CalibrationOverlayProps = {
   targets?: [number, number][]
   comfortableHold?: boolean
   tracker: TrackerController
+  secondTracker?: TrackerController
   head: HeadTrackingController
   calibration: Calibration | null
   orientation?: GazeOrientation

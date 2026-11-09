@@ -21,12 +21,15 @@ import {
 import { useTrackerWorker } from "./use-tracker-worker"
 import type {
   TrackerController,
+  ExcludedDeviceIds,
   TrackerRuntimeState,
   TrackerSource,
 } from "./use-tracker.types"
 import {
   getCameraErrorMessage,
   getVideoErrorMessage,
+  isExcludedCameraDevice,
+  restoreCameraResolution,
   waitForVideoDimensions,
 } from "./video-source"
 export const DEFAULT_SETTINGS: FrameSettings = {
@@ -53,13 +56,16 @@ function defaultSettingsFor(
     thresholdMode: classic ? "manual" : "auto",
   }
 }
-export function useTracker(): TrackerController {
+export function useTracker(
+  enabled = true,
+  role: "eye" | "second-eye" = "eye"
+): TrackerController {
   const [transform, setTransformState] = useState(() =>
-    readCameraTransform("eye")
+    readCameraTransform(role)
   )
   const [connection, setConnection] = useState<NetworkConnectionState>("idle")
   const [reconnectAttempt, setReconnectAttempt] = useState(0)
-  const [preferences] = useState(readTrackerPreferences)
+  const [preferences] = useState(() => readTrackerPreferences(role))
   const preferencesRef = useRef(preferences)
   const activeFormat = "spatial"
   const savedSettings = preferences[activeFormat]
@@ -74,6 +80,7 @@ export function useTracker(): TrackerController {
   const dimensionsRef = useRef(dimensions)
   const [frame, setFrame] = useState<TrackingFrame | null>(null)
   const [source, setSource] = useState<TrackerSource | null>(null)
+  const [cameraTrack, setCameraTrack] = useState<MediaStreamTrack | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [engineReady, setEngineReady] = useState(false)
@@ -82,9 +89,10 @@ export function useTracker(): TrackerController {
     preferencesRef.current = saveTrackerPreferences(
       preferencesRef.current,
       settings,
-      dimensions
+      dimensions,
+      role
     )
-  }, [dimensions, settings])
+  }, [dimensions, role, settings])
   const sourceCanvas = useRef<HTMLCanvasElement | null>(null)
   const latest = useRef<TrackingFrame | null>(null)
   const control = useRef<TrackerRuntimeState>({
@@ -128,6 +136,9 @@ export function useTracker(): TrackerController {
     }
   }, [])
   useEffect(() => {
+    if (!enabled) {
+      return
+    }
     const mediaDevices = navigator.mediaDevices
     void refreshDevices()
     if (!mediaDevices?.addEventListener) {
@@ -137,7 +148,7 @@ export function useTracker(): TrackerController {
     mediaDevices.addEventListener("devicechange", handleDeviceChange)
     return () =>
       mediaDevices.removeEventListener("devicechange", handleDeviceChange)
-  }, [refreshDevices])
+  }, [enabled, refreshDevices])
   const stopSource = useCallback(
     (preserveModel = false) => {
       const c = control.current
@@ -178,6 +189,7 @@ export function useTracker(): TrackerController {
         canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height)
       }
       setSource(null)
+      setCameraTrack(null)
       setBusy(false)
       clearFrame()
     },
@@ -280,7 +292,11 @@ export function useTracker(): TrackerController {
         )
       }
       c.video = video
-      c.source = next
+      const configuredSource = {
+        ...next,
+        captureSize: { width: inputWidth, height: inputHeight },
+      }
+      c.source = configuredSource
       const canvas = sourceCanvas.current ?? document.createElement("canvas")
       canvas.width = width
       canvas.height = height
@@ -288,14 +304,14 @@ export function useTracker(): TrackerController {
       dimensionsRef.current = { width, height }
       setDimensions(dimensionsRef.current)
       setSettings(c.settings)
-      setSource(next)
+      setSource(configuredSource)
       setBusy(false)
       setConnection("live")
     },
     []
   )
   const startCamera = useCallback(
-    async (deviceId: string, excludedDeviceId?: string) => {
+    async (deviceId: string, excludedDeviceId?: ExcludedDeviceIds) => {
       const previousSource = control.current.source
       const reconnecting =
         previousSource?.kind === "camera" &&
@@ -326,10 +342,17 @@ export function useTracker(): TrackerController {
         c.stream = stream
         const actualId =
           stream.getVideoTracks()[0]?.getSettings?.().deviceId || deviceId
-        if (excludedDeviceId && actualId === excludedDeviceId) {
+        if (isExcludedCameraDevice(actualId, excludedDeviceId)) {
           throw new Error(
-            "Choose different USB devices for the eye camera and the scene camera."
+            typeof excludedDeviceId === "string"
+              ? "Choose different USB devices for the eye camera and the scene camera."
+              : "Choose a USB device that is not already in use by another camera."
           )
+        }
+        const track = stream.getVideoTracks()[0]
+        await restoreCameraResolution(track)
+        if (generation !== c.sourceEpoch) {
+          return
         }
         const video = document.createElement("video")
         video.muted = true
@@ -352,6 +375,24 @@ export function useTracker(): TrackerController {
           undefined,
           reconnecting ? previousSource : null
         )
+        setCameraTrack(track ?? null)
+        video.addEventListener("resize", () => {
+          const current = c.source
+          if (
+            generation !== c.sourceEpoch ||
+            !current ||
+            !video.videoWidth ||
+            !video.videoHeight ||
+            (video.videoWidth === c.inputDimensions.width &&
+              video.videoHeight === c.inputDimensions.height)
+          ) {
+            return
+          }
+          c.generation++
+          c.lastVideoTime = -1
+          clearFrame()
+          activate(current, video, undefined, current)
+        })
         stream.getVideoTracks()[0]?.addEventListener(
           "ended",
           () => {
@@ -370,7 +411,7 @@ export function useTracker(): TrackerController {
         }
       }
     },
-    [stop, stopSource, activate, refreshDevices]
+    [stop, stopSource, activate, clearFrame, refreshDevices]
   )
   const startNetworkStream = useCallback(
     async (input: string) => {
@@ -441,7 +482,7 @@ export function useTracker(): TrackerController {
         return
       }
       c.transform = next
-      saveCameraTransform("eye", next)
+      saveCameraTransform(role, next)
       setTransformState(next)
       const rotated = cameraFrameGeometry(
         c.inputDimensions.width,
@@ -471,7 +512,7 @@ export function useTracker(): TrackerController {
       setSettings(c.settings)
       clearFrame()
     },
-    [clearFrame]
+    [clearFrame, role]
   )
   const startVideo = useCallback(
     async (file: File) => {
@@ -517,13 +558,18 @@ export function useTracker(): TrackerController {
   const setBlink = useCallback((value: boolean) => {
     control.current.blink = value
   }, [])
-  useTrackerWorker({ control, latest }, sourceCanvas, {
-    clearFrame,
-    stop,
-    setEngineReady,
-    setError,
-    setFrame,
-  })
+  useTrackerWorker(
+    { control, latest },
+    sourceCanvas,
+    {
+      clearFrame,
+      stop,
+      setEngineReady,
+      setError,
+      setFrame,
+    },
+    enabled
+  )
   return {
     transform,
     setTransform,
@@ -535,6 +581,7 @@ export function useTracker(): TrackerController {
     frame,
     latest,
     source,
+    cameraTrack,
     sourceCanvas,
     busy,
     error,

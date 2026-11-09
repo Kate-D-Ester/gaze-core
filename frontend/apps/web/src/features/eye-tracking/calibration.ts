@@ -3,6 +3,8 @@ import type { SessionAlignment } from "../tracking-calibration/session-alignment
 import {
   applyAffineMapping,
   fitAffineMapping,
+  fitBinocularMapping,
+  mapBinocularGaze,
   mappingValidationError,
 } from "./calibration-mapping"
 import {
@@ -10,11 +12,12 @@ import {
   selectQuadraticMapping,
 } from "./calibration-polynomial"
 import { DEFAULT_GAZE_ORIENTATION } from "./calibration-orientation"
-import type { GazeOrientation } from "./calibration.types"
+import type { BinocularReading, GazeOrientation } from "./calibration.types"
 import type {
   Calibration,
   CalibrationSample,
   Point,
+  TrackingFrame,
   Vector3,
 } from "./eye-tracking.types"
 import { finite } from "./geometry"
@@ -41,13 +44,100 @@ export function gazeFeature(direction: Vector3): Point | null {
     ? [direction[0] / -direction[2], direction[1] / -direction[2]]
     : null
 }
+const MAX_EYE_PAIR_SKEW_MS = 65
+export const MAX_EYE_PAIR_AGE_MS = 200
+function usableEyeFeature(
+  frame: TrackingFrame | null,
+  now: number
+): Point | null {
+  const confidence = frame?.detection.ellipse?.confidence ?? 0
+  if (
+    !frame?.gaze ||
+    !Number.isFinite(frame.timestamp) ||
+    !Number.isFinite(now) ||
+    now < frame.timestamp ||
+    now - frame.timestamp > MAX_EYE_PAIR_AGE_MS ||
+    frame.detection.tracking === "lost" ||
+    frame.detection.tracking === "reacquiring" ||
+    !Number.isFinite(confidence) ||
+    confidence < 0.5 ||
+    confidence > 1
+  ) {
+    return null
+  }
+  return gazeFeature(frame.gaze.direction)
+}
+
+/** Use each eye frame at most once. A short poll may still display the last fresh pair. */
+export class BinocularFrameSynchronizer {
+  private firstId = -1
+  private secondId = -1
+  private pair: BinocularReading | null = null
+
+  read(
+    first: TrackingFrame | null,
+    second: TrackingFrame | null,
+    now: number
+  ): BinocularReading | null {
+    const feature = usableEyeFeature(first, now)
+    const secondEye = usableEyeFeature(second, now)
+    if (!first || !second || !feature || !secondEye) {
+      this.pair = null
+      return null
+    }
+    if (
+      first.id > this.firstId &&
+      second.id > this.secondId &&
+      Math.abs(first.timestamp - second.timestamp) <= MAX_EYE_PAIR_SKEW_MS
+    ) {
+      this.firstId = first.id
+      this.secondId = second.id
+      this.pair = {
+        id: first.id,
+        // Both observations must be newer than the target's settle interval.
+        timestamp: Math.min(first.timestamp, second.timestamp),
+        feature,
+        secondEye,
+        ...(first.gaze?.origin &&
+        second.gaze?.origin &&
+        finite(first.gaze.origin) &&
+        finite(second.gaze.origin)
+          ? {
+              rays: {
+                first: {
+                  origin: [...first.gaze.origin] as Vector3,
+                  direction: [...first.gaze.direction] as Vector3,
+                },
+                second: {
+                  origin: [...second.gaze.origin] as Vector3,
+                  direction: [...second.gaze.direction] as Vector3,
+                },
+              },
+            }
+          : {}),
+        confidence: Math.min(
+          first.detection.ellipse!.confidence,
+          second.detection.ellipse!.confidence
+        ),
+      }
+    }
+    if (this.pair && now - this.pair.timestamp > MAX_EYE_PAIR_AGE_MS) {
+      this.pair = null
+    }
+    return this.pair
+  }
+}
 export function mapGaze(
   calibration: Calibration,
   feature: Point,
-  headPose?: HeadPose | null
+  headPose?: HeadPose | null,
+  secondEye?: Point
 ): Point | null {
   if (!finite(feature)) {
     return null
+  }
+  if (calibration.binocular) {
+    return mapBinocularGaze(calibration.binocular, feature, secondEye)
   }
   if (calibration.headCompensation) {
     if (!headPose) {
@@ -120,6 +210,20 @@ export function fitCalibration(
   if (new Set(samples.map((sample) => sample.target.join(","))).size < 9) {
     return null
   }
+  if (samples.some((sample) => sample.secondEye)) {
+    const result = fitBinocularMapping(
+      samples,
+      samples.map(({ target }) => target.join(","))
+    )
+    const coefficients = fitAffineMapping(samples)
+    return result && coefficients
+      ? {
+          coefficients,
+          binocular: result.mapping,
+          validationError: result.validationRms,
+        }
+      : null
+  }
   return fitMapping(samples, orientation, true, screenAspectRatio)
 }
 export function fitInitialCalibration(
@@ -143,7 +247,12 @@ export function mapCalibrationSample(
   sample: CalibrationSample
 ): Point | null {
   if (!calibration.headCompensation || !sample.headMeasurements) {
-    return mapGaze(calibration, sample.feature, sample.headPose)
+    return mapGaze(
+      calibration,
+      sample.feature,
+      sample.headPose,
+      sample.secondEye
+    )
   }
   if (sample.headMeasurements.length === 0) {
     return null
@@ -177,7 +286,12 @@ export function screenValidationReadings(
           target: sample.target,
           point: applyGazeOffset(
             alignGazePoint(
-              mapGaze(calibration, measurement.feature, measurement.headPose),
+              mapGaze(
+                calibration,
+                measurement.feature,
+                measurement.headPose,
+                measurement.secondEye
+              ),
               alignment
             ),
             offset

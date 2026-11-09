@@ -8,6 +8,8 @@ import {
   minorAxisLine,
   outerEdgeDistance,
   fitEyeCenter,
+  transformRay,
+  intersectBinocularRays,
 } from "../../apps/web/src/features/eye-tracking/geometry"
 import {
   fitCalibration,
@@ -33,6 +35,48 @@ const closeVector = (a: number[] | null, b: number[]) => {
 }
 
 describe("ray geometry", () => {
+  test("transforms each local eye ray into the scene frame before triangulation", () => {
+    const left = transformRay(
+      { origin: [1, 0, 0], direction: [0, 0, -1] },
+      { rotation: [-1, 0, 0, 0, 1, 0, 0, 0, -1], translation: [-31, 0, 0] }
+    )!
+    const right = transformRay(
+      { origin: [0, 0, 0], direction: [-0.06, 0, -1] },
+      { rotation: [-1, 0, 0, 0, 1, 0, 0, 0, -1], translation: [30, 0, 0] }
+    )!
+    closeVector(left.origin, [-32, 0, 0])
+    const convergence = intersectBinocularRays(
+      { ...left, direction: [32, 0, 1000] },
+      { ...right, direction: [-30, 0, 1000] }
+    )!
+    closeVector(convergence.point, [0, 0, 1000])
+    expect(convergence.separation).toBeLessThan(1e-7)
+    expect(convergence.angleDegrees).toBeGreaterThan(0)
+  })
+  test("rejects parallel, backwards and invalid vergence rays", () => {
+    const first = {
+      origin: [-30, 0, 0] as Vector3,
+      direction: [0, 0, 1] as Vector3,
+    }
+    expect(
+      intersectBinocularRays(first, {
+        origin: [30, 0, 0],
+        direction: [0, 0, 1],
+      })
+    ).toBeNull()
+    expect(
+      intersectBinocularRays(first, {
+        origin: [30, 0, 0],
+        direction: [1, 0, 1],
+      })
+    ).toBeNull()
+    expect(
+      intersectBinocularRays(first, {
+        origin: [30, 0, 0],
+        direction: [NaN, 0, 1],
+      })
+    ).toBeNull()
+  })
   test("nearest forward hit, non-unit direction, inside, tangent and behind", () => {
     closeVector(
       raySphereIntersection([0, 0, 0], [0, 0, 2], [0, 0, 5], 1),

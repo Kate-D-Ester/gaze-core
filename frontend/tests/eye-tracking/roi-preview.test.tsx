@@ -36,12 +36,14 @@ let root: Root,
 function Harness({
   width,
   height,
+  compact = false,
   selectRegion = true,
   cornerMode = null,
   pendingCorner = null,
 }: {
   width?: number
   height?: number
+  compact?: boolean
   selectRegion?: boolean
   cornerMode?: ManualCornerMode | null
   pendingCorner?: Point | null
@@ -51,6 +53,7 @@ function Harness({
     width && height ? { ...tracker, dimensions: { width, height } } : tracker
   return createElement(EyePreview, {
     tracker: previewTracker,
+    compact,
     selectRegion,
     cornerMode,
     onCornerModeChange: (mode: ManualCornerMode) => cornerModes.push(mode),
@@ -135,6 +138,19 @@ test("preview frame follows the active camera aspect ratio", async () => {
     root.render(createElement(Harness, { width: 1280, height: 720 }))
   })
   expect(Number.parseFloat(stage.style.aspectRatio)).toBeCloseTo(16 / 9, 10)
+})
+test("compact preview keeps the frame ratio and moves redraw into the toolbar", async () => {
+  await act(async () => {
+    root.render(
+      createElement(Harness, { compact: true, width: 1280, height: 720 })
+    )
+  })
+  const image = host.querySelector<HTMLDivElement>(".eye-preview-image")!
+  expect(Number.parseFloat(image.style.aspectRatio)).toBeCloseTo(16 / 9, 10)
+  expect(host.querySelector(".eye-roi-toolbar")).toBeNull()
+  expect(
+    host.querySelector('.eye-preview-heading [aria-label="Redraw eye region"]')
+  ).not.toBeNull()
 })
 test("preview sizing preserves camera ratio while fitting available space", () => {
   for (const [width, height] of [

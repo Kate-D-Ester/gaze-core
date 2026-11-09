@@ -98,7 +98,8 @@ function numericalRank(columns: number[][]): number {
 export function fitNonlinearModel(
   initial: number[],
   bounds: ParameterBounds,
-  evaluate: ResidualFunction
+  evaluate: ResidualFunction,
+  maxIterations = 140
 ): NonlinearFit | null {
   let parameters = initial.slice()
   let residual = evaluate(parameters)
@@ -107,7 +108,7 @@ export function fitNonlinearModel(
   }
   let cost = squaredNorm(residual)
   let damping = 0.001
-  for (let iteration = 0; iteration < 140; iteration++) {
+  for (let iteration = 0; iteration < maxIterations; iteration++) {
     const columns = derivatives(parameters, residual, evaluate)
     if (!columns) {
       return null

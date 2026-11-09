@@ -1,5 +1,25 @@
 import type { CameraTransform } from "../eye-tracking/camera-transform"
-import type { Point } from "../eye-tracking/eye-tracking.types"
+import type { Point, Vector3 } from "../eye-tracking/eye-tracking.types"
+import type { BinocularMapping } from "../eye-tracking/calibration-mapping.types"
+import type {
+  BinocularRays,
+  RigidTransform3D,
+} from "../eye-tracking/geometry.types"
+
+export type BinocularSceneGeometry = {
+  first: RigidTransform3D
+  second: RigidTransform3D
+  horizontalFov: number
+  /** Automatic fits use an assumed eye spacing; this is not a measured distance. */
+  assumedEyeSpacingMm?: number
+  /** Eye-to-target distance for the first steady fingertip, in model units. */
+  referenceDistance?: number
+}
+export type BinocularSceneRig = {
+  horizontalFov: number
+  firstEye: Vector3
+  secondEye: Vector3
+}
 
 export type CameraOrientation = { eye: CameraTransform; scene: CameraTransform }
 
@@ -9,6 +29,8 @@ export type EyeObservation = {
   id: number
   timestamp: number
   feature: Point | null
+  secondEye?: Point
+  rays?: BinocularRays
   confidence: number
   valid: boolean
   /** Explains unusable eye evidence without mislabelling every failure as pupil loss. */
@@ -40,6 +62,8 @@ export type CalibrationPair = {
   eyeTimestamp: number
   sceneTimestamp: number
   feature: Point
+  secondEye?: Point
+  rays?: BinocularRays
   target: Point
   handedness: string
   width: number
@@ -48,6 +72,7 @@ export type CalibrationPair = {
 export type CalibrationHold = {
   region: number
   feature: Point
+  secondEye?: Point
   target: Point
   pairs: CalibrationPair[]
 }
@@ -68,6 +93,7 @@ export type Collector = {
   targets?: readonly Point[]
   automatic?: boolean
   freeTarget?: boolean
+  regionTarget?: boolean
   movementSince?: number | null
 }
 export type CollectionResult = {
@@ -84,6 +110,8 @@ export type CollectionResult = {
 export type SceneCalibration = {
   model: "affine" | "quadratic" | "projective"
   coefficients: [number[], number[]]
+  binocular?: BinocularMapping
+  geometry?: BinocularSceneGeometry
   /** Shared projective denominator 1 + dx*x + dy*y in standardized features. */
   denominator?: Point
   mean: Point
@@ -111,6 +139,9 @@ export type ValidationPoint = {
   pixelError: number
 }
 export type ValidationResult = {
+  /** Approximate scene-camera ray error using the user-supplied horizontal FOV. */
+  angularRmsDegrees?: number
+  maxAngularDegrees?: number
   normalizedRms: number
   pixelRms: number
   maxNormalizedError: number
@@ -139,4 +170,11 @@ export type GazeMeasurement = {
   preview?: boolean
   reason: string
   extrapolated: boolean
+  /** Estimated from the configured rig; the five-point check does not validate depth. */
+  geometry3D?: {
+    distanceMm: number
+    vergenceDegrees: number
+    separationMm: number
+    relativeDistance?: number
+  }
 }

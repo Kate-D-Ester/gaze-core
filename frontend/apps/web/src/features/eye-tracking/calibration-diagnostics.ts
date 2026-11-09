@@ -42,6 +42,9 @@ function copySample(sample: CalibrationSample): CalibrationSample {
     feature: copyPoint(sample.feature),
     target: copyPoint(sample.target),
   }
+  if (sample.secondEye) {
+    result.secondEye = copyPoint(sample.secondEye)
+  }
   if (sample.headPose) {
     result.headPose = copyPose(sample.headPose)!
   }
