@@ -7,6 +7,7 @@ import {
   type CameraTransform,
 } from "../eye-tracking/camera-transform"
 import { NetworkCamera } from "../eye-tracking/network-camera"
+import type { FrameDimensions } from "../eye-tracking/eye-tracking.types"
 import { isExcludedStreamUrl } from "../eye-tracking/network-source"
 import type { ExcludedDeviceIds } from "../eye-tracking/use-tracker.types"
 import { videoFrameTimestamp } from "../eye-tracking/video-frame-clock"
@@ -123,7 +124,11 @@ export class SceneCamera {
       this.refreshDevices
     )
   }
-  async startCamera(deviceId: string, excludedDeviceId?: ExcludedDeviceIds) {
+  async startCamera(
+    deviceId: string,
+    excludedDeviceId?: ExcludedDeviceIds,
+    captureSize?: FrameDimensions
+  ) {
     this.stop()
     this.update({ busy: true })
     const epoch = this.generation
@@ -137,8 +142,8 @@ export class SceneCamera {
         audio: false,
         video: {
           ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: captureSize ? { exact: captureSize.width } : { ideal: 1280 },
+          height: captureSize ? { exact: captureSize.height } : { ideal: 720 },
         },
       })
       if (epoch !== this.generation) {
@@ -153,7 +158,9 @@ export class SceneCamera {
           "Choose a different USB device for the scene camera and the eye camera."
         )
       }
-      await restoreCameraResolution(track)
+      if (!captureSize) {
+        await restoreCameraResolution(track)
+      }
       if (epoch !== this.generation) {
         return
       }

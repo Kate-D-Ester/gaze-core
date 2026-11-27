@@ -10,6 +10,7 @@ import {
   predictRemoteGaze,
 } from "../../apps/web/src/features/remote-eye-tracking/calibration"
 import { fitJointRemoteMotion } from "../../apps/web/src/features/remote-eye-tracking/joint-motion-calibration"
+import { REMOTE_HEAD_TARGETS } from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
 import { TargetCollector } from "../../apps/web/src/features/remote-eye-tracking/sample-collector"
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
 import {
@@ -130,7 +131,83 @@ function head(mode: RemoteMode): CalibrationSample[] {
     observation: reading([0.5, 0.5], motionAt(index), 10000 + index * 50, mode),
   }))
 }
+function guidedHead(mode: RemoteMode): CalibrationSample[] {
+  return REMOTE_HEAD_TARGETS.flatMap((target, targetId) =>
+    Array.from({ length: 121 }, (_, index) => ({
+      target,
+      targetId,
+      observation: reading(
+        target,
+        motionAt(index),
+        10000 + targetId * 20000 + index * 100,
+        mode
+      ),
+    }))
+  )
+}
 const viewport = { width: 1280, height: 720 }
+
+test("a motion improvement cannot consume the spatial calibration's accuracy", () => {
+  const spatial = finishAdaptiveCapture(
+    createAdaptiveCalibration("ir", true),
+    grid("ir"),
+    viewport
+  )
+  const noisy = head("ir").map((sample, index) => ({
+    ...sample,
+    observation: {
+      ...sample.observation,
+      feature: sample.observation.feature!.map((value, column) =>
+        column < 4 ? value + 0.02 * Math.sin(index * 2.7 + (column % 2)) : value
+      ),
+    },
+  }))
+  const model = fitJointRemoteMotion(spatial.candidate!, grid("ir"), noisy)
+  expect(
+    model === null ||
+      model.crossValidationError <=
+        spatial.candidate!.crossValidationError * 1.05 + 0.002
+  ).toBe(true)
+})
+
+test.each(["webcam", "mobile", "ir"] as RemoteMode[])(
+  "%s learns from motion across five fixations and preserves unseen off-center gaze",
+  (mode) => {
+    const spatial = finishAdaptiveCapture(
+      createAdaptiveCalibration(mode, true),
+      grid(mode),
+      viewport
+    )
+    const motion = REMOTE_HEAD_TARGETS.flatMap((target, targetId) =>
+      Array.from({ length: 120 }, (_, index) => ({
+        target,
+        targetId,
+        observation: reading(
+          target,
+          motionAt(index),
+          10000 + targetId * 10000 + index * 50,
+          mode
+        ),
+      }))
+    )
+    const model = fitJointRemoteMotion(spatial.candidate!, grid(mode), motion)
+    expect(model).not.toBeNull()
+    expect(model!.motionFit!.sampleCount).toBe(600)
+    expect(model!.motionFit!.durationMs).toBe(5 * 5950)
+    for (const target of [
+      [0.21, 0.71],
+      [0.79, 0.29],
+    ] as Point[]) {
+      const point = predictRemoteGaze(
+        model!,
+        reading(target, motionAt(7.3), 80000, mode)
+      )!
+      expect(
+        Math.hypot(point[0] - target[0], point[1] - target[1])
+      ).toBeLessThan(0.04)
+    }
+  }
+)
 
 test.each(["webcam", "mobile"] as const)(
   "%s retains invalid head attempts when qualifying availability",
@@ -140,23 +217,25 @@ test.each(["webcam", "mobile"] as const)(
       grid(mode),
       viewport
     )
-    const collected = head(mode)
+    const collected = guidedHead(mode)
     const missing = collected.map((sample) => ({
       ...sample,
       observation: {
         ...sample.observation,
-        timestamp: sample.observation.timestamp + 6000,
+        timestamp: sample.observation.timestamp + 50,
         feature: null,
         quality: 0,
         reason: "face-not-found",
       },
     }))
-    const completed = finishAdaptiveCapture(state, collected, viewport, [
-      ...collected,
-      ...missing,
-    ])
+    const completed = finishAdaptiveCapture(
+      state,
+      collected,
+      viewport,
+      collected.flatMap((sample, index) => [sample, missing[index]!])
+    )
     expect(completed.result!.headMovementLearned).toBe(false)
-    expect(completed.result!.headSamples).toHaveLength(240)
+    expect(completed.result!.headSamples).toHaveLength(collected.length * 2)
   }
 )
 
@@ -166,26 +245,26 @@ test("a recovered IR head hold fits only its current segment and retains all dia
     grid("ir"),
     viewport
   )
-  const collector = new TargetCollector([0.5, 0.5], 0, 0, {
-    minimumSamples: 48,
-    minimumDurationMs: 6000,
-    maximumGapMs: 2000,
-  })
   const attempts: CalibrationSample[] = []
-  for (let index = 0; index < 81; index++) {
-    const timestamp = index < 20 ? 800 + index * 100 : 6000 + (index - 20) * 100
-    const observation = reading([0.5, 0.5], motionAt(index), timestamp, "ir")
-    attempts.push({ target: [0.5, 0.5], targetId: 0, observation })
-    collector.add(observation, timestamp)
-  }
-  expect(collector.complete).toBe(true)
-  expect(collector.samples).toHaveLength(61)
-  const completed = finishAdaptiveCapture(
-    state,
-    collector.samples,
-    viewport,
-    attempts
-  )
+  const collected = REMOTE_HEAD_TARGETS.flatMap((target, targetId) => {
+    const start = targetId * 25000
+    const collector = new TargetCollector(target, targetId, start, {
+      minimumSamples: 48,
+      minimumDurationMs: 12000,
+      maximumGapMs: 2000,
+    })
+    for (let index = 0; index < 141; index++) {
+      const timestamp =
+        start + (index < 20 ? 800 + index * 100 : 6000 + (index - 20) * 100)
+      const observation = reading(target, motionAt(index), timestamp, "ir")
+      attempts.push({ target, targetId, observation })
+      collector.add(observation, timestamp)
+    }
+    expect(collector.complete).toBe(true)
+    expect(collector.samples).toHaveLength(121)
+    return collector.samples
+  })
+  const completed = finishAdaptiveCapture(state, collected, viewport, attempts)
   expect(completed.result!.headMovementLearned).toBe(true)
   expect(completed.result!.headSamples).toEqual(attempts)
 })
@@ -200,7 +279,7 @@ test.each(["webcam", "mobile", "ir"] as RemoteMode[])(
     )
     expect(spatial.phase).toBe("head")
     const unchanged = JSON.stringify(spatial)
-    const completed = finishAdaptiveCapture(spatial, head(mode), viewport)
+    const completed = finishAdaptiveCapture(spatial, guidedHead(mode), viewport)
     const fitted = completed.result!.model
     expect(completed.result!.headMovementLearned).toBe(true)
     expect(fitted.motionFit).toBeDefined()
@@ -256,12 +335,12 @@ test("uncorrelated ocular noise in the head hold cannot buy motion accuracy by s
     grid("ir"),
     viewport
   )
-  const noisy = head("ir").map((sample, index) => ({
+  const noisy = guidedHead("ir").map((sample, index) => ({
     ...sample,
     observation: reading(
       [
-        0.5 + 0.45 * Math.sin(index * 1.92),
-        0.5 + 0.45 * Math.cos(index * 2.37),
+        sample.target[0] + 0.45 * Math.sin(index * 1.92),
+        sample.target[1] + 0.45 * Math.cos(index * 2.37),
       ],
       motionAt(index),
       sample.observation.timestamp,
@@ -322,8 +401,8 @@ test("a joint retry cannot improve yaw by forgetting the other learned motion ax
     input,
     viewport
   )
-  const first = finishAdaptiveCapture(spatial, head("ir"), viewport).result!
-    .model
+  const first = finishAdaptiveCapture(spatial, guidedHead("ir"), viewport)
+    .result!.model
   const previous = structuredClone(first)
   // Simulate drift of the yaw coefficient; the other five axes remain useful.
   previous.coefficients[0][5]! += 0.2
@@ -361,7 +440,7 @@ test("personalized motion fitting keeps the source version for unversioned legac
   )
   const completed = finishAdaptiveCapture(
     spatial,
-    unversioned(head("webcam")),
+    unversioned(guidedHead("webcam")),
     viewport
   )
   expect(completed.result!.model.inputKind).toBe("appearance")
@@ -426,17 +505,17 @@ test("stored legacy IR camera-plane compensation preserves perimeter gaze throug
   expect(isRemoteCalibration(JSON.parse(JSON.stringify(legacy)))).toBe(true)
   const spatial = createHeadCalibration(legacy, spatialSamples)
   expect(spatial.phase).toBe("head")
-  const motionSamples: CalibrationSample[] = Array.from(
-    { length: 120 },
-    (_, index) => ({
-      target: [0.5, 0.5],
-      targetId: 0,
-      observation: cameraPlaneReading(
-        [0.5, 0.5],
-        motionAt(index).map((v) => v * 1.5),
-        10000 + index * 50
-      ),
-    })
+  const motionSamples: CalibrationSample[] = REMOTE_HEAD_TARGETS.flatMap(
+    (target, targetId) =>
+      Array.from({ length: 121 }, (_, index) => ({
+        target,
+        targetId,
+        observation: cameraPlaneReading(
+          target,
+          motionAt(index).map((v) => v * 1.5),
+          10000 + targetId * 20000 + index * 100
+        ),
+      }))
   )
   const result = finishAdaptiveCapture(spatial, motionSamples, viewport).result!
   expect(result.model.inputKind).toBe("binocular-camera")

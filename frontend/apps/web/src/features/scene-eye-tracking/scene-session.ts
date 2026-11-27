@@ -5,7 +5,7 @@ import {
 import type { Point } from "../eye-tracking/eye-tracking.types"
 import {
   BINOCULAR_CALIBRATION_TARGETS,
-  CALIBRATION_TARGETS,
+  FIVE_POINT_CALIBRATION_TARGETS,
   collectPair,
   createCollector,
   eyeEvidenceIssue,
@@ -28,7 +28,11 @@ import {
 } from "./calibration"
 import type { SceneProfileCalibration } from "./calibration-profiles.types"
 import { fitOnePointCalibration } from "./one-point-calibration"
-import type { SceneSessionSnapshot } from "./scene-session.types"
+import type {
+  SceneCaptureOptions,
+  SceneSessionOptions,
+  SceneSessionSnapshot,
+} from "./scene-session.types"
 import type {
   CalibrationMethod,
   CalibrationHold,
@@ -109,13 +113,18 @@ export class SceneSession {
   private previousMapping: SceneCalibration | null = null
   private nearHolds: CalibrationHold[] = []
   private depthSweepPairs: CalibrationPair[] = []
+  private validDepthSweepPairs: CalibrationPair[] | null = null
   private depthSweepDone = false
   private eyeMovementSince: number | null = null
   private orientation: CameraOrientation = {
     eye: DEFAULT_CAMERA_TRANSFORM,
     scene: DEFAULT_CAMERA_TRANSFORM,
   }
-  constructor(method: CalibrationMethod = "hand") {
+  constructor(
+    method: CalibrationMethod = "hand",
+    private readonly eyeLossRecoveryMs = 0,
+    private readonly options: SceneSessionOptions = {}
+  ) {
     this.snapshot.method = method
   }
   getSnapshot = () => this.snapshot
@@ -129,6 +138,16 @@ export class SceneSession {
     this.snapshot = { ...this.snapshot, ...next }
     this.listeners.forEach((fn) => fn())
   }
+  private canRecoverEyeAt(timestamp: number) {
+    const limit = this.collector?.armed
+      ? this.eyeLossRecoveryMs
+      : Math.min(this.eyeLossRecoveryMs, MAX_HAND_GAP_MS)
+    return (
+      !!this.collector &&
+      limit > 0 &&
+      timestamp - this.lastGoodEyeTimestamp <= limit
+    )
+  }
   addEye(eye: EyeObservation, now = eye.timestamp) {
     if (this.eyes.at(-1)?.id === eye.id) {
       return
@@ -137,9 +156,16 @@ export class SceneSession {
     this.eyes = this.eyes
       .filter((value) => eye.timestamp - value.timestamp <= 3000)
       .slice(-180)
-    const issue = eyeEvidenceIssue(eye)
+    const issue =
+      eyeEvidenceIssue(eye) ??
+      (this.snapshot.binocular && !eye.secondEye
+        ? { hint: "Waiting for readings from both eyes.", canPause: true }
+        : null)
     if (!issue) {
-      this.lastGoodEyeTimestamp = eye.timestamp
+      this.lastGoodEyeTimestamp = Math.max(
+        this.lastGoodEyeTimestamp,
+        eye.timestamp
+      )
     }
     const anchor = this.collector?.anchor
     const moved =
@@ -168,16 +194,25 @@ export class SceneSession {
         ),
       })
     } else if (this.collector && issue) {
-      this.continuityAfter = eye.timestamp
-      this.pendingHands = []
+      const recovering = this.canRecoverEyeAt(eye.timestamp)
+      this.continuityAfter = Math.max(this.continuityAfter, eye.timestamp)
+      if (!recovering) {
+        this.pendingHands = []
+      }
       this.update({
-        collection: collectPair(this.collector, null, undefined, issue.hint),
+        collection: collectPair(
+          this.collector,
+          null,
+          recovering ? eye.timestamp + this.snapshot.delayMs : undefined,
+          issue.hint,
+          this.eyeLossRecoveryMs
+        ),
       })
     } else if (this.collector && moved) {
       this.eyeMovementSince ??= eye.timestamp
       const sustained = eye.timestamp - this.eyeMovementSince >= 200
       if (sustained) {
-        this.continuityAfter = eye.timestamp
+        this.continuityAfter = Math.max(this.continuityAfter, eye.timestamp)
         this.pendingHands = []
       }
       this.update({
@@ -185,7 +220,7 @@ export class SceneSession {
           this.collector,
           null,
           sustained ? undefined : eye.timestamp + this.snapshot.delayMs,
-          "Gaze moved. Hold steady…",
+          "Gaze readings shifted. Hold steady…",
           MAX_HAND_RECOVERY_MS
         ),
       })
@@ -199,6 +234,7 @@ export class SceneSession {
     this.collector = null
     this.nearHolds = []
     this.depthSweepPairs = []
+    this.validDepthSweepPairs = null
     this.depthSweepDone = false
     this.eyes = []
     this.lastHandId = -1
@@ -217,6 +253,9 @@ export class SceneSession {
       distancePass: null,
       depthSweep: null,
       depthSweepSamples: 0,
+      depthSweepReady: false,
+      depthSweepFinishRequested: false,
+      fixedDistance: false,
       collection: null,
       measurement: null,
       trace: [],
@@ -235,8 +274,15 @@ export class SceneSession {
       return
     }
     this.invalidate("")
+    this.horizontalFov =
+      profile.setup?.rig?.horizontalFov ??
+      profile.calibration.geometry?.horizontalFov
     this.update({
       calibration: structuredClone(profile.calibration),
+      fixedDistance:
+        profile.calibration.holds.length ===
+          FIVE_POINT_CALIBRATION_TARGETS.length &&
+        (profile.method === "marker" || !!profile.calibration.binocular),
       method: profile.method,
       offset: [...profile.offset],
       delayMs: profile.delayMs,
@@ -251,25 +297,19 @@ export class SceneSession {
       return
     }
     this.invalidate()
-    this.update({
-      binocular,
-      method:
-        binocular && this.snapshot.method === "one-point"
-          ? "hand"
-          : this.snapshot.method,
-    })
+    this.update({ binocular })
   }
   setMethod(method: CalibrationMethod) {
     if (
       !["hand", "marker", "one-point"].includes(method) ||
-      method === this.snapshot.method ||
-      (this.snapshot.binocular && method === "one-point")
+      method === this.snapshot.method
     ) {
       return
     }
+    const calibration = this.snapshot.calibration
     const previous =
-      method === "one-point" && this.snapshot.validation?.passed
-        ? this.snapshot.calibration
+      method === "one-point" && calibration?.onePoint?.basis !== "projection"
+        ? calibration
         : null
     this.invalidate("Calibration method changed.")
     this.previousMapping = previous
@@ -278,6 +318,9 @@ export class SceneSession {
   setCameraOrientation(orientation: CameraOrientation) {
     const next = {
       eye: normalizeCameraTransform(orientation.eye),
+      ...(orientation.secondEye
+        ? { secondEye: normalizeCameraTransform(orientation.secondEye) }
+        : {}),
       scene: normalizeCameraTransform(orientation.scene),
     }
     if (JSON.stringify(next) === JSON.stringify(this.orientation)) {
@@ -393,6 +436,7 @@ export class SceneSession {
       validation: baseline.validation,
       offset: baseline.offset,
       reusedCalibration: baseline.reusedCalibration,
+      fixedDistance: baseline.fixedDistance,
       measurement: null,
       trace: [],
     }
@@ -425,6 +469,7 @@ export class SceneSession {
     this.configureCollector("calibration")
     this.collector.holds = [...failure.holds]
     repeatCollectedPoint(this.collector, failure.retryIndex)
+    this.depthSweepPairs = [...(failure.sweep ?? [])]
     this.lastHandId = -1
     this.pendingHands = []
     this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity
@@ -434,16 +479,15 @@ export class SceneSession {
       notice: failure.reason,
     })
   }
-  startCapture(mode: Collector["mode"]) {
+  startCapture(mode: Collector["mode"], options: SceneCaptureOptions = {}) {
     if (mode === "validation" && !this.snapshot.calibration) {
       return
     }
-    if (
-      mode === "calibration" &&
-      this.snapshot.method === "one-point" &&
-      this.snapshot.validation?.passed
-    ) {
-      this.previousMapping = this.snapshot.calibration
+    if (mode === "calibration" && this.snapshot.method === "one-point") {
+      const calibration = this.snapshot.calibration
+      if (calibration && calibration.onePoint?.basis !== "projection") {
+        this.previousMapping = calibration
+      }
     }
     if (!this.captureBaseline && this.snapshot.calibration) {
       this.captureBaseline = this.snapshot
@@ -451,59 +495,155 @@ export class SceneSession {
     this.nearHolds = []
     if (mode === "calibration") {
       this.depthSweepPairs = []
+      this.validDepthSweepPairs = null
       this.depthSweepDone = false
     }
-    this.beginCapture(mode, null)
+    const fixedDistance =
+      mode === "calibration"
+        ? this.snapshot.method === "marker" ||
+          (!!options.fixedDistance &&
+            !!this.snapshot.binocular &&
+            this.snapshot.method === "hand")
+        : this.snapshot.fixedDistance
+    this.beginCapture(mode, null, fixedDistance)
   }
   continueAtFartherDistance() {
     if (this.snapshot.distancePass === "move-farther") {
       this.beginCapture("calibration", "far")
     }
   }
+  continueAtWorkingDistance() {
+    if (!this.snapshot.depthSweep || !this.collector) {
+      return
+    }
+    this.depthSweepPairs = []
+    this.validDepthSweepPairs = null
+    this.depthSweepDone = true
+    this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity
+    this.configureCollector("calibration", true)
+    this.update({
+      fixedDistance: true,
+      depthSweep: null,
+      depthSweepSamples: 0,
+      depthSweepReady: false,
+      depthSweepFinishRequested: false,
+      collection: collectPair(this.collector, null),
+      notice:
+        "Keep your fingertip at the same distance for the remaining points.",
+    })
+  }
   startDepthSweep() {
     if (this.snapshot.depthSweep !== "ready") {
       return
     }
     this.depthSweepPairs = []
+    this.validDepthSweepPairs = null
     this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity
-    this.update({ depthSweep: "recording", depthSweepSamples: 0, notice: "" })
+    this.update({
+      depthSweep: "recording",
+      depthSweepSamples: 0,
+      depthSweepReady: false,
+      depthSweepFinishRequested: false,
+      notice: "",
+    })
+  }
+  private depthSweepReady(minimumSpanMs: number) {
+    const pairs = this.depthSweepPairs
+    const observedMs = pairs.reduce(
+      (sum, pair, index) =>
+        index
+          ? sum +
+            Math.min(150, pair.sceneTimestamp - pairs[index - 1].sceneTimestamp)
+          : sum,
+      0
+    )
+    if (pairs.length < 12 || observedMs < minimumSpanMs) {
+      return false
+    }
+    // Common rotation (looking at the controls) does not establish depth.
+    // Compare short-window disparity medians against their residual noise,
+    // so independent pupil jitter cannot qualify as deliberate depth movement.
+    const median = (values: number[]) => {
+      values.sort((a, b) => a - b)
+      const middle = Math.floor(values.length / 2)
+      return (values[middle] + values[Math.ceil(values.length / 2) - 1]) / 2
+    }
+    const evidence = [0, 1].map((axis) => {
+      const values = pairs.map(
+        (pair) => pair.feature[axis] - pair.secondEye![axis]
+      )
+      const centers: number[] = []
+      const residuals: number[] = []
+      for (let i = 0; i + 6 <= values.length; i += 6) {
+        const window = values.slice(i, i + 6)
+        const center = median([...window])
+        // Time gaps between accepted pairs are normal with independent cameras.
+        const span = pairs[i + 4].eyeTimestamp - pairs[i + 1].eyeTimestamp
+        const centerTime =
+          (pairs[i + 2].eyeTimestamp + pairs[i + 3].eyeTimestamp) / 2
+        const slope =
+          span > 0
+            ? (median(window.slice(3)) - median(window.slice(0, 3))) / span
+            : 0
+        centers.push(center)
+        residuals.push(
+          ...window.map((value, index) =>
+            Math.abs(
+              value -
+                center -
+                slope * (pairs[i + index].eyeTimestamp - centerTime)
+            )
+          )
+        )
+      }
+      residuals.sort((a, b) => a - b)
+      return {
+        spread: Math.max(...centers) - Math.min(...centers),
+        noise: residuals[Math.floor(residuals.length * 0.9)],
+      }
+    })
+    return (
+      Math.hypot(...evidence.map((axis) => axis.spread)) >=
+      Math.max(0.006, 6 * Math.hypot(...evidence.map((axis) => axis.noise)))
+    )
   }
   finishDepthSweep() {
     if (this.snapshot.depthSweep !== "recording") {
       return
     }
-    const pairs = this.depthSweepPairs
-    const first = pairs[0]
-    const last = pairs.at(-1)
-    const span = first && last ? last.sceneTimestamp - first.sceneTimestamp : 0
-    const movement = first
-      ? Math.max(...pairs.map((pair) => pairedEyeMovement(first, pair)))
-      : 0
-    if (pairs.length < 12 || span < 800 || movement < 0.003) {
-      this.update({
-        notice:
-          "Keep looking at your fingertip while moving it slowly nearer and farther, then finish.",
-      })
+    const pairs = this.validDepthSweepPairs
+    if (pairs) {
+      this.saveDepthSweep(pairs, this.snapshot.depthSweepSamples ?? 0)
       return
     }
+    if (!this.snapshot.depthSweepFinishRequested) {
+      this.update({ depthSweepFinishRequested: true })
+    }
+  }
+  private saveDepthSweep(pairs: CalibrationPair[], sampleCount: number) {
     // Limit the sweep's influence relative to the nine stationary points.
     this.depthSweepPairs = Array.from(
       { length: 6 },
       (_, i) => pairs[Math.round((i * (pairs.length - 1)) / 5)]
     )
     this.depthSweepDone = true
+    this.validDepthSweepPairs = null
     this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity
     this.update({
       depthSweep: null,
+      depthSweepSamples: sampleCount,
+      depthSweepReady: false,
+      depthSweepFinishRequested: false,
       notice: "Depth movement saved. Continue the nine points.",
     })
   }
   private beginCapture(
     mode: Collector["mode"],
-    distancePass: SceneSessionSnapshot["distancePass"]
+    distancePass: SceneSessionSnapshot["distancePass"],
+    fixedDistance = false
   ) {
     this.collector = createCollector(mode)
-    this.configureCollector(mode)
+    this.configureCollector(mode, fixedDistance)
     this.lastHandId = -1
     this.pendingHands = []
     this.continuityAfter =
@@ -513,20 +653,33 @@ export class SceneSession {
     this.update({
       capture: mode,
       distancePass,
+      fixedDistance,
       collection: collectPair(this.collector, null),
       notice: "",
       fitFailure: null,
     })
   }
-  private configureCollector(mode: Collector["mode"]) {
+  private configureCollector(
+    mode: Collector["mode"],
+    fixedDistance = this.snapshot.fixedDistance
+  ) {
     if (!this.collector) {
       return
     }
-    this.collector.automatic = this.snapshot.method === "marker"
+    this.collector.automatic =
+      this.snapshot.method === "marker" ||
+      !!(fixedDistance && mode === "calibration")
+    this.collector.binocular = this.snapshot.binocular
     this.collector.regionTarget =
-      this.snapshot.method === "hand" && !!this.snapshot.binocular
-    if (mode === "calibration" && this.snapshot.binocular) {
-      this.collector.targets = BINOCULAR_CALIBRATION_TARGETS
+      this.snapshot.method === "hand" &&
+      !!this.snapshot.binocular &&
+      !fixedDistance
+    this.collector.allowEarlyLock =
+      this.collector.regionTarget && this.options.allowEarlyHandLock
+    if (mode === "calibration" && (fixedDistance || this.snapshot.binocular)) {
+      this.collector.targets = fixedDistance
+        ? FIVE_POINT_CALIBRATION_TARGETS
+        : BINOCULAR_CALIBRATION_TARGETS
     }
     if (mode === "calibration" && this.snapshot.method === "one-point") {
       this.collector.targets = [[0.5, 0.5]]
@@ -541,14 +694,26 @@ export class SceneSession {
     ) {
       return
     }
+    this.armPoint(this.collector)
+  }
+  retryCurrentPoint() {
+    if (this.collector?.armed && !this.snapshot.depthSweep) {
+      this.armPoint(this.collector)
+    }
+  }
+  private armPoint(collector: Collector) {
     // Start with evidence received after the user's confirmation, including
     // when a network stream has queued delayed frames.
     this.pendingHands = []
-    this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity
-    lockCalibrationPoint(this.collector)
+    this.eyeMovementSince = null
+    this.continuityAfter = Math.max(
+      this.lastGoodEyeTimestamp,
+      this.eyes.at(-1)?.timestamp ?? -Infinity
+    )
+    lockCalibrationPoint(collector)
     this.update({
       collection: {
-        ...(this.snapshot.collection ?? collectPair(this.collector, null)),
+        ...(this.snapshot.collection ?? collectPair(collector, null)),
         armed: true,
         canLock: false,
         progress: 0,
@@ -564,12 +729,15 @@ export class SceneSession {
     this.collector = null
     this.nearHolds = []
     this.depthSweepPairs = []
+    this.validDepthSweepPairs = null
     this.depthSweepDone = false
     this.pendingHands = []
     this.update({
       capture: null,
       depthSweep: null,
       depthSweepSamples: 0,
+      depthSweepReady: false,
+      depthSweepFinishRequested: false,
       distancePass: null,
       collection: null,
       ...(baseline ? this.restoredMapping(baseline) : {}),
@@ -586,16 +754,19 @@ export class SceneSession {
       joints?.length === 21 &&
       tip &&
       joints.every((p) => [p.x, p.y, p.z].every(Number.isFinite))
+    let reason = hand.reason
+    if (!usable && !reason) {
+      reason =
+        hand.landmarks.length > 1
+          ? "Show only one hand."
+          : "Paused · reacquiring hand."
+    }
     this.observeReference(
       {
         scene: hand.scene,
         position: usable ? [tip.x, tip.y] : null,
         kind: "hand",
-        reason:
-          hand.reason ??
-          (hand.landmarks.length > 1
-            ? "Show only one hand."
-            : "Paused · reacquiring hand."),
+        reason,
       },
       now
     )
@@ -617,7 +788,8 @@ export class SceneSession {
           null,
           reference.scene.timestamp,
           reference.reason ?? "Paused · reacquiring target.",
-          MAX_HAND_RECOVERY_MS
+          MAX_HAND_RECOVERY_MS,
+          this.eyeLossRecoveryMs > 0 ? reference.scene.timestamp : undefined
         ),
       })
       return
@@ -631,9 +803,18 @@ export class SceneSession {
       const hand = this.pendingHands[0]
       const targetTime = hand.scene.timestamp - this.snapshot.delayMs
       const maxAge = MAX_FRAME_AGE_MS + Math.max(0, -this.snapshot.delayMs)
+      // Wait while this reference is fresh. Delivery latency is separate from
+      // the allowed capture-time skew, which collectHand still checks.
+      const waitForEye =
+        this.snapshot.delayMs < 0 ||
+        (this.snapshot.binocular &&
+          this.eyeLossRecoveryMs > 0 &&
+          (this.collector.armed ||
+            this.snapshot.depthSweep === "recording" ||
+            now - targetTime < MAX_PAIR_SKEW_MS))
       if (
         now - hand.scene.timestamp <= maxAge &&
-        this.snapshot.delayMs < 0 &&
+        waitForEye &&
         (this.eyes.at(-1)?.timestamp ?? -Infinity) < targetTime
       ) {
         return
@@ -679,10 +860,30 @@ export class SceneSession {
             pair.sceneTimestamp - previous.sceneTimestamp >= 70)
         ) {
           this.depthSweepPairs.push(pair)
-          if (this.depthSweepPairs.length > 120) {
+          // Judge the current sweep, so earlier jitter cannot poison recovery.
+          if (this.depthSweepPairs.length > 36) {
             this.depthSweepPairs.shift()
           }
-          this.update({ depthSweepSamples: this.depthSweepPairs.length })
+          if (this.depthSweepReady(800)) {
+            this.validDepthSweepPairs = [...this.depthSweepPairs]
+          }
+          const sampleCount = (this.snapshot.depthSweepSamples ?? 0) + 1
+          if (
+            this.validDepthSweepPairs &&
+            this.snapshot.depthSweepFinishRequested
+          ) {
+            this.saveDepthSweep(this.validDepthSweepPairs, sampleCount)
+            return
+          }
+          this.update({
+            depthSweepSamples: sampleCount,
+            depthSweepReady: this.validDepthSweepPairs !== null,
+            ...(this.validDepthSweepPairs && !this.snapshot.depthSweepReady
+              ? {
+                  notice: "Ready to finish. Press Space or Finish depth sweep.",
+                }
+              : {}),
+          })
         }
       }
       return
@@ -691,30 +892,34 @@ export class SceneSession {
       pair &&
       this.snapshot.method === "marker" &&
       this.snapshot.capture === "calibration" &&
+      this.snapshot.fitFailure?.retryIndex == null &&
       !this.collector.armed
     ) {
       const covered = new Set(this.collector.holds.map((hold) => hold.region))
       const region = sceneRegion(pair.target)
-      this.collector.targetOverride = covered.has(region)
-        ? (CALIBRATION_TARGETS.find(
-            (target) => !covered.has(sceneRegion(target))
-          ) ?? null)
-        : (CALIBRATION_TARGETS.find(
-            (target) => sceneRegion(target) === region
-          ) ?? null)
+      const remaining = FIVE_POINT_CALIBRATION_TARGETS.filter(
+        (target) => !covered.has(sceneRegion(target))
+      )
+      this.collector.targetOverride =
+        remaining.find((target) => sceneRegion(target) === region) ??
+        remaining[0] ??
+        null
     }
+    const eyeTime = hand.scene.timestamp - this.snapshot.delayMs
+    // The reference may arrive after the eye has recovered. Its capture time
+    // still falls inside the gap, so keep the hold and wait for a fresh pair.
+    const recoveringEye = !pair && this.canRecoverEyeAt(eyeTime)
     const collection = collectPair(
       this.collector,
       pair,
-      result.issue?.canPause &&
-        hand.scene.timestamp -
-          this.snapshot.delayMs -
-          this.lastGoodEyeTimestamp <=
-          MAX_HAND_GAP_MS
+      recoveringEye ||
+        (result.issue?.canPause &&
+          eyeTime - this.lastGoodEyeTimestamp <= MAX_HAND_GAP_MS)
         ? hand.scene.timestamp
         : undefined,
       result.issue?.hint,
-      MAX_HAND_RECOVERY_MS
+      recoveringEye ? this.eyeLossRecoveryMs : MAX_HAND_RECOVERY_MS,
+      this.eyeLossRecoveryMs > 0 ? hand.scene.timestamp : undefined
     )
     if (!collection.complete) {
       if (
@@ -723,6 +928,7 @@ export class SceneSession {
         this.snapshot.binocular &&
         this.snapshot.method === "hand" &&
         this.snapshot.capture === "calibration" &&
+        !this.snapshot.fixedDistance &&
         !this.depthSweepDone
       ) {
         this.update({ collection, depthSweep: "ready", depthSweepSamples: 0 })
@@ -803,6 +1009,9 @@ export class SceneSession {
           calibration: fitted?.calibration ?? this.snapshot.calibration,
           offset: fitted?.offset ?? this.snapshot.offset,
           validation: fitted ? null : this.snapshot.validation,
+          ...(fitted
+            ? { reusedCalibration: false, measurement: null, trace: [] }
+            : {}),
           capture: null,
           collection,
           notice: fitted
@@ -814,12 +1023,30 @@ export class SceneSession {
         return
       }
       const holds = [...this.nearHolds, ...collection.holds]
+      const retryIndex = this.snapshot.fitFailure?.retryIndex
+      if (retryIndex != null && holds.length) {
+        // Keep the original order for the center reference and distance guidance.
+        holds.splice(retryIndex, 0, holds.pop()!)
+      }
       this.nearHolds = []
+      const { fixedDistance } = this.snapshot
       const result = inspectSceneCalibration(
         holds,
         this.depthSweepPairs,
         undefined,
-        this.horizontalFov
+        this.horizontalFov,
+        {
+          fixedDistance,
+          reflections: {
+            first:
+              this.orientation.eye.mirrorX !== this.orientation.eye.mirrorY,
+            second:
+              !!this.orientation.secondEye?.mirrorX !==
+              !!this.orientation.secondEye?.mirrorY,
+            scene:
+              this.orientation.scene.mirrorX !== this.orientation.scene.mirrorY,
+          },
+        }
       )
       const { calibration } = result
       const firstHold = holds.find(
@@ -844,22 +1071,28 @@ export class SceneSession {
           : this.snapshot.calibration,
         validation: calibration ? null : this.snapshot.validation,
         offset: calibration ? [0, 0] : this.snapshot.offset,
+        ...(calibration
+          ? { reusedCalibration: false, measurement: null, trace: [] }
+          : {}),
         capture: null,
         distancePass: null,
         collection,
-        notice: calibration
-          ? "Mapping fitted. Check five fresh points."
-          : result.reason,
-        fitFailure: calibration ? null : { ...result, holds },
+        notice:
+          calibration && fixedDistance
+            ? "Five points saved. Unverified preview. Check accuracy at this distance."
+            : result.reason,
+        fitFailure: calibration
+          ? null
+          : { ...result, holds, sweep: [...this.depthSweepPairs] },
       })
-      if (calibration) {
+      if (calibration && !fixedDistance) {
         this.startCapture("validation")
-        this.update({
-          notice:
-            this.snapshot.binocular && !calibration.geometry
-              ? "3D fit was not reliable; using the 2D mapping. Check five fresh points."
-              : "Check five fresh points.",
-        })
+        let notice = "Check five fresh points."
+        if (this.snapshot.binocular && !calibration.geometry) {
+          notice =
+            "Using the 2D mapping. Check five fresh points at your working distance."
+        }
+        this.update({ notice })
         return
       }
     }
@@ -1033,15 +1266,37 @@ export class SceneSession {
     this.update({ measurement, trace })
   }
   checkCaptureFreshness(now: number) {
+    this.drainHands(now)
+    // A queued, still-fresh hand result is waiting for its eye match. A
+    // wall-clock timeout must not invalidate that capture before it arrives.
+    const nextTargetTime =
+      (this.pendingHands[0]?.scene.timestamp ?? Infinity) -
+      this.snapshot.delayMs
+    if (
+      this.pendingHands.length &&
+      nextTargetTime - this.lastGoodEyeTimestamp <= MAX_HAND_GAP_MS
+    ) {
+      return
+    }
     if (this.collector && now - this.lastGoodEyeTimestamp > MAX_HAND_GAP_MS) {
-      this.continuityAfter = Math.max(this.continuityAfter, now)
-      this.pendingHands = []
+      const recovering = this.canRecoverEyeAt(now)
+      if (!recovering) {
+        this.continuityAfter = Math.max(
+          this.continuityAfter,
+          this.lastGoodEyeTimestamp
+        )
+        this.pendingHands = []
+      }
       this.update({
         collection: collectPair(
           this.collector,
           null,
-          undefined,
-          "Eye frames delayed."
+          recovering ? now : undefined,
+          recovering
+            ? (eyeEvidenceIssue(this.eyes.at(-1))?.hint ??
+                "Paused · waiting for fresh pupil readings.")
+            : "Eye frames delayed.",
+          this.eyeLossRecoveryMs
         ),
       })
       return
@@ -1049,7 +1304,7 @@ export class SceneSession {
     if (
       this.collector &&
       this.collector.lastTimestamp <
-        now - (MAX_HAND_GAP_MS + Math.max(0, -this.snapshot.delayMs))
+        now - (MAX_HAND_GAP_MS + Math.abs(this.snapshot.delayMs))
     ) {
       this.update({
         collection: collectPair(

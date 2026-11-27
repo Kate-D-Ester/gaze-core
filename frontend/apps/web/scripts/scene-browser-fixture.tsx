@@ -46,6 +46,41 @@ eyeCanvas.height = 480
 const eyeContext = eyeCanvas.getContext("2d")!
 const markerImage = new Image()
 markerImage.src = "data:image/svg+xml," + encodeURIComponent(markerSvg())
+function drawMarkedScreen() {
+  const screen = document.querySelector<HTMLDialogElement>(
+    'dialog[open][aria-label="Marked screen gaze"]'
+  )
+  if (!screen?.clientWidth || !screen.clientHeight) {
+    return
+  }
+  const scale =
+    0.92 *
+    Math.min(raw.width / screen.clientWidth, raw.height / screen.clientHeight)
+  const left = (raw.width - screen.clientWidth * scale) / 2
+  const top = (raw.height - screen.clientHeight * scale) / 2
+  context.save()
+  for (const [index, marker] of [...screen.querySelectorAll("img")].entries()) {
+    if (marker.complete && marker.naturalWidth) {
+      const displayFilter = marker.style.filter || "brightness(1)"
+      let cameraFilter = ""
+      if (difficultMarker) {
+        cameraFilter =
+          index === 0
+            ? "blur(0.8px) brightness(1.5)"
+            : "blur(1.5px) contrast(0.45) brightness(0.7)"
+      }
+      context.filter = `${displayFilter} ${cameraFilter}`.trim()
+      context.drawImage(
+        marker,
+        left + marker.offsetLeft * scale,
+        top + marker.offsetTop * scale,
+        marker.offsetWidth * scale,
+        marker.offsetHeight * scale
+      )
+    }
+  }
+  context.restore()
+}
 function draw() {
   context.fillStyle = "#182523"
   context.fillRect(0, 0, raw.width, raw.height)
@@ -78,6 +113,7 @@ function draw() {
     )
     context.restore()
   }
+  drawMarkedScreen()
   requestAnimationFrame(draw)
 }
 draw()
@@ -141,6 +177,8 @@ class FixtureWorker {
                 .map((value: number) => value.toFixed(3))
                 .join(", ")
             : data.marker.reason
+        } else if (data.type === "surface") {
+          markerEvidence = `${data.surface.markers.length} of 4 screen markers`
         }
       })
       return worker as unknown as FixtureWorker

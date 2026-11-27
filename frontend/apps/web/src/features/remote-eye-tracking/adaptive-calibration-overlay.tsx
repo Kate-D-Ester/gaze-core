@@ -5,18 +5,21 @@ import {
   createHeadCalibration,
   finishAdaptiveCapture,
   retryAdaptiveCalibration,
+  REMOTE_HEAD_HOLD,
 } from "./adaptive-calibration"
 import { RemoteCalibrationOverlay } from "./calibration-overlay"
 import { RemoteFixationGuide } from "./fixation-guide"
 import { IR_PARTIAL_EYE_GRACE_MS } from "./sample-collector"
-import { IR_HEAD_FRAME_MAX_GAP_MS } from "./head-motion-calibration"
+import {
+  IR_HEAD_FRAME_MAX_GAP_MS,
+  hasRemoteHeadMotionCoverage,
+} from "./head-motion-calibration"
 import type { AdaptiveCalibrationState } from "./adaptive-calibration.types"
 import type { AdaptiveCalibrationOverlayProps } from "./adaptive-calibration-overlay.types"
 import type { TargetCollectorOptions } from "./sample-collector.types"
 import type { RemoteCalibrationOverlayProps } from "./calibration-overlay.types"
 import {
   SCREEN_FIXATION_HOLD,
-  SCREEN_HEAD_HOLD,
   screenCalibrationIntroduction,
 } from "../tracking-calibration/screen-calibration-protocol"
 
@@ -78,10 +81,13 @@ export function AdaptiveCalibrationOverlay({
   let instruction = ""
   let title: string | undefined
   let startLabel: string | undefined
-  let welcome = screenCalibrationIntroduction(headMovement)
+  let welcome = headMovement
+    ? "Follow 9 dots, then move your head while watching 5 dots. The head pass takes about a minute."
+    : screenCalibrationIntroduction(false)
   if (state.phase === "head") {
     label = "Head compensation"
-    instruction = "Keep watching. Repeat gentle turns, nods and tilts."
+    instruction =
+      "Keep looking at each dot. Gently turn, nod, tilt, slide sideways and lean in/out."
   } else if (state.phase === "refinement") {
     label = "Refine gaze"
     instruction = "Follow these dots once more after moving your head."
@@ -105,10 +111,14 @@ export function AdaptiveCalibrationOverlay({
   }
   const collectionOptions = useMemo((): TargetCollectorOptions => {
     if (state.phase === "head") {
-      if (mode === "ir") {
-        return { ...SCREEN_HEAD_HOLD, maximumGapMs: IR_HEAD_FRAME_MAX_GAP_MS }
+      const hold = {
+        ...REMOTE_HEAD_HOLD,
+        canComplete: hasRemoteHeadMotionCoverage,
       }
-      return SCREEN_HEAD_HOLD
+      if (mode === "ir") {
+        return { ...hold, maximumGapMs: IR_HEAD_FRAME_MAX_GAP_MS }
+      }
+      return hold
     }
     if (mode === "ir") {
       return {
@@ -153,7 +163,11 @@ export function AdaptiveCalibrationOverlay({
       startButtonLabel={startLabel}
       calibration={null}
       onComplete={finish}
-      onTargetTimeout={state.phase === "head" ? finish : undefined}
+      onTargetTimeout={
+        state.phase === "head"
+          ? (_samples, viewport, attempts) => finish([], viewport, attempts)
+          : undefined
+      }
       onCancel={onCancel}
     />
   )

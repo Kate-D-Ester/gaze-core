@@ -8,6 +8,7 @@ import {
   fitRemoteCalibration,
   predictRemoteGaze,
 } from "../../apps/web/src/features/remote-eye-tracking/calibration"
+import { scoreCalibrationCandidate } from "../../apps/web/src/features/remote-eye-tracking/calibration-comparison"
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
 import { fitBasePointCalibration } from "../../apps/web/src/features/remote-eye-tracking/base-point-calibration"
 import { buildIrFaceFeatures } from "../../apps/web/src/features/remote-eye-tracking/ir-face-features"
@@ -391,3 +392,64 @@ test("RGB fallback fits only readings from the supported neural model", () => {
   expect(point[0]).toBeCloseTo(0.04, 2)
   expect(point[1]).toBeCloseTo(0.96, 2)
 })
+
+test.each(["webcam", "mobile"] as const)(
+  "%s keeps a stable corner when the feature candidate improves only aggregate error",
+  (mode) => {
+    const input = CALIBRATION_TARGETS.flatMap((target, targetId) =>
+      Array.from({ length: 24 }, (_, frame) => {
+        const reading = observation(target, targetId, frame, false, true, mode)
+        const basePoint: Point = [
+          target[0] + (targetId === 1 ? 0 : 0.04 * Math.sin(frame * 2.1)),
+          target[1] + (targetId === 1 ? 0 : 0.04 * Math.cos(frame * 2.7)),
+        ]
+        const iris: Point = [
+          target[0] + (targetId === 1 ? 0.02 * Math.sin(frame * 1.7) : 0),
+          target[1] + (targetId === 1 ? 0.02 * Math.cos(frame * 2.4) : 0),
+        ]
+        reading.basePoint = basePoint
+        reading.feature = [
+          basePoint[0] - 0.5,
+          basePoint[1] - 0.5,
+          ...iris,
+          ...iris,
+          ...Array<number>(23).fill(0),
+        ]
+        return { target, targetId, observation: reading }
+      })
+    )
+    const baseline = fitBasePointCalibration(mode, input)!
+    const featureModel = fitRemoteCalibration(mode, input, true)!
+    // Establish that an aggregate-only decision would promote this candidate.
+    expect(featureModel.crossValidationError).toBeLessThan(
+      baseline.crossValidationError * 0.8
+    )
+    const options = { compactRgb: true }
+    const featureScore = scoreCalibrationCandidate(
+      featureModel,
+      input,
+      options
+    )!
+    const cornerKey = CALIBRATION_TARGETS[1]!.join(",")
+    const featureCorner = featureScore.targets.find(
+      ({ key }) => key === cornerKey
+    )!
+    expect(featureCorner.jitter).toBeGreaterThan(0.015)
+
+    const result = finishAdaptiveCapture(
+      createAdaptiveCalibration(mode, false),
+      input,
+      viewport
+    ).result!
+    expect(result).not.toBeNull()
+    const selectedScore = scoreCalibrationCandidate(
+      result.model,
+      input,
+      options
+    )!
+    const corner = selectedScore.targets.find(({ key }) => key === cornerKey)!
+    expect(corner.jitter).toBeLessThan(0.005)
+    expect(corner.rms).toBeLessThan(0.01)
+    expect(result.model.inputKind).toBe("base-point")
+  }
+)

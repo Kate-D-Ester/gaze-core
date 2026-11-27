@@ -20,7 +20,6 @@ export class HeadCamera {
   private initializationTimer: ReturnType<typeof setTimeout> | null = null
   private inFlight = false
   private inFlightStarted = 0
-  private lastVideoTime = -1
   private sequence = 0
   private frameClock = new VideoFrameClock()
   private lastPoseTimestamp: number | null = null
@@ -54,7 +53,6 @@ export class HeadCamera {
   private invalidatePose(): void {
     this.transformVersion++
     this.lastPoseTimestamp = null
-    this.lastVideoTime = -1
     if (this.stream) {
       let status: HeadCameraState["status"] = "loading"
       if (this.timer) {
@@ -84,7 +82,6 @@ export class HeadCamera {
     }
     this.video = null
     this.inFlight = false
-    this.lastVideoTime = -1
     this.lastPoseTimestamp = null
     this.publish({ status: "off", pose: null, stream: null, error: "" })
   }
@@ -254,15 +251,14 @@ export class HeadCamera {
     if (!video || !worker || video.readyState < 2 || !video.videoWidth) {
       return
     }
-    if (video.currentTime === this.lastVideoTime) {
+    const timestamp = this.frameClock.takeFrameTimestamp(now)
+    if (timestamp === null || now - timestamp > HEAD_POSE_MAX_AGE_MS) {
       return
     }
-    this.lastVideoTime = video.currentTime
     this.inFlight = true
     this.inFlightStarted = now
     this.inFlightTransformVersion = this.transformVersion
     const transform = { ...this.transform }
-    const timestamp = this.frameClock.read(now)
     try {
       const image = await createImageBitmap(video, {
         resizeWidth: 320,

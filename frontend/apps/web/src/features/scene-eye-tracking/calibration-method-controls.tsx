@@ -11,25 +11,24 @@ const METHODS = [
     value: "hand",
     label: "Hand",
     icon: Hand,
-    help: "Nine fingertip positions and five fresh accuracy checks. Space locks each point.",
+    help: "Use five fingertip positions at one distance. Choose calibration across distances to try 3D with both eyes.",
   },
   {
     value: "marker",
-    label: "Marker",
+    label: "Card",
     icon: CircleDot,
-    help: "Look at the red center on this page. Move your head and pause; positions are captured automatically.",
+    help: "Five points. Look at the red center while you move your head and pause at the center and four corners.",
   },
   {
     value: "one-point",
     label: "One point",
     icon: Pointer,
-    help: "Look at your fingertip and press Space once. Experimental estimate; accuracy is not independently measured.",
+    help: "Look at your fingertip and press Space once. Starts an estimate or shifts an existing mapping.",
   },
 ] as const
 export function CalibrationMethodControls({
   value,
   disabled,
-  binocular,
   onChange,
 }: CalibrationMethodControlsProps) {
   return (
@@ -47,17 +46,9 @@ export function CalibrationMethodControls({
           data-calibration-shortcut
           aria-checked={value === method}
           aria-label={`${label} calibration`}
-          title={
-            binocular && method === "one-point"
-              ? "Use Hand or Marker to measure both distances."
-              : help
-          }
-          data-tooltip={
-            binocular && method === "one-point"
-              ? "Use Hand or Marker to measure both distances."
-              : help
-          }
-          disabled={disabled || (binocular && method === "one-point")}
+          title={help}
+          data-tooltip={help}
+          disabled={disabled}
           onClick={() => {
             onChange(method)
             rememberCalibrationMethod(method)

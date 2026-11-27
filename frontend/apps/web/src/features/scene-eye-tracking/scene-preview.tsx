@@ -126,7 +126,7 @@ export function ScenePreview({
         ctx.lineWidth = 2 * scale
         ctx.strokeStyle = "rgba(255,255,255,.6)"
         ctx.setLineDash([6 * scale, 5 * scale])
-        if (regionTarget && method === "hand") {
+        if (regionTarget) {
           ctx.strokeRect(
             (Math.floor(target[0] * 3) * w) / 3,
             (Math.floor(target[1] * 3) * h) / 3,
@@ -139,7 +139,13 @@ export function ScenePreview({
           ctx.stroke()
         }
         ctx.setLineDash([])
-        if (!regionTarget || method !== "hand") {
+        if (regionTarget) {
+          // Mark a comfortable placement inside the accepted region.
+          ctx.fillStyle = ctx.strokeStyle
+          ctx.beginPath()
+          ctx.arc(target[0] * w, target[1] * h, 3 * scale, 0, Math.PI * 2)
+          ctx.fill()
+        } else {
           ctx.strokeStyle = "#83d7b2"
           ctx.lineWidth = 4 * scale
           ctx.beginPath()
@@ -266,7 +272,7 @@ export function ScenePreview({
           timestamp={gaze?.eyeTimestamp ?? null}
           imageSize={frame}
           fixed={false}
-          stabilize={false}
+          stabilize
         />
       )}
       {!frame && (

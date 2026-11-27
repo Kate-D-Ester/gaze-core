@@ -1,10 +1,14 @@
+import { inflateSync } from "node:zlib"
 import { beforeAll, expect, test } from "bun:test"
 import { loadOpenCv } from "../../apps/web/src/features/eye-tracking/opencv"
 import {
   detectSpatialPupil,
   refineContour,
 } from "../../apps/web/src/features/eye-tracking/detection"
-import type { Point } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
+import type {
+  Ellipse,
+  Point,
+} from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
 let cv: Awaited<ReturnType<typeof loadOpenCv>>["cv"]
 beforeAll(async () => {
   cv = (await loadOpenCv()).cv
@@ -106,6 +110,714 @@ test("a small specular highlight does not displace the pupil center", () => {
     Math.hypot(result.ellipse!.center[0] - 158, result.ellipse!.center[1] - 117)
   ).toBeLessThan(2)
 })
+test("automatic acquisition separates a dim pupil from a close-intensity iris", () => {
+  const width = 320
+  const height = 220
+  const center: Point = [216, 91]
+  const gray = Uint8Array.from({ length: width * height }, (_, index) => {
+    const x = (index % width) - center[0]
+    const y = Math.floor(index / width) - center[1]
+    const pupilRadius = Math.hypot(x / 23, y / 18)
+    const rim = Math.max(0, Math.min(1, (pupilRadius - 0.75) * 2))
+    const illumination = Math.max(0, Math.abs(y) - 23) * 0.5
+    return Math.round(49 + 15 * rim + illumination)
+  })
+  const result = detectSpatialPupil(cv, gray, width, height, 0, {
+    thresholdMode: "auto",
+    includePreviewMasks: false,
+  })
+  expect(result.ellipse).not.toBeNull()
+  expect(result.ellipse!.center[0]).toBeCloseTo(center[0], 0)
+  expect(result.ellipse!.center[1]).toBeCloseTo(center[1], 0)
+  expect(result.ellipse!.major).toBeGreaterThan(20)
+  expect(result.ellipse!.major).toBeLessThan(25)
+})
+test.each([
+  [14, 0],
+  [8, 0.6],
+])(
+  "automatic acquisition finds a dim off-axis pupil with minor radius %d",
+  (minor, angle) => {
+    const width = 640
+    const height = 360
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    const gray = Uint8Array.from({ length: width * height }, (_, index) => {
+      const x = index % width
+      const y = Math.floor(index / width)
+      if (x < 72 || x >= 568) return 0
+      const dx = x - 409
+      const dy = y - 123
+      const radius = Math.hypot(
+        (dx * cos + dy * sin) / 20,
+        (-dx * sin + dy * cos) / minor
+      )
+      const edge = Math.max(0, Math.min(1, (radius - 0.75) * 2))
+      const iris = 56 + Math.abs(y - 125) * 0.37
+      const glint = (x - 411) ** 2 + (y - 125) ** 2 <= 4
+      return glint ? 230 : Math.round(iris - 17 * (1 - edge))
+    })
+    const result = detectSpatialPupil(cv, gray, width, height, 0, {
+      thresholdMode: "auto",
+      includePreviewMasks: false,
+    })
+    expect(result.ellipse).not.toBeNull()
+    const ellipse = result.ellipse!
+    expect(
+      Math.hypot(ellipse.center[0] - 409, ellipse.center[1] - 123)
+    ).toBeLessThan(2)
+    expect(Math.abs(ellipse.major - 20)).toBeLessThan(3)
+    expect(Math.abs(ellipse.minor - minor)).toBeLessThan(3)
+    expect(Math.abs(Math.sin(ellipse.angle - angle))).toBeLessThan(0.15)
+  }
+)
+test.each([360, 174])(
+  "reacquires a faint narrow pupil in a %d px high region",
+  (height) => {
+    const width = 640
+    const cropped = height < 360
+    const center: Point = [170, cropped ? 90 : 296]
+    const gray = Uint8Array.from({ length: width * height }, (_, index) => {
+      const x = index % width
+      const y = Math.floor(index / width)
+      if (x > 510) return 0
+      const dx = x - center[0]
+      const dy = y - center[1]
+      const u = dx * 0.97 + dy * 0.24
+      const v = -dx * 0.24 + dy * 0.97
+      const radius = Math.hypot(u / 27, v / 9)
+      const pupil = Math.max(0, Math.min(1, (1.27 - radius) / 0.55))
+      const shadow = 29 * Math.exp(-(((dy - 0.23 * dx + 8) / 32) ** 2))
+      return Math.round((cropped ? 85 : 55) - shadow - 15 * pupil)
+    })
+    const result = detectSpatialPupil(cv, gray, width, height, 0, {
+      frameShortSide: 360,
+      trackingAnchor: {
+        center: [111, center[1] - 33],
+        major: 29,
+        minor: 18,
+        angle: 0.9,
+        confidence: 0.95,
+      },
+      trackingAnchorConfirmed: true,
+      previousAgeMs: 800,
+      pupilIntensity: cropped ? 48 : 18,
+      includePreviewMasks: false,
+    })
+    expect(result.ellipse).not.toBeNull()
+    const ellipse = result.ellipse!
+    expect(
+      Math.hypot(ellipse.center[0] - center[0], ellipse.center[1] - center[1])
+    ).toBeLessThan(4)
+    expect(Math.abs(ellipse.major - 27)).toBeLessThan(6)
+    expect(Math.abs(ellipse.minor - 9)).toBeLessThan(4)
+  }
+)
+test.each([
+  { intensity: 50, center: [213, 38], angle: 0.17, moved: false },
+  { intensity: 92, center: [213, 38], angle: 0.17, moved: false },
+  { intensity: 50, center: [342, 104], angle: 0.38, moved: true },
+  { intensity: 92, center: [342, 104], angle: 0.38, moved: true },
+])(
+  "recovers a soft off-axis pupil at $center with intensity $intensity",
+  ({ intensity, center, angle, moved }) => {
+    const width = 432
+    const height = 214
+    const c = Math.cos(angle)
+    const s = Math.sin(angle)
+    const previous: Ellipse = {
+      center: [center[0] - 17, center[1] - 7],
+      major: 29,
+      minor: 20,
+      angle,
+      confidence: 0.95,
+    }
+    const gray = Uint8Array.from({ length: width * height }, (_, index) => {
+      const x = (index % width) - center[0]
+      const y = Math.floor(index / width) - center[1]
+      const radius = Math.hypot((x * c + y * s) / 28, (-x * s + y * c) / 10)
+      const rim = Math.max(0, Math.min(1, (radius - 0.57) / 0.86))
+      return Math.round(
+        intensity +
+          16 * rim +
+          Math.max(-7, y * 0.35) -
+          Math.max(0, x - 145) * 0.17
+      )
+    })
+    const result = detectSpatialPupil(
+      cv,
+      gray,
+      width,
+      height,
+      intensity === 92 ? -2 : 0,
+      {
+        frameShortSide: 480,
+        trackingAnchor: previous,
+        trackingAnchorConfirmed: true,
+        previous: moved ? previous : null,
+        previousAgeMs: moved ? 34 : 850,
+        previousShapeAgeMs: moved ? 34 : 850,
+        pupilIntensity: intensity,
+        includePreviewMasks: false,
+      }
+    )
+    expect(result.ellipse).not.toBeNull()
+    const ellipse = result.ellipse!
+    expect(
+      Math.hypot(ellipse.center[0] - center[0], ellipse.center[1] - center[1])
+    ).toBeLessThan(4)
+    expect(Math.abs(ellipse.major - 28)).toBeLessThan(4)
+    expect(Math.abs(ellipse.minor - 10)).toBeLessThan(3)
+    expect(result.previews[result.selected]?.label).toBe("Soft rim recovery")
+  }
+)
+test.each([3, 18])(
+  "measures a faint rim from current pixels after a %d px shift",
+  (shift) => {
+    const width = 423
+    const height = 214
+    const center: Point = [221, 104]
+    const previous: Ellipse = {
+      center: [center[0] + shift, center[1] - 3],
+      major: 29,
+      minor: 21,
+      angle: 0.14,
+      confidence: 0.96,
+    }
+    const gray = Uint8Array.from({ length: width * height }, (_, index) => {
+      const x = (index % width) - center[0]
+      const y = Math.floor(index / width) - center[1]
+      const c = Math.cos(0.1)
+      const s = Math.sin(0.1)
+      const radius = Math.hypot((x * c + y * s) / 28, (-x * s + y * c) / 20)
+      const edge = Math.max(0, Math.min(1, 0.5 + (radius - 1) / 0.65))
+      return Math.round(
+        121 + 12 * edge + Math.max(-7, y * 0.38) - Math.max(0, x - 120) * 0.12
+      )
+    })
+    const detect = (image: Uint8Array) =>
+      detectSpatialPupil(cv, image, width, height, -2, {
+        frameShortSide: 480,
+        trackingAnchor: previous,
+        previous,
+        trackingAnchorConfirmed: true,
+        previousAgeMs: 34,
+        previousShapeAgeMs: 34,
+        pupilIntensity: 121,
+        includePreviewMasks: false,
+      })
+    const fit = detect(gray)
+    expect(fit.ellipse).not.toBeNull()
+    const ellipse = fit.ellipse!
+    expect(
+      Math.hypot(ellipse.center[0] - center[0], ellipse.center[1] - center[1])
+    ).toBeLessThan(3)
+    expect(Math.abs(ellipse.major - 28)).toBeLessThan(3)
+    expect(detect(new Uint8Array(gray.length).fill(121)).ellipse).toBeNull()
+  }
+)
+test.each([
+  { center: [47, 40] as Point, verticalShift: -2 },
+  { center: [179, 144] as Point, verticalShift: 1 },
+])(
+  "keeps an accurate pupil fit when the rim softens near $center",
+  ({ center, verticalShift }) => {
+    const width = 240
+    const height = 180
+    const major = 23
+    const minor = 13
+    const angle = 0.4
+    const c = Math.cos(angle)
+    const s = Math.sin(angle)
+    const previous = {
+      center: [center[0] - 1, center[1] - verticalShift] as Point,
+      major,
+      minor,
+      angle,
+      confidence: 0.95,
+    }
+    const detect = (pupilVisible: boolean) => {
+      const gray = Uint8Array.from({ length: width * height }, (_, index) => {
+        const x = (index % width) - center[0]
+        const y = Math.floor(index / width) - center[1]
+        const radius = Math.hypot(
+          (c * x + s * y) / major,
+          (c * y - s * x) / minor
+        )
+        const edge = Math.min(1, Math.max(0, 0.5 + (radius - 1) / 0.42))
+        const lash = y < -9 && y > -15 && Math.abs(x + 5) < 23 ? -13 : 0
+        const shade =
+          Math.min(8, Math.max(-8, y * 0.22)) +
+          3 * Math.sin(x * 0.14 + y * 0.08)
+        const glint = (x - 4) ** 2 + (y + 4) ** 2 < 9 ? 50 : 0
+        return Math.round(
+          42 + 16 * (pupilVisible ? edge : 1) + lash + shade + glint
+        )
+      })
+      return detectSpatialPupil(cv, gray, width, height, 0, {
+        previous,
+        previousAgeMs: 33,
+        previousShapeAgeMs: 33,
+        trackingAnchor: previous,
+        trackingAnchorConfirmed: true,
+        pupilIntensity: 44,
+        includePreviewMasks: false,
+      }).ellipse
+    }
+    const ellipse = detect(true)
+    expect(ellipse).not.toBeNull()
+    expect(
+      Math.hypot(ellipse!.center[0] - center[0], ellipse!.center[1] - center[1])
+    ).toBeLessThan(1)
+    expect(Math.abs(ellipse!.major - major)).toBeLessThan(1)
+    expect(Math.abs(ellipse!.minor - minor)).toBeLessThan(1)
+    expect(detect(false)).toBeNull()
+  }
+)
+test("near-eye low-light recovery measures a diffuse rim without admitting an absent pupil", () => {
+  const width = 240,
+    height = 180
+  const center: Point = [120, 90]
+  const previous: Ellipse = {
+    center: [119, 89],
+    major: 26,
+    minor: 18,
+    angle: 0.35,
+    confidence: 0.95,
+  }
+  const image = (visible: boolean) =>
+    Uint8Array.from({ length: width * height }, (_, i) => {
+      const x = (i % width) - center[0],
+        y = Math.floor(i / width) - center[1]
+      const c = Math.cos(previous.angle),
+        s = Math.sin(previous.angle)
+      const radius = Math.hypot((c * x + s * y) / 26, (c * y - s * x) / 18)
+      // Smooth defocus with a derivative peak at the actual pupil boundary.
+      const edge = 0.5 + 0.5 * Math.tanh(((radius - 1) * 2) / 0.7)
+      const shade = Math.max(-2, Math.min(2, y * 0.025))
+      const glint = (x - 4) ** 2 + (y + 4) ** 2 < 4 ? 90 : 0
+      const lash = y < -28 && y > -32 && Math.abs(x) < 40 ? -20 : 0
+      return Math.round(35 + 12 * (visible ? edge : 1) + shade + glint + lash)
+    })
+  const options = {
+    previous,
+    previousAgeMs: 33,
+    previousShapeAgeMs: 33,
+    trackingAnchor: previous,
+    trackingAnchorConfirmed: true,
+    pupilIntensity: 35,
+    includePreviewMasks: false,
+    lowLightTracking: true,
+  }
+  const fit = detectSpatialPupil(cv, image(true), width, height, 0, options)
+  expect(
+    detectSpatialPupil(cv, image(true), width, height, 0, {
+      ...options,
+      lowLightTracking: false,
+    }).ellipse
+  ).toBeNull()
+  expect(fit.ellipse).not.toBeNull()
+  expect(
+    Math.hypot(fit.ellipse!.center[0] - 120, fit.ellipse!.center[1] - 90)
+  ).toBeLessThan(1.5)
+  expect(Math.abs(fit.ellipse!.major - 26)).toBeLessThan(1.5)
+  expect(Math.abs(fit.ellipse!.minor - 18)).toBeLessThan(1.5)
+  expect(
+    detectSpatialPupil(cv, image(false), width, height, 0, options).ellipse
+  ).toBeNull()
+})
+function noisyDimPupil(center: Point, phase = 0, visible = true) {
+  return Uint8Array.from({ length: 240 * 180 }, (_, i) => {
+    const x = i % 240
+    const y = Math.floor(i / 240)
+    const radius = Math.hypot((x - center[0]) / 26, (y - center[1]) / 15)
+    const edge = 0.5 + 0.5 * Math.tanh((radius - 1) / 0.15)
+    const noise =
+      1.7 * Math.sin(x * 1.3 + y * 0.8 + phase) +
+      1.5 * Math.cos(x * 0.7 - y * 1.1 - phase)
+    return Math.round(36 + 8 * (visible ? edge : 1) + noise)
+  })
+}
+const dimPupilAnchor: Ellipse = {
+  center: [115, 90],
+  major: 26,
+  minor: 15,
+  angle: 0,
+  confidence: 0.95,
+}
+function reflectionRecoveryFrame(
+  reflection: "inside" | "outside" | "broad" | "ring" | "none",
+  pupilVisible = true
+) {
+  return Uint8Array.from({ length: 320 * 180 }, (_, index) => {
+    const x = index % 320
+    const y = Math.floor(index / 320)
+    const oldRadius = Math.hypot((x - 95) / 20, (y - 90) / 12)
+    const pupilRadius = Math.hypot((x - 190) / 20, (y - 90) / 12)
+    const edge = (radius: number) => 0.5 + 0.5 * Math.tanh((radius - 1) / 0.15)
+    const glintX = reflection === "outside" ? 214 : 194
+    const glintRadius = Math.hypot(x - glintX, y - 95)
+    if (
+      ((reflection === "inside" || reflection === "outside") &&
+        glintRadius < 2) ||
+      (reflection === "broad" &&
+        Math.abs(x - glintX) < 12 &&
+        Math.abs(y - 95) < 12) ||
+      (reflection === "ring" && Math.abs(glintRadius - 8) < 0.6)
+    ) {
+      return 230
+    }
+    const noise =
+      1.7 * Math.sin(x * 1.3 + y * 0.8) + 1.5 * Math.cos(x * 0.7 - y * 1.1)
+    return Math.round(
+      125 +
+        Math.min(
+          8 * edge(oldRadius),
+          pupilVisible ? 12 * edge(pupilRadius) - 4 : 8
+        ) +
+        noise
+    )
+  })
+}
+function detectReflectionRecovery(gray: Uint8Array) {
+  const previous: Ellipse = {
+    center: [95, 90],
+    major: 20,
+    minor: 12,
+    angle: 0,
+    confidence: 0.95,
+  }
+  return detectSpatialPupil(cv, gray, 320, 180, 0, {
+    previous,
+    previousAgeMs: 200,
+    previousShapeAgeMs: 200,
+    trackingAnchor: { ...previous, center: [190, 90] },
+    trackingAnchorConfirmed: true,
+    pupilIntensity: 125,
+    lowLightTracking: true,
+    includePreviewMasks: false,
+  }).ellipse
+}
+test.each(["inside", "outside"] as const)(
+  "a compact reflection %s the pupil supports its measured rim over a faint old-position lookalike",
+  (reflection) => {
+    const ellipse = detectReflectionRecovery(
+      reflectionRecoveryFrame(reflection)
+    )
+    expect(ellipse).not.toBeNull()
+    expect(
+      Math.hypot(ellipse!.center[0] - 190, ellipse!.center[1] - 90)
+    ).toBeLessThan(2)
+    expect(Math.abs(ellipse!.major - 20)).toBeLessThan(2)
+    expect(Math.abs(ellipse!.minor - 12)).toBeLessThan(2)
+  }
+)
+test.each(["none", "broad", "ring"] as const)(
+  "a %s reflection cannot by itself redirect an ambiguous faint track",
+  (reflection) => {
+    const ellipse = detectReflectionRecovery(
+      reflectionRecoveryFrame(reflection)
+    )
+    expect(ellipse).not.toBeNull()
+    expect(
+      Math.hypot(ellipse!.center[0] - 95, ellipse!.center[1] - 90)
+    ).toBeLessThan(2)
+  }
+)
+test("a compact highlight without a pupil rim cannot redirect recovery", () => {
+  const ellipse = detectReflectionRecovery(
+    reflectionRecoveryFrame("inside", false)
+  )
+  expect(ellipse).not.toBeNull()
+  expect(
+    Math.hypot(ellipse!.center[0] - 95, ellipse!.center[1] - 90)
+  ).toBeLessThan(2)
+})
+test("near-eye recovery follows current noisy pupil pixels instead of holding the old center", () => {
+  let previous = dimPupilAnchor
+  for (let frame = 0; frame < 12; frame++) {
+    const center: Point = [118 + frame * 0.8, 88 - frame * 0.25]
+    const result = detectSpatialPupil(
+      cv,
+      noisyDimPupil(center, frame),
+      240,
+      180,
+      0,
+      {
+        lowLightTracking: true,
+        previous,
+        previousAgeMs: 33,
+        trackingAnchor: dimPupilAnchor,
+        trackingAnchorConfirmed: true,
+        pupilIntensity: 36,
+        includePreviewMasks: false,
+      }
+    )
+    expect(result.ellipse).not.toBeNull()
+    expect(
+      Math.hypot(
+        result.ellipse!.center[0] - center[0],
+        result.ellipse!.center[1] - center[1]
+      )
+    ).toBeLessThan(2)
+    expect(Math.abs(result.ellipse!.major - 26)).toBeLessThan(3)
+    expect(Math.abs(result.ellipse!.minor - 15)).toBeLessThan(3)
+    previous = result.ellipse!
+  }
+})
+test("near-eye recovery reacquires a faint pupil outside its expired position window", () => {
+  const center: Point = [190, 70]
+  const data = noisyDimPupil(center)
+  const options = {
+    previous: null,
+    previousAgeMs: 800,
+    trackingAnchor: dimPupilAnchor,
+    trackingAnchorConfirmed: true,
+    pupilIntensity: 36,
+    includePreviewMasks: false,
+  }
+  expect(detectSpatialPupil(cv, data, 240, 180, 0, options).ellipse).toBeNull()
+  const result = detectSpatialPupil(cv, data, 240, 180, 0, {
+    ...options,
+    lowLightTracking: true,
+  })
+  expect(result.ellipse).not.toBeNull()
+  expect(result.shapeObserved).not.toBe(false)
+  expect(
+    Math.hypot(result.ellipse!.center[0] - 190, result.ellipse!.center[1] - 70)
+  ).toBeLessThan(2)
+})
+test("faint pupil recovery tolerates camera exposure and auto bias without changing the fit", () => {
+  for (const offset of [0, 80, 140]) {
+    for (const bias of [-2, 0]) {
+      const center: Point = [190, 70]
+      const data = noisyDimPupil(center).map((value) => value + offset)
+      const result = detectSpatialPupil(cv, data, 240, 180, bias, {
+        thresholdMode: "auto",
+        lowLightTracking: true,
+        previous: null,
+        previousAgeMs: 800,
+        trackingAnchor: dimPupilAnchor,
+        trackingAnchorConfirmed: true,
+        pupilIntensity: 36 + offset,
+        includePreviewMasks: false,
+      })
+      expect(result.ellipse).not.toBeNull()
+      expect(result.shapeObserved).not.toBe(false)
+      expect(
+        Math.hypot(
+          result.ellipse!.center[0] - 190,
+          result.ellipse!.center[1] - 70
+        )
+      ).toBeLessThan(2)
+      expect(Math.abs(result.ellipse!.major - 26)).toBeLessThan(3)
+      expect(Math.abs(result.ellipse!.minor - 15)).toBeLessThan(3)
+    }
+  }
+})
+test("faint recovery does not jump to a distant lookalike while pupil position is remembered", () => {
+  const previous: Ellipse = { ...dimPupilAnchor, center: [60, 90] }
+  const result = detectSpatialPupil(cv, noisyDimPupil([190, 70]), 240, 180, 0, {
+    lowLightTracking: true,
+    previous,
+    previousAgeMs: 200,
+    trackingAnchor: previous,
+    trackingAnchorConfirmed: true,
+    pupilIntensity: 36,
+    includePreviewMasks: false,
+  })
+  expect(result.ellipse).toBeNull()
+})
+test("a shifted faint pupil measures its narrower current rim after recentering", () => {
+  const data = Uint8Array.from({ length: 240 * 180 }, (_, i) => {
+    const x = i % 240
+    const y = Math.floor(i / 240)
+    const radius = Math.hypot((x - 137) / 26, (y - 90) / 12)
+    const edge = 0.5 + 0.5 * Math.tanh((radius - 1) / 0.18)
+    const noise =
+      1.7 * Math.sin(x * 1.3 + y * 0.8) + 1.5 * Math.cos(x * 0.7 - y * 1.1)
+    return Math.round(36 + 8 * edge + noise)
+  })
+  const anchor: Ellipse = { ...dimPupilAnchor, center: [125, 90] }
+  const result = detectSpatialPupil(cv, data, 240, 180, 0, {
+    lowLightTracking: true,
+    previous: anchor,
+    previousAgeMs: 33,
+    trackingAnchor: anchor,
+    trackingAnchorConfirmed: true,
+    pupilIntensity: 36,
+    includePreviewMasks: false,
+  })
+  expect(result.ellipse).not.toBeNull()
+  expect(result.shapeObserved).not.toBe(false)
+  expect(
+    Math.hypot(result.ellipse!.center[0] - 137, result.ellipse!.center[1] - 90)
+  ).toBeLessThan(3)
+  expect(Math.abs(result.ellipse!.major - 26)).toBeLessThan(2)
+  expect(Math.abs(result.ellipse!.minor - 12)).toBeLessThan(1)
+})
+test("near-eye low-light recovery rejects noise and eyelash bands after the pupil disappears", () => {
+  for (const lash of [false, true]) {
+    const data = noisyDimPupil([115, 90], 0, false)
+    if (lash) {
+      for (let y = 0; y < 180; y++) {
+        for (let x = 0; x < 240; x++) {
+          if (Math.abs(y - 85 - (x - 115) * 0.15) < 2) {
+            data[y * 240 + x] = 30
+          }
+        }
+      }
+    }
+    const result = detectSpatialPupil(cv, data, 240, 180, 0, {
+      lowLightTracking: true,
+      previous: dimPupilAnchor,
+      previousAgeMs: 33,
+      trackingAnchor: dimPupilAnchor,
+      trackingAnchorConfirmed: true,
+      pupilIntensity: 36,
+      includePreviewMasks: false,
+    })
+    expect(result.ellipse).toBeNull()
+  }
+})
+test("a faint pupil can brighten across the image while retaining its measured rim", () => {
+  const data = Uint8Array.from({ length: 240 * 180 }, (_, i) => {
+    const x = i % 240
+    const y = Math.floor(i / 240)
+    const radius = Math.hypot((x - 190) / 26, (y - 70) / 12)
+    const edge = 0.5 + 0.5 * Math.tanh((radius - 1) / 0.15)
+    return Math.round(
+      42 +
+        11 * edge +
+        1.7 * Math.sin(x * 1.3 + y * 0.8) +
+        1.5 * Math.cos(x * 0.7 - y * 1.1)
+    )
+  })
+  const result = detectSpatialPupil(cv, data, 240, 180, 0, {
+    lowLightTracking: true,
+    previous: null,
+    previousAgeMs: 800,
+    trackingAnchor: dimPupilAnchor,
+    trackingAnchorConfirmed: true,
+    pupilIntensity: 36,
+    pupilIntensityLow: 35,
+    includePreviewMasks: false,
+  })
+  expect(result.ellipse).not.toBeNull()
+  expect(
+    Math.hypot(result.ellipse!.center[0] - 190, result.ellipse!.center[1] - 70)
+  ).toBeLessThan(2)
+  expect(Math.abs(result.ellipse!.major - 26)).toBeLessThan(2)
+  expect(Math.abs(result.ellipse!.minor - 12)).toBeLessThan(2)
+})
+test("dim recovery rejects a brighter iris patch even when it has a faint elliptical rim", () => {
+  const data = noisyDimPupil([190, 70]).map((value) => value + 8)
+  const result = detectSpatialPupil(cv, data, 240, 180, 0, {
+    lowLightTracking: true,
+    previous: null,
+    previousAgeMs: 800,
+    trackingAnchor: dimPupilAnchor,
+    trackingAnchorConfirmed: true,
+    pupilIntensity: 36,
+    pupilIntensityLow: 35,
+    includePreviewMasks: false,
+  })
+  expect(result.ellipse).toBeNull()
+})
+test("local contrast correction recovers a faint rim beside glare", () => {
+  const width = 290
+  const height = 156
+  const center: Point = [163, 98]
+  const intensity = 122.1
+  const major = 21.5
+  const minor = 9.65
+  const angle = 0.04
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const previous: Ellipse = {
+    center: [center[0] - 6.3, center[1] - 3.3],
+    major: major * 1.02,
+    minor: minor * 1.02,
+    angle: angle + 0.08,
+    confidence: 0.96,
+  }
+  const gray = Uint8Array.from({ length: width * height }, (_, i) => {
+    const x = (i % width) - center[0]
+    const y = Math.floor(i / width) - center[1]
+    const radius = Math.hypot(
+      (x * cos + y * sin) / major,
+      (-x * sin + y * cos) / minor
+    )
+    const rim = Math.max(0, Math.min(1, 0.5 + (radius - 1) / 1.19))
+    const glare = 66 * Math.exp(-((x - 8.6) ** 2 + (y - 12.3) ** 2) / 24)
+    const shade = 22.2 * (1 - Math.exp(-(((y - 4) / 30) ** 2)))
+    return Math.round(
+      intensity + 18.2 * rim + Math.max(-8, y * 0.325) + glare + shade
+    )
+  })
+  const fit = detectSpatialPupil(cv, gray, width, height, -2, {
+    frameShortSide: 360,
+    trackingAnchor: previous,
+    previous,
+    trackingAnchorConfirmed: true,
+    previousAgeMs: 34,
+    previousShapeAgeMs: 34,
+    pupilIntensity: intensity,
+    includePreviewMasks: false,
+  })
+  expect(fit.ellipse).not.toBeNull()
+  const ellipse = fit.ellipse!
+  expect(
+    Math.hypot(ellipse.center[0] - center[0], ellipse.center[1] - center[1])
+  ).toBeLessThan(3)
+  expect(Math.abs(ellipse.major - major)).toBeLessThan(2)
+})
+test.each([360, 174])(
+  "recovers a dim red-channel pupil in a %d px high region",
+  (height) => {
+    const width = 640
+    const cropped = height < 360
+    const center: Point = [147, cropped ? 30 : 296]
+    const gray = new Uint8Array(width * height)
+    const red = new Uint8Array(gray.length)
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const dx = x - center[0]
+        const dy = (y - center[1]) * (cropped ? -1 : 1)
+        const u = dx * 0.97 + dy * 0.24
+        const v = -dx * 0.24 + dy * 0.97
+        const radius = Math.hypot(u / 27, v / 8)
+        const pupil = Math.max(0, Math.min(1, (1.27 - radius) / 0.55))
+        const shadow = 19 * Math.exp(-(((dy - 0.23 * dx + 8) / 32) ** 2))
+        const index = y * width + x
+        gray[index] = x > 510 ? 0 : Math.round(34 - shadow - 9 * pupil)
+        red[index] = x > 510 ? 0 : Math.round(70 - shadow - 34 * pupil)
+      }
+    }
+    const result = detectSpatialPupil(cv, gray, width, height, 0, {
+      frameShortSide: 360,
+      sampleRed: (x, y) => red[y * width + x],
+      trackingAnchor: {
+        center: [120, cropped ? 63 : 263],
+        major: 29,
+        minor: 18,
+        angle: cropped ? -0.9 : 0.9,
+        confidence: 0.95,
+      },
+      trackingAnchorConfirmed: true,
+      previousAgeMs: 800,
+      pupilIntensity: 10,
+      includePreviewMasks: false,
+    })
+    expect(result.ellipse).not.toBeNull()
+    const ellipse = result.ellipse!
+    expect(
+      Math.hypot(ellipse.center[0] - center[0], ellipse.center[1] - center[1])
+    ).toBeLessThan(4)
+    expect(Math.abs(ellipse.major - 27)).toBeLessThan(5)
+    expect(Math.abs(ellipse.minor - 8)).toBeLessThan(3)
+  }
+)
 test("uniform frames and clipped blobs return no pupil", () => {
   for (const value of [0, 20, 170, 255])
     expect(
@@ -1397,4 +2109,270 @@ test("a source-resolution distant pupil survives mask cleanup in a small eye cro
   expect(
     Math.hypot(result.ellipse!.center[0] - 42, result.ellipse!.center[1] - 18)
   ).toBeLessThan(1)
+})
+
+// 100 x 100 grayscale crop from 23-06-21.mov at 21.90 s (x=276, y=111).
+// Captured before overlay rendering. The pupil is at (70, 49), with glints
+// crossing its interior; the dark lid at (39, 22) is not the pupil.
+// Deflate keeps this real-image regression small and independent of local videos.
+const glareOcclusionPixels = Uint8Array.from(
+  inflateSync(
+    Buffer.from(
+      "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" +
+        "gjk/Pp6P/wNCWnBu",
+      "base64"
+    )
+  )
+)
+const glareOcclusionPrevious: Ellipse = {
+  center: [50.289031982421875, 50.09257507324219],
+  major: 16.3048095703125,
+  minor: 15.045975685119629,
+  angle: 0.055235425746842814,
+  confidence: 0.8524590163934426,
+}
+const glareOcclusionOptions = {
+  lowLightTracking: true,
+  includePreviewMasks: false,
+  frameShortSide: 360,
+  previous: glareOcclusionPrevious,
+  previousAgeMs: 33,
+  previousShapeAgeMs: 33,
+  pupilIntensity: 55,
+  pupilIntensityLow: 52,
+  pupilReflectionLimit: 151.65,
+  trackingAnchor: {
+    ...glareOcclusionPrevious,
+    center: [57.55242919921875, 48.67283630371094] as Point,
+    major: 17.28441013802407,
+    minor: 16.438338163768233,
+    angle: 2.9979432091295184,
+    confidence: 0.9278688524590164,
+  },
+  trackingAnchorConfirmed: true,
+}
+test("a dim pupil split by glints retains its whole shape instead of the upper lid", () => {
+  const result = detectSpatialPupil(
+    cv,
+    glareOcclusionPixels,
+    100,
+    100,
+    0,
+    glareOcclusionOptions
+  )
+  expect(result.ellipse).not.toBeNull()
+  const ellipse = result.ellipse!
+  expect(
+    Math.hypot(ellipse.center[0] - 70, ellipse.center[1] - 49)
+  ).toBeLessThan(3)
+  expect(Math.abs(ellipse.major - 16.3)).toBeLessThan(1)
+  expect(Math.abs(ellipse.minor - 15)).toBeLessThan(1)
+  expect(result.shapeObserved).toBe(false)
+  expect(result.pupilIntensity).toBeUndefined()
+})
+test("compact highlights without a visible pupil cannot keep an occluded track alive", () => {
+  const blank = Uint8Array.from(glareOcclusionPixels, (value) =>
+    value > 180 ? value : 85
+  )
+  const result = detectSpatialPupil(
+    cv,
+    blank,
+    100,
+    100,
+    0,
+    glareOcclusionOptions
+  )
+  expect(result.ellipse).toBeNull()
+})
+test("near-eye glare recovery leaves other tracker clients unchanged", () => {
+  const result = detectSpatialPupil(cv, glareOcclusionPixels, 100, 100, 0, {
+    ...glareOcclusionOptions,
+    lowLightTracking: false,
+  })
+  expect(result.ellipse).toBeNull()
+})
+test("a pupil beside a dark lighting gradient is recovered through a compact glint", () => {
+  const width = 360
+  const height = 480
+  const center: Point = [244, 325]
+  const major = 21
+  const minor = 17
+  const withPupil = new Uint8Array(width * height)
+  const withoutPupil = new Uint8Array(width * height)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const dx = x - center[0]
+      const dy = y - center[1]
+      const radius = Math.hypot(dx / major, dy / minor)
+      const pupilDarkness = 30 / (1 + Math.exp((radius - 1) * 10))
+      const illumination = 29 + 130 / (1 + Math.exp(-(y + 0.14 * x - 251) / 33))
+      const shadow = 28 * Math.exp(-(((dy - 0.19 * dx + 29) / 17) ** 2))
+      const glint = 102 * Math.exp(-((dx + 5) ** 2 + (dy + 2) ** 2) / 12)
+      const value =
+        illumination - shadow + glint + ((17 * x + 29 * y) % 7) * 0.45
+      const index = y * width + x
+      withPupil[index] = Math.min(255, Math.round(value - pupilDarkness))
+      withoutPupil[index] = Math.min(255, Math.round(value))
+    }
+  }
+  const options = {
+    lowLightTracking: true,
+    includePreviewMasks: false,
+    pupilIntensity: 94,
+    trackingAnchorConfirmed: true,
+    trackingAnchor: {
+      center: [287, 272] as Point,
+      major: 22,
+      minor: 16,
+      angle: 0,
+      confidence: 0.95,
+    },
+  }
+
+  const { ellipse, shapeObserved } = detectSpatialPupil(
+    cv,
+    withPupil,
+    width,
+    height,
+    0,
+    options
+  )
+  expect(ellipse).not.toBeNull()
+  expect(shapeObserved).toBe(true)
+  expect(
+    Math.hypot(ellipse!.center[0] - center[0], ellipse!.center[1] - center[1])
+  ).toBeLessThan(2)
+  expect(Math.abs(ellipse!.major - major)).toBeLessThan(3)
+  expect(Math.abs(ellipse!.minor - minor)).toBeLessThan(3)
+  expect(
+    detectSpatialPupil(cv, withoutPupil, width, height, 0, options).ellipse
+  ).toBeNull()
+})
+
+test("local rim recovery fits a glare-split pupil and rejects an oversized shadow", () => {
+  const width = 320
+  const height = 260
+  const center: Point = [210, 168]
+  const pupil = new Uint8Array(width * height)
+  const shadow = new Uint8Array(width * height)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const dx = x - center[0]
+      const dy = y - center[1]
+      const illumination = 28 + 132 / (1 + Math.exp(-(x + 0.3 * y - 166) / 33))
+      const background = illumination + ((17 * x + 29 * y) % 7) * 0.45
+      const reflection =
+        99 * Math.exp(-((dx + 4) ** 2 / 15 + (dy - 5) ** 2 / 20))
+      const pupilDepth =
+        32 / (1 + Math.exp((Math.hypot(dx / 20, dy / 15) - 1) / 0.34))
+      const shadowDepth =
+        24 / (1 + Math.exp((Math.hypot(dx / 26, dy / 22) - 1) / 0.12))
+      pupil[y * width + x] = Math.min(
+        255,
+        Math.round(background - pupilDepth + reflection)
+      )
+      shadow[y * width + x] = Math.round(background - shadowDepth)
+    }
+  }
+  const options = {
+    lowLightTracking: true,
+    includePreviewMasks: false,
+    pupilIntensity: 107,
+    trackingAnchorConfirmed: true,
+    trackingAnchor: {
+      center: [104, 120] as Point,
+      major: 18,
+      minor: 13,
+      angle: 0,
+      confidence: 0.95,
+    },
+  }
+  const result = detectSpatialPupil(cv, pupil, width, height, 0, options)
+  expect(result.ellipse).not.toBeNull()
+  const ellipse = result.ellipse!
+  expect(
+    Math.hypot(ellipse.center[0] - center[0], ellipse.center[1] - center[1])
+  ).toBeLessThan(4)
+  expect(Math.abs(ellipse.major - 20)).toBeLessThan(3)
+  expect(Math.abs(ellipse.minor - 15)).toBeLessThan(3)
+  expect(
+    detectSpatialPupil(cv, shadow, width, height, 0, options).ellipse
+  ).toBeNull()
 })

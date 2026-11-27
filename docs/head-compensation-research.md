@@ -1,6 +1,6 @@
 # Head compensation: research and implementation
 
-**Current status, 9 October 2026:** consumer head-motion accuracy is still unproven, and the reported physical drift is not solved by passing fixture tests. The [latest architecture audit](#head-compensation-architecture-audit--2026-10-09) distinguishes confirmed software repairs from the measured geometry and estimator work still required. Earlier implementation entries are history, not a production accuracy claim.
+**Current status, 14 November 2026:** the [latest compensation investigation](#compensation-investigation--14-november-2026) fixes near-eye pose units and expands remote motion calibration, with regression coverage and replay of three downloaded IR diagnostic archives. Physical accuracy after these changes is still unmeasured. Earlier implementation entries are history, not a production accuracy claim.
 
 The [forward stability review](#forward-stability--2026-10-09) supersedes the
 mistaken baseline rollback. The newer remote route is active; origin/v3 is a
@@ -1592,3 +1592,225 @@ failures. Lint, type checking, production build, changed-source formatting and d
 the credential-pattern scan found no matches in 40 changed/untracked files.
 Independent review's corner-texture and skipped-face findings were reproduced
 in tests before their fixes and passed afterward. Work stays uncommitted on `v3`.
+
+## Compensation investigation — 14 November 2026
+
+Kate reported drift during translation, rotation and distance changes in remote
+IR, RGB and near-eye screen tracking. This investigation found a concrete near-eye
+coordinate defect and insufficient remote calibration evidence. It did not find
+evidence supporting a blanket horizontal sign reversal. A preview mirror and a
+camera-to-screen transform are distinct operations; changing every horizontal
+sign without reproducing the failure would also reverse currently correct gaze.
+
+### Evidence from the downloaded archives
+
+The three `gazecore-ir-calibration-*.zip` files in Downloads contain target labels,
+observations and saved models. The numbers below replay each saved model on its
+own recorded observations, with error measured in that export's viewport pixels.
+The stationary check has 90 readings in each archive. The motion holds contain
+48, 48 and 68 usable readings respectively, all at the center.
+
+| Archive timestamp (UTC) | Stationary check RMS | Earlier head-hold replay RMS |
+| --- | ---: | ---: |
+| 2026-11-06 21:31:15 | 136.98 px | 849.12 px |
+| 2026-11-06 22:33:14 | 179.92 px | 573.46 px |
+| 2026-11-10 21:20:23 | 62.24 px | 496.04 px |
+
+The latest saved model has no accepted residual, joint-motion or sphere model.
+Its successful post-head spatial refinement improved stationary performance;
+that does not establish compensation. The head figure above is retrospective
+replay of an earlier capture, not a new independent head-motion accuracy test.
+These are three sessions, not a controlled before/after comparison of this patch.
+
+Exploratory feature/ridge fits and a more heavily weighted motion fit improved
+some center-motion scores while worsening the latest reserved stationary check.
+They were rejected. None of those experimental estimators was installed in the
+application. Reusing these recordings to compare alternatives makes this an
+exploratory analysis; a fresh recording is required for an improvement claim.
+The archives do not provide stable, illuminator-identified paired reflections
+for a calibrated dual-illuminator PCCR reconstruction.
+
+Reproduction scripts, candidate scores and verification logs are kept in
+`~/Desktop/Codex-projects/gaze-compensation-2026-11-13/`. Source ZIPs are unchanged.
+
+### Implemented corrections
+
+1. **Near-eye pose units.** MediaPipe's face transform contains a similarity
+   transform `[sR | t]`. The reader normalized rotation but kept translation in
+   the scaled units. It now uses `R` and `t/s` together, preserving the projected
+   canonical face geometry. Equivalent transforms previously fabricated lateral
+   and depth motion; regression tests now produce zero relative motion while
+   preserving real translation, depth and rotation. A separate ray/plane fixture
+   reproduces peripheral drift under a scale change. Head-enabled screen profiles
+   use `near-eye-head-v2`, so old profiles remain stored but require recalibration.
+   This fixes coordinate consistency, not metric camera calibration.
+2. **Remote motion evidence.** The live pass now holds five labeled targets for
+   at least 12 seconds each: center and four positions at 25%/75% of the viewport.
+   The peripheral positions differ from the existing accuracy-check corners.
+   Each hold must include measurable motion in the supported axes. Close-up IR
+   has no face-rotation estimate, so its required axes are image X/Y and apparent
+   scale. Full-face captures also require yaw, pitch and roll. An incomplete or
+   timed-out pass retains the prior model and diagnostics. The adaptive state
+   transition repeats qualification after invalid-frame filtering, independently
+   of the UI. Legacy center-only data remains replayable through the fitters.
+3. **Residual estimation.** Pose and gaze residuals are centered separately
+   within each fixation before fitting. Different static gaze biases and resting
+   head poses at different targets cannot masquerade as motion slopes. The fit
+   still anchors correction at the spatial calibration pose and bounds
+   extrapolation. Retry candidates must improve both the current correction and
+   the uncorrected baseline enough to satisfy the persisted model contract.
+4. **Candidate acceptance.** Temporal folds are formed within each motion target.
+   Every block must avoid harm, rather than letting an average center score hide
+   a bad peripheral hold. The empirical fit must also preserve aggregate spatial
+   cross-validation error and gaze response. Its neutral spatial per-target
+   bound remains the existing absolute bound; it is not a guarantee that every
+   neutral location improves. The IR sphere fitter trains on the spatial grid
+   plus an unlabeled center-motion hold, cross-validates center time blocks, and
+   checks the final model against every peripheral motion block. This preserves
+   the existing 3D route without treating several gaze targets as one fixation.
+5. **Capture robustness and cost.** Availability and continuity are qualified
+   before fitting. Interruptions are handled per target. At most 600 evenly
+   spaced frames, including hold endpoints, enter motion fitting; the complete
+   attempt log remains available for export. High-FPS captures therefore do not
+   exceed profile limits or scale fitting cost with every camera frame.
+
+Movement spans do not prove independent excitation of all six axes. The existing
+identifiable-motion basis still excludes unsupported directions. Learned local
+compensation does not establish accuracy at arbitrary head poses or depths.
+The existing smoothing filter was retained: increased smoothing would not
+repair the persistent target offset and can increase interaction delay.
+
+### Research basis and the remaining hardware gap
+
+- [MediaPipe's Procrustes implementation](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/tasks/cc/vision/face_geometry/libs/procrustes_solver.cc)
+  estimates rotation, scale and translation. Its
+  [geometry pipeline](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/tasks/cc/vision/face_geometry/libs/geometry_pipeline.cc)
+  applies that transform to canonical face coordinates. The normalization above
+  follows projection equivalence; it does not identify the real lens intrinsics.
+- [Guestrin and Eizenman, 2006](https://pubmed.ncbi.nlm.nih.gov/16761839/)
+  analyze remote pupil/corneal-reflection geometry. Multiple light sources can
+  support free-head estimation with appropriate calibration; simply adding IR
+  illumination to a face-landmark regression does not implement that geometry.
+  Pupil/glint localization and the eye model remain important error sources.
+- [Tobii's calibration description](https://help.tobii.com/hc/en-us/articles/360023794433-How-does-the-calibration-work)
+  uses corneal reflections and personal eye characteristics. Its
+  [Eye Tracker 5 description](https://help.tobii.com/hc/en-us/articles/360008926158-Your-Eye-Tracker-5)
+  specifies a custom optical sensor sampling at 133 Hz. The latest supplied
+  export reports 15 fps; this limits temporal responsiveness independently of
+  coordinate correctness. No Eye Tracker 5 angular-accuracy specification is
+  inferred from other Tobii products.
+- [Feit et al., 2017](https://www.microsoft.com/en-us/research/wp-content/uploads/2017/01/everyday_eyetracking.pdf)
+  discuss practical variation in gaze accuracy/precision and filtering tradeoffs.
+  [Tobii's quality methodology](https://www.tobii.com/resource-center/data-quality)
+  evaluates head position, illumination and gaze region as separate conditions.
+  These motivate raw per-target error, jitter and availability measurements,
+  rather than judging only the appearance of a smoothed dot.
+
+For a measured next result, recalibrate each tracker with the new flow and run
+the separate accuracy check. Record fresh fixed-target holds with translation,
+turn/nod/roll and distance changes, including peripheral locations not used for
+motion fitting. Compare raw RMS/mean/p95 error, within-target jitter, output
+availability and delay under the same camera/display/lighting conditions. Convert
+pixel error to visual angle only when screen dimensions and viewing distance are
+known. Establishing commercial parity additionally needs measured camera/display
+geometry and reliable per-eye pupil/reflection tracking; this patch does not
+claim those measurements or parity.
+
+### Verification for this change
+
+- 148 focused tests across nine files passed, including the full remote flow,
+  sphere-model activation/retry, signed pose transforms, profile compatibility,
+  incomplete capture, close-up IR, high-FPS capture and residual persistence.
+  The tests use synthetic geometry/observations; they are not wearer accuracy tests.
+- TypeScript, the production build, changed-source ESLint and `git diff --check`
+  passed. No new runtime dependency was introduced.
+- The complete frontend run reported 1,351 passing tests and nine failures in
+  existing camera source-control tests. Those failures query the old
+  `Network stream` selector while the unchanged control exposes
+  `MJPEG / video stream URL`. The complete repository lint run reported 23 errors
+  outside the source paths changed for this compensation work. Neither full-suite
+  testing nor repository-wide lint is reported as passing.
+- No fresh camera session, device accuracy comparison, commit, push or deployment
+  was performed. Recalibration is required before measuring the new behavior.
+
+## Fresh low-desk IR capture, 14 November 2026
+
+The new `gazecore-ir-calibration-2026-11-13T19-00-03-234Z.zip` was captured
+after the compensation changes above. The separate result JSON and subsequent
+screen-coordinate recording share the same frozen calibration. The supplied
+12 November scene heatmap predates this session and is not its accuracy evidence.
+The camera must remain low on the desk; raising it is not an assumed solution.
+
+### Measured failure
+
+The 1600 × 1080, approximately 15 fps recording contains 162 spatial readings,
+882 head attempts, 90 refinement readings and 90 independent validation readings.
+At a 1360 × 535 CSS-pixel viewport, validation RMS is 163.07 px, p95 is
+276.28 px and fixation jitter is 57.22 px. All five targets exceed their quality
+limits. `accuracyVerified` is false. The two top targets, at normalized Y=0.12,
+map to mean Y values of 0.495 and 0.497. Horizontal direction is correct, so a
+simple left/right mirroring change does not explain this failure.
+
+The head capture qualifies: 577 retained readings span all six measured axes
+across five targets. Nevertheless, no correction is accepted. Sphere fitting
+hits visual-axis pitch bounds; joint fitting improves motion but fails held-out
+spatial targets; and a bounded residual cannot repair the much larger baseline
+error. Refinement also fails its held-out fitting checks. Replaying the current
+entry points reproduces the saved spatial coefficients within 2e-13 and the
+validation metrics within floating-point roundoff. Rejected compensation is
+therefore not a missing UI transition or a replay discrepancy.
+
+The live trace has 62 usable in-screen readings out of 148. Other readings
+comprise 21 detector rejections, 24 outside calibrated pose support and 41
+off-screen despite supported pose. The later 166-row recording has 48 usable
+rows; its generic reasons and lack of target labels do not identify each loss
+or establish gaze error during free viewing. The displayed cursor places
+off-screen predictions at the edge as a hint; raw validation remains unbounded.
+
+### Tests of alternative mappings
+
+Existing raw/head-plane/camera-plane fits score better on the initial grid but
+produce 2529–2888 px RMS on the separate validation. Six lower-complexity
+joint controls fail spatial holdouts. Twelve prespecified Gaussian kernel
+ridge candidates also fail the combined spatial and temporal-motion criteria;
+their selection never uses the independent validation. These results do not
+justify relaxing acceptance thresholds or promoting a new estimator.
+
+Pixel inspection shows genuine pupil movement and changing eye references.
+The small vertical displacement left after reference subtraction is noisy;
+subpixel changes can create over 100 px of screen movement in the saved map.
+Seven head-capture readings also accept a small bright patch as a pupil. A
+synthetic-only photometric fix was rejected when it missed the false detections
+in matched real-frame replay. Detector changes must be checked on both fresh
+pixels and genuine bright-pupil/foreshortened-eye controls.
+
+The local reproduction scripts, matched video frames and detailed findings are
+under `~/Desktop/Codex-projects/remote-quality-2026-11-14/ir-capture-analysis/`.
+This session does not demonstrate improved independent accuracy or Tobii parity.
+
+### Applied reliability changes and final verification
+
+- Raw RGB feature calibration now uses the same complete-target accuracy and
+  jitter checks as appearance personalization before replacing a working neural
+  mapping. A better average cannot hide a substantially worse corner.
+- An empty sampled RGB eye strip produces no gaze or embedding and does not run
+  neural inference. Valid and partly padded crops retain their original pixels.
+- Video replay uses the presented frame timestamp instead of the advancing
+  playback clock, including queued callbacks after pause. Paused seeks retain a
+  no-callback fallback, and repeated frames do not advance temporal history.
+- Validation explicitly distinguishes prediction availability from accuracy.
+  Results retain the rejected-head-compensation status after validation. Remote
+  recording exports preserve detector, mapping, pose-support and off-screen
+  failure reasons without changing recording eligibility or heatmap gaps.
+- Experimental IR reflection filters were reverted. No replacement IR detector
+  or screen mapping from this investigation was promoted. The low-desk capture's
+  reported accuracy therefore remains the measured baseline above.
+
+The final frontend run has 1365 passing tests and nine pre-existing camera-source
+control failures, with their names and complete output in the local
+`ir-capture-analysis/final-frontend-tests.txt`. Full frontend TypeScript,
+production build, lint for the changed source files and `git diff --check` pass.
+An independent review found a duplicate-frame-on-pause case; its regression test
+failed before correction and passes with the presented-frame timestamp fix.
+The local application on port 4001 responds with HTTP 200. No commit, push,
+external deployment, device-accuracy claim or new model download was made.

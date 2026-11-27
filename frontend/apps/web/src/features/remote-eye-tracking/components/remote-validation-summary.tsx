@@ -56,7 +56,7 @@ export function RemoteValidationSummary({
           <p className={`remote-muted ${RemoteMutedStyles}`}>
             {validation.targetCount} targets · {validation.sampleCount} samples
             {validation.validFraction !== undefined &&
-              ` · ${(validation.validFraction * 100).toFixed(0)}% output`}
+              ` · ${(validation.validFraction * 100).toFixed(0)}% of attempts produced a prediction`}
           </p>
         </>
       )}

@@ -8,6 +8,17 @@ import {
 import type { Calibration } from "./calibration.types"
 import type { BinocularMapping } from "./calibration-mapping.types"
 
+export function screenProfileFeatureVersion(
+  binocular: boolean,
+  headEnabled: boolean
+): string {
+  if (binocular) {
+    return "near-eye-binocular-v1"
+  }
+  // Earlier head profiles were fitted on unnormalized MediaPipe translation.
+  return headEnabled ? "near-eye-head-v2" : "near-eye-v1"
+}
+
 export function isBinocularMapping(value: unknown): value is BinocularMapping {
   return (
     isRecord(value) &&
@@ -16,6 +27,7 @@ export function isBinocularMapping(value: unknown): value is BinocularMapping {
       "mean",
       "scale",
       "denominator",
+      "reference",
       "secondEyeAlignment",
     ]) &&
     isMatrix(value.coefficients, 2, 5) &&
@@ -23,7 +35,12 @@ export function isBinocularMapping(value: unknown): value is BinocularMapping {
     isVector(value.mean, 4) &&
     isVector(value.scale, 4) &&
     value.scale.every((scale) => scale > 0) &&
-    (value.denominator === undefined || isVector(value.denominator, 2))
+    (value.denominator === undefined || isVector(value.denominator, 2)) &&
+    (value.reference === undefined ||
+      (isRecord(value.reference) &&
+        hasOnlyKeys(value.reference, ["first", "second"]) &&
+        isVector(value.reference.first, 2) &&
+        isVector(value.reference.second, 2)))
   )
 }
 

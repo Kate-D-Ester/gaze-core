@@ -9,6 +9,8 @@ import type {
   RemoteMode,
 } from "./remote-eye-tracking.types"
 
+export type HeadCaptureInterval = { first: number; last: number }
+
 export type AdaptiveCalibrationFailure = {
   fitIssue: BasePointFitIssue
   targets: Point[]

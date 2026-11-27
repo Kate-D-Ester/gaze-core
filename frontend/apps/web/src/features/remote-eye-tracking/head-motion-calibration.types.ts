@@ -1,5 +1,7 @@
 import type { CalibrationSample, Point } from "./remote-eye-tracking.types"
 
+export type MotionTargetSample = { target: Point }
+
 export type RemoteMotionHold = {
   samples: CalibrationSample[]
   observedAxes: number[]
@@ -25,6 +27,7 @@ export type RemoteHeadCorrection = {
 }
 
 export type HeadResidualSample = {
+  target: Point
   pose: number[]
   residual: Point
   timestamp: number

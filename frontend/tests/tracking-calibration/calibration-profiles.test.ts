@@ -8,6 +8,12 @@ import type {
   CalibrationContext,
   CalibrationProfile,
 } from "../../apps/web/src/features/tracking-calibration/calibration-profiles.types"
+import { fitCalibration } from "../../apps/web/src/features/eye-tracking/calibration"
+import {
+  screenProfileFeatureVersion,
+  screenProfileModel,
+} from "../../apps/web/src/features/eye-tracking/calibration-profile-adapter"
+import { fixtureCalibrationSamples } from "../eye-tracking/head-motion-fixture"
 const context: CalibrationContext = {
   version: 1,
   tracker: "screen",
@@ -111,6 +117,29 @@ test("incompatible cameras, features, dimensions, orientation and spaces require
       { ...context, cameraIdentity: "" }
     ).compatible
   ).toBe(false)
+})
+test("old head profiles stay in storage but require a fit in the normalized pose units", () => {
+  const store = storage()
+  const calibration = fitCalibration(fixtureCalibrationSamples())!
+  expect(calibration.headCompensation).toBeDefined()
+  const headContext = { ...context, setupKey: "front-camera" }
+  const previous = {
+    ...profile,
+    context: headContext,
+    payload: { kind: "screen", model: screenProfileModel(calibration) },
+  } as const
+  saveCalibrationProfile(previous, store)
+  const current = {
+    ...headContext,
+    featureVersion: screenProfileFeatureVersion(false, true),
+  }
+  expect(readCalibrationProfiles(store).profiles).toEqual([previous])
+  expect(
+    checkCalibrationCompatibility(previous.context, current).compatible
+  ).toBe(false)
+  expect(checkCalibrationCompatibility(current, current).compatible).toBe(true)
+  expect(screenProfileFeatureVersion(false, false)).toBe("near-eye-v1")
+  expect(screenProfileFeatureVersion(true, false)).toBe("near-eye-binocular-v1")
 })
 test("storage failures leave the existing profile intact", () => {
   const store = storage()

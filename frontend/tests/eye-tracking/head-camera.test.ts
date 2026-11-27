@@ -199,6 +199,78 @@ test("stalled camera video expires the last face pose", async () => {
   expect(states.at(-1)?.pose).toBeNull()
 })
 
+test("the front camera submits each presented frame once at its capture time", async () => {
+  const prototype = HTMLVideoElement.prototype
+  const request = Object.getOwnPropertyDescriptor(
+    prototype,
+    "requestVideoFrameCallback"
+  )
+  const cancel = Object.getOwnPropertyDescriptor(
+    prototype,
+    "cancelVideoFrameCallback"
+  )
+  let callback: VideoFrameRequestCallback
+  let playhead = 0
+  Object.defineProperty(prototype, "currentTime", {
+    configurable: true,
+    get: () => playhead,
+  })
+  Object.defineProperty(prototype, "requestVideoFrameCallback", {
+    configurable: true,
+    value: (next: VideoFrameRequestCallback) => {
+      callback = next
+      return 1
+    },
+  })
+  Object.defineProperty(prototype, "cancelVideoFrameCallback", {
+    configurable: true,
+    value: () => {},
+  })
+  const present = (presentedFrames: number, captureTime: number) => {
+    callback!(now, {
+      presentedFrames,
+      captureTime,
+      mediaTime: 0,
+      presentationTime: now,
+    } as VideoFrameCallbackMetadata)
+  }
+  try {
+    await camera.start("front-camera")
+    const worker = workers[0]
+    worker.respond({ type: "ready" })
+    const times = () =>
+      worker.requests.flatMap((request) =>
+        request.type === "frame" ? [request.timestamp] : []
+      )
+    now = 100
+    present(1, 92)
+    scheduler.tick()
+    await Promise.resolve()
+    expect(times()).toEqual([92])
+    worker.respond({ type: "pose", pose: null })
+
+    now = 200
+    playhead = 0.1
+    scheduler.tick()
+    await Promise.resolve()
+    expect(times()).toEqual([92])
+
+    now = 220
+    present(2, 210)
+    scheduler.tick()
+    await Promise.resolve()
+    expect(times()).toEqual([92, 210])
+  } finally {
+    camera.stop()
+    if (request)
+      Object.defineProperty(prototype, "requestVideoFrameCallback", request)
+    else Reflect.deleteProperty(prototype, "requestVideoFrameCallback")
+    if (cancel)
+      Object.defineProperty(prototype, "cancelVideoFrameCallback", cancel)
+    else Reflect.deleteProperty(prototype, "cancelVideoFrameCallback")
+  }
+})
+
 test("a worker failure releases camera resources and ignores later messages", async () => {
   await camera.start("front-camera")
   const worker = workers[0]

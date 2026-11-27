@@ -85,7 +85,7 @@ function isValidSettings(
     value.radiusMm <= 16
   )
 }
-function parseSavedPreferences(
+export function parseSavedPreferences(
   format: TrackerFormat,
   value: unknown
 ): SavedTrackerPreferences | null {

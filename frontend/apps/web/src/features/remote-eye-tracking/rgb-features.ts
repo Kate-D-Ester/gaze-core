@@ -120,7 +120,7 @@ export function inspectRgbFace(
       (ix * dx + iy * dy) / eyeWidth,
       (-ix * dy + iy * dx) / eyeWidth
     )
-    eyes.push({ center, radius })
+    eyes.push({ center, radius, reticleRadius: eyeWidth / 2 })
     eyeReferences.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])
     quality = Math.min(
       quality,
@@ -462,8 +462,12 @@ export function extractRgbEyePatch(
   frame: RgbPixels,
   landmarks: Point[]
 ): RgbPixels {
-  return sampleRgbEyePatch(
+  const patch = sampleRgbEyePatch(
     frame,
     createRgbEyePatchPlan(frame.width, frame.height, landmarks)
   )
+  if (!patch) {
+    throw new Error("Eye patch is outside the camera frame")
+  }
+  return patch
 }

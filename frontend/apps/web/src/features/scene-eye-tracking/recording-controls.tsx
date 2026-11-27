@@ -1,5 +1,5 @@
+import { exportHeatmapVideo } from "./heatmap-video"
 import {
-  ChartNoAxesCombined,
   Download,
   FileJson,
   FileSpreadsheet,
@@ -32,7 +32,10 @@ import {
   SceneRecordingStyles,
 } from "../tracking-ui/scene-styles"
 import { download } from "./download"
-import { heatmapCanvas } from "./heatmap"
+import { HeatmapControls } from "./heatmap-controls"
+import { HeatmapHistory } from "../gaze-recording/heatmap-history"
+import { preserveActiveHeatmap } from "../gaze-recording/heatmap-archive"
+import type { HeatmapRange } from "./heatmap.types"
 import { MAX_FRAME_AGE_MS } from "./calibration"
 import type {
   RecordingControlsProps,
@@ -203,10 +206,26 @@ export function RecordingControls({
   }, [camera, tracker, state, preview])
   const [heatmapUrl, setHeatmapUrl] = useState<string | null>(null)
   const [exportError, setExportError] = useState("")
+  const [exportingHeatmap, setExportingHeatmap] = useState(false)
+  const [recordingClock, setRecordingClock] = useState(0)
   const recording = useSyncExternalStore(
     recorder.subscribe,
     recorder.getSnapshot
   )
+  useEffect(() => {
+    if (!recording.recording) {
+      return
+    }
+    const timer = window.setInterval(
+      () => setRecordingClock(performance.now()),
+      250
+    )
+    return () => clearInterval(timer)
+  }, [recording.recording])
+  const recordingDuration =
+    recording.recording && recording.log
+      ? Math.max(recording.elapsedMs, recordingClock - recording.log.startedAt)
+      : recording.elapsedMs
   let recordDisabledReason = ""
   if (recording.finalizing) {
     recordDisabledReason = "Wait for the previous recording to finish saving."
@@ -244,7 +263,13 @@ export function RecordingControls({
   useEffect(() => {
     recorder.observeHand(hand)
   }, [recorder, hand])
-  useEffect(() => () => recorder.dispose(), [recorder])
+  useEffect(
+    () => () => {
+      void preserveActiveHeatmap(recorder, "scene").catch(() => undefined)
+      recorder.dispose()
+    },
+    [recorder]
+  )
   useEffect(() => {
     if (!recording.recording) {
       return
@@ -340,27 +365,23 @@ export function RecordingControls({
       camera.rawCanvas
     )
   }
-  async function heatmap() {
+  async function heatmap(range: HeatmapRange, includePreview: boolean) {
+    const log = recording.log
+    const video = recording.sceneVideo
+    if (!log || !video) {return}
     try {
-      const log = recording.log
-      const background = recording.background
-      if (!log || !background) {
-        return
-      }
-      const canvas = heatmapCanvas(log.measurements, background)
-      const blob = await new Promise<Blob>((resolve, reject) =>
-        canvas.toBlob(
-          (value) =>
-            value ? resolve(value) : reject(new Error("PNG export failed.")),
-          "image/png"
-        )
-      )
-      setHeatmapUrl(URL.createObjectURL(blob))
-      download(blob, "scene-gaze-heatmap.png")
+      setExportError("")
+      setExportingHeatmap(true)
+      const blob = await exportHeatmapVideo({
+        video: video.blob, samples: log.measurements, range, startedAt: log.startedAt,
+        videoStartOffsetMs: video.startedAt - log.startedAt, includePreview,
+      })
+      setHeatmapUrl((previous) => { if (previous) {URL.revokeObjectURL(previous);} return URL.createObjectURL(blob) })
+      download(blob, `scene-gaze-heatmap.${blob.type.startsWith("video/mp4") ? "mp4" : "webm"}`)
     } catch (error) {
-      setExportError(
-        error instanceof Error ? error.message : "Unable to export the heatmap."
-      )
+      setExportError(error instanceof Error ? error.message : "Unable to export the heatmap video.")
+    } finally {
+      setExportingHeatmap(false)
     }
   }
   let recordLabel = recording.log ? "New recording" : "Record"
@@ -401,7 +422,7 @@ export function RecordingControls({
       {recording.recording ? (
         <>
           <p role="status">
-            {Math.floor(recording.elapsedMs / 1000)}s ·{" "}
+            {Math.floor(recordingDuration / 1000)}s ·{" "}
             {recording.log?.measurements.length ?? 0} samples
           </p>
           <button
@@ -478,16 +499,6 @@ export function RecordingControls({
             <FileJson size={16} aria-hidden="true" /> JSON
           </button>
           <button
-            className={`eye-button ${EyeButtonStyles} secondary`}
-            disabled={
-              !recording.background ||
-              !recording.log.measurements.some((m) => m.valid)
-            }
-            onClick={() => void heatmap()}
-          >
-            <ChartNoAxesCombined size={16} aria-hidden="true" /> Heatmap
-          </button>
-          <button
             className={`eye-text-button ${EyeTextButtonStyles}`}
             onClick={() => {
               recorder.clear()
@@ -498,12 +509,40 @@ export function RecordingControls({
           </button>
         </div>
       )}
+      {recording.log && !recording.finalizing && (
+        <p className="text-xs opacity-70">
+          Heat maps use scene-image coordinates; camera movement is not
+          compensated.
+        </p>
+      )}
+      {recording.log && !recording.finalizing && (
+        <HeatmapControls
+          key={recording.log.startedAt}
+          startedAt={recording.log.startedAt}
+          durationMs={recordingDuration}
+          disabled={
+            !recording.log.measurements.some((m) => m.valid) ||
+            !recording.sceneVideo
+          }
+          previewAvailable={recording.log.measurements.some((m) => m.preview)}
+          disabledForPreview={!recording.sceneVideo}
+          busy={exportingHeatmap}
+          label="Heatmap video"
+          onExport={(range, includePreview) => void heatmap(range, includePreview)}
+        />
+      )}
+      <HeatmapHistory
+        kind="scene"
+        log={recording.log}
+        background={recording.background}
+        ready={!recording.recording && !recording.finalizing}
+        fallbackWidth={camera.latest?.width ?? 640}
+        fallbackHeight={camera.latest?.height ?? 480}
+      />
+      {exportingHeatmap && <p role="status" className="text-xs">Rendering video in real time. Keep this tab open.</p>}
       {heatmapUrl && (
         <figure className={`scene-heatmap ${SceneHeatmapStyles}`}>
-          <img
-            src={heatmapUrl}
-            alt="Accumulated dwell-weighted gaze density in scene camera coordinates"
-          />
+          <video src={heatmapUrl} controls aria-label="Scene gaze heatmap video" />
         </figure>
       )}
     </div>

@@ -3,6 +3,13 @@ import {
   buildRgbFeatures,
   inspectRgbFace,
 } from "../../apps/web/src/features/remote-eye-tracking/rgb-features"
+import { REMOTE_HEAD_HOLD } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
+import { REMOTE_HEAD_TARGETS } from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
+import {
+  SCREEN_CAPTURE_SETTLE_MS,
+  SCREEN_TARGET_POP_MS,
+  SCREEN_TARGET_TIMEOUT_MS,
+} from "../../apps/web/src/features/tracking-calibration/screen-calibration-protocol"
 import { face } from "./face-fixture"
 import { RemoteCaptureRecorder } from "../../apps/web/src/features/remote-eye-tracking/live-trace"
 import type { RemoteCaptureSnapshot } from "../../apps/web/src/features/remote-eye-tracking/live-trace.types"
@@ -20,6 +27,18 @@ const { createRoot } =
   await import("../../apps/web/node_modules/react-dom/client")
 const { RemoteEyeTrackingPage } =
   await import("../../apps/web/src/screens/remote-eye-tracking-page")
+
+const TICK_MS = 100
+const HEAD_MOTION_FRAMES =
+  REMOTE_HEAD_TARGETS.length *
+    Math.ceil(
+      (SCREEN_CAPTURE_SETTLE_MS +
+        REMOTE_HEAD_HOLD.minimumDurationMs +
+        SCREEN_TARGET_POP_MS) /
+        TICK_MS
+    ) +
+  20
+const STATIONARY_HEAD_FRAMES = Math.ceil(SCREEN_TARGET_TIMEOUT_MS / TICK_MS) + 2
 
 function captureBoundary() {
   // The browser recorder and archive have separate tests. Drive the same
@@ -298,26 +317,26 @@ test.each([
         const target = dot
           ? [parseFloat(dot.style.left) / 100, parseFloat(dot.style.top) / 100]
           : [0.5, 0.5]
-        let head = 0
-        if (
+        const movingHead =
           !irRefinement &&
           collectHeadMotion &&
           host
             .querySelector(".remote-calibration")
             ?.textContent?.includes("Head compensation")
-        ) {
-          head = Math.sin(clock / 230) * 0.08
-        } else if (movedOutsideCheckedPose) {
-          head = 0.045
-        }
+        const phase = clock / 500
+        const head = movingHead
+          ? Math.sin(phase) * 0.08
+          : movedOutsideCheckedPose
+            ? 0.045
+            : 0
         const pose = {
           kind: "face" as const,
           yaw: head,
-          pitch: 0,
-          roll: 0,
-          x: 0.5 + head,
-          y: 0.5,
-          scale: 0.2,
+          pitch: movingHead ? 0.05 * Math.cos(phase) : 0,
+          roll: movingHead ? 0.05 * Math.sin(2 * phase) : 0,
+          x: 0.5 + (movingHead ? 0.055 * Math.cos(2 * phase) : head),
+          y: 0.5 + (movingHead ? 0.035 * Math.sin(3 * phase) : 0),
+          scale: 0.2 * Math.exp(movingHead ? 0.07 * Math.cos(3 * phase) : 0),
         }
         const basePoint: [number, number] | null =
           networkReadings && !missingBasePoint
@@ -448,7 +467,7 @@ test.each([
       globalThis.Worker = TestWorker as unknown as typeof Worker
       const tick = async () =>
         act(async () => {
-          clock += 100
+          clock += TICK_MS
           const queued = [...frames]
           frames.clear()
           for (const [, cb] of queued) cb(clock)
@@ -541,7 +560,8 @@ test.each([
       let canceledValidationPrompt = false
       for (
         let i = 0;
-        i < 650 && host.querySelector(".remote-calibration");
+        i < 650 + HEAD_MOTION_FRAMES &&
+        host.querySelector(".remote-calibration");
         i++
       ) {
         await tick()
@@ -575,6 +595,7 @@ test.each([
         }
       }
       expect(validationPromptShown).toBe(true)
+      expect(Boolean(host.querySelector(".remote-calibration"))).toBe(false)
       targetBounds?.mockRestore()
       expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
         "Results"
@@ -599,6 +620,14 @@ test.each([
           ...(includeHeadMovement ? ["head"] : []),
           ...(cancelValidationPrompt ? [] : ["validation"]),
         ])
+        if (includeHeadMovement) {
+          const motionTargets = recorder.targets
+            .filter(
+              ({ phase, status }) => phase === "head" && status === "visible"
+            )
+            .map(({ target }) => target)
+          expect(motionTargets).toEqual(REMOTE_HEAD_TARGETS)
+        }
         if (cancelValidationPrompt) {
           await click("Discard")
           expect(recorder.archive).not.toHaveBeenCalled()
@@ -741,6 +770,7 @@ test.each([
       expect(liveReading.screenPoint).toEqual(initialResult.screenPosition)
       expect(host.textContent).toContain("Mean target error")
       expect(host.textContent).toContain("5 targets")
+      expect(host.textContent).not.toContain("Head compensation was not learned")
       if (cameraId === "fixture-webcam-head") {
         await click("3. Calibrate")
         await act(async () =>
@@ -782,7 +812,8 @@ test.each([
       await click("Learn head correction")
       for (
         let frame = 0;
-        frame < 150 && host.querySelector(".remote-calibration");
+        frame < STATIONARY_HEAD_FRAMES &&
+        host.querySelector(".remote-calibration");
         frame++
       ) {
         const target = host.querySelector<HTMLElement>(".remote-target")
@@ -792,7 +823,7 @@ test.each([
         }
         await tick()
       }
-      expect(host.querySelector(".remote-calibration")).toBeNull()
+      expect(Boolean(host.querySelector(".remote-calibration"))).toBe(false)
       expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
         "Results"
       )
@@ -815,7 +846,8 @@ test.each([
         await click("Learn head correction")
         for (
           let frame = 0;
-          frame < 150 && host.querySelector(".remote-calibration");
+          frame < HEAD_MOTION_FRAMES &&
+          host.querySelector(".remote-calibration");
           frame++
         ) {
           await tick()
@@ -832,11 +864,20 @@ test.each([
       }
       gazeError = 0.15
       await click("Validate adjustment")
+      expect(host.querySelector(".remote-calibration")?.textContent).toContain(
+        "Accuracy is reported after all targets"
+      )
       await click("Continue")
       for (let i = 0; i < 450 && host.querySelector(".remote-calibration"); i++)
         await tick()
       expect(host.querySelector(".remote-calibration")).toBeNull()
       expect(host.textContent).toContain("Unverified preview")
+      expect(host.textContent).toContain("100% of attempts produced a prediction")
+      if (includeHeadMovement) {
+        expect(host.textContent).not.toContain("Head compensation was not learned")
+      } else {
+        expect(host.textContent).toContain("Head compensation was not learned")
+      }
       expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
         "Results"
       )
@@ -938,7 +979,8 @@ test.each([
         await click("Learn head correction")
         for (
           let frame = 0;
-          frame < 150 && host.querySelector(".remote-calibration");
+          frame < STATIONARY_HEAD_FRAMES &&
+          host.querySelector(".remote-calibration");
           frame++
         )
           await tick()
@@ -951,7 +993,8 @@ test.each([
         await click("Learn head correction")
         for (
           let frame = 0;
-          frame < 150 && host.querySelector(".remote-calibration");
+          frame < HEAD_MOTION_FRAMES &&
+          host.querySelector(".remote-calibration");
           frame++
         )
           await tick()
@@ -1159,5 +1202,5 @@ test.each([
       }
     }
   },
-  15000
+  30000
 )

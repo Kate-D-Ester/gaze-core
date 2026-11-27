@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from "bun:test"
 import { TrackingEngine } from "../../apps/web/src/features/eye-tracking/engine"
 import { loadOpenCv } from "../../apps/web/src/features/eye-tracking/opencv"
 import { EyeModelEstimator } from "../../apps/web/src/features/eye-tracking/eye-model"
+import { PupilPreview } from "../../apps/web/src/features/eye-tracking/pupil-preview"
 import type {
   Ellipse,
   FrameSettings,
@@ -22,6 +23,117 @@ const observations = () =>
       confidence: 0.99,
     }
   })
+test("the camera outline smooths axes across the half-turn angle boundary", () => {
+  const filter = new PupilPreview()
+  const first: Ellipse = {
+    center: [160, 120],
+    major: 22,
+    minor: 12,
+    angle: 0.03,
+    confidence: 0.95,
+  }
+  filter.update(first, 0)
+  const measured = { ...first, major: 24, minor: 13, angle: Math.PI - 0.03 }
+  const outline = filter.update(measured, 1000 / 30)!
+  expect(outline.major).toBeGreaterThan(first.major)
+  expect(outline.major).toBeLessThan(measured.major)
+  expect(outline.minor).toBeGreaterThan(first.minor)
+  expect(outline.minor).toBeLessThan(measured.minor)
+  expect(Math.abs(outline.angle)).toBeLessThan(0.03)
+  expect(filter.update(measured, 250)).toEqual(measured)
+})
+test("a brief detection gap keeps outline smoothing but never draws an unmeasured pupil", () => {
+  const filter = new PupilPreview()
+  const first: Ellipse = {
+    center: [160, 120],
+    major: 26,
+    minor: 15,
+    angle: 0,
+    confidence: 0.9,
+  }
+  filter.update(first, 0)
+  expect(filter.update(null, 1000 / 30)).toBeUndefined()
+  const measured = { ...first, major: 28, minor: 17 }
+  const recovered = filter.update(measured, 2000 / 30)!
+  expect(recovered.major).toBeGreaterThan(26)
+  expect(recovered.major).toBeLessThan(28)
+  expect(recovered.minor).toBeGreaterThan(15)
+  expect(recovered.minor).toBeLessThan(17)
+  expect(filter.update(null, 300)).toBeUndefined()
+  expect(filter.update(first, 333)).toEqual(first)
+  filter.reset()
+  expect(filter.update(measured, 366)).toEqual(measured)
+})
+test("small center noise does not weaken shape smoothing", () => {
+  const first: Ellipse = {
+    center: [160, 120],
+    major: 26,
+    minor: 15,
+    angle: 0,
+    confidence: 0.9,
+  }
+  const fixed = new PupilPreview()
+  const moving = new PupilPreview()
+  fixed.update(first, 0)
+  moving.update(first, 0)
+  const measured = { ...first, major: 28, minor: 17 }
+  const expected = fixed.update(measured, 1000 / 30)!
+  const jitter = moving.update({ ...measured, center: [162, 120] }, 1000 / 30)!
+  expect(jitter.major).toBeCloseTo(expected.major, 8)
+  expect(jitter.minor).toBeCloseTo(expected.minor, 8)
+  expect(Math.abs(jitter.center[0] - 162)).toBeLessThanOrEqual(1.25)
+  expect(Math.abs(jitter.major - measured.major)).toBeLessThanOrEqual(2)
+  const saccade = { ...measured, center: [200, 150] as Point, angle: 0.4 }
+  expect(moving.update(saccade, 2000 / 30)).toEqual(saccade)
+})
+test("a saved spatial model projects fresh gaze without a new model sweep", () => {
+  engine.reset()
+  const frameSize = { width: 320, height: 240 }
+  const rgba = new Uint8ClampedArray(frameSize.width * frameSize.height * 4)
+  for (let y = 0; y < frameSize.height; y++) {
+    for (let x = 0; x < frameSize.width; x++) {
+      const i = (y * frameSize.width + x) * 4
+      const shade = ((x - 156) / 19) ** 2 + ((y - 118) / 14) ** 2 < 1 ? 30 : 160
+      rgba.fill(shade, i, i + 3)
+      rgba[i + 3] = 255
+    }
+  }
+  const saved = {
+    center: [160, 120] as Point,
+    radius: 95,
+    ready: true,
+    samples: 48,
+    residual: 0.7,
+    coverage: 0.75,
+  }
+  const settings: FrameSettings = {
+    format: "spatial",
+    roi: { x: 60, y: 40, width: 200, height: 160 },
+    thresholdMode: "auto",
+    threshold: 0,
+    fov: 45,
+    radiusMm: 12,
+    corners: null,
+    locked: true,
+  }
+  const restored = engine.process(rgba, 320, 240, settings, 1, 0, false, saved)
+  expect(restored.model).toEqual(saved)
+  expect(restored.roi).toEqual(settings.roi)
+  expect(restored.gaze).not.toBeNull()
+  expect(
+    engine.process(
+      rgba,
+      320,
+      240,
+      { ...settings, locked: false },
+      2,
+      34,
+      false,
+      saved
+    ).model
+  ).toBeNull()
+})
+
 test("model requires diverse observations and freezes only a ready fit", () => {
   const estimator = new EyeModelEstimator()
   for (let i = 0; i < 100; i++) estimator.observe(observations()[0], 320, 240)
@@ -171,16 +283,23 @@ test("spatial association confirms initial jumps and immediately follows establi
   expect(jump.gaze).toBeNull()
   const recovered = engine.process(image(103, 120), 320, 240, settings, 3, 80)
   expect(recovered.detection.ellipse!.center[0]).toBeCloseTo(103, 0)
-  expect(
-    engine.process(image(240, 150), 320, 240, settings, 4, 120).detection
-      .ellipse!.center[0]
-  ).toBeCloseTo(240, 0)
+  const saccade = engine.process(image(240, 150), 320, 240, settings, 4, 120)
+  expect(saccade.detection.ellipse!.center[0]).toBeCloseTo(240, 0)
+  expect(saccade.previewEllipse?.center).toEqual(
+    saccade.detection.ellipse?.center
+  )
   const moved = engine.process(image(240, 150), 320, 240, settings, 5, 160)
   expect(moved.detection.ellipse!.center[0]).toBeCloseTo(240, 0)
+  const jitter = engine.process(image(241, 150), 320, 240, settings, 6, 193)
+  expect(jitter.previewEllipse!.center[0]).toBeGreaterThan(240)
+  expect(jitter.previewEllipse!.center[0]).toBeLessThan(
+    jitter.detection.ellipse!.center[0]
+  )
   const blank = new Uint8ClampedArray(320 * 240 * 4).fill(185)
-  const lost = engine.process(blank, 320, 240, settings, 6, 200)
+  const lost = engine.process(blank, 320, 240, settings, 7, 226)
   expect(lost.gaze).toBeNull()
   expect(lost.detection.ellipse).toBeNull()
+  expect(lost.previewEllipse).toBeUndefined()
 })
 
 test("a tracked, mildly occluded pupil keeps valid gaze and a stable center", () => {

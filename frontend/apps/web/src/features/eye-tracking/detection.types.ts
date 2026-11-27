@@ -11,8 +11,15 @@ export type CvOwnedObject = {
 
 export type PupilDetectionOptions = {
   thresholdMode?: "auto" | "manual"
+  /** Near-eye IR opt-in; other tracker clients keep the existing recovery behavior. */
+  lowLightTracking?: boolean
+  /** Borrow the current ROI's red channel for very dark pupil recovery. */
+  sampleRed?: (x: number, y: number) => number
+  /** Short side of the camera frame before the eye region is cropped. */
+  frameShortSide?: number
   expectedCenter?: Point
   /** Hard anatomical bounds apply before candidate ranking and to temporal recovery. */
+  minRadius?: number
   maxRadius?: number
   centerRadius?: number
   /** Current visible eye opening; exclude lids, canthi and skin candidates. */
@@ -33,6 +40,11 @@ export type PupilDetectionOptions = {
   trackingAnchorConfirmed?: boolean
   previousSelected?: number
   includePreviewMasks?: boolean
+}
+
+export type LocalPupilRecoveryOptions = {
+  sampleRed?: PupilDetectionOptions["sampleRed"]
+  unevenLight?: { recent: Ellipse | null }
 }
 
 export type PupilBoundaryEvidence = {

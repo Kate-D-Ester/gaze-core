@@ -1,4 +1,8 @@
-import type { FrameSettings, TrackingFrame } from "./eye-tracking.types"
+import type {
+  EyeModel,
+  FrameSettings,
+  TrackingFrame,
+} from "./eye-tracking.types"
 
 export type WorkerRequest = {
   type: "frame"
@@ -10,6 +14,7 @@ export type WorkerRequest = {
   timestamp: number
   generation: number
   includePreviewMasks?: boolean
+  restoredModel?: EyeModel
 }
 
 export type WorkerResponse =

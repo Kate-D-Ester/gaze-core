@@ -16,8 +16,8 @@ test("exports the raw pupil for each eye and safely quotes CSV values", () => {
 
 test("renders heatmaps in the same rotated and mirrored coordinates as the scene", async () => {
   const { binocularHeatmapSvg } = await import("../src/domain/binocular/export")
-  const svg = binocularHeatmapSvg([{ valid: true, gaze: [0.25, 0.75] }], { width: 640, height: 480 }, { rotation: 90, mirrorX: true, mirrorY: false }, "abc")
+  const svg = binocularHeatmapSvg([{ elapsedMs: 0, valid: true, gaze: [0.25, 0.75] }, { elapsedMs: 100, valid: true, gaze: [0.25, 0.75] }], { width: 640, height: 480 }, { rotation: 90, mirrorX: true, mirrorY: false }, "abc")
   expect(svg).toContain('viewBox="0 0 480 640"')
   expect(svg).toContain('translate(240 320) scale(-1 1) rotate(90)')
-  expect(svg).toContain('cx="120" cy="480"')
+  expect(svg).toContain('data-heatmap-cell="30,120"')
 })

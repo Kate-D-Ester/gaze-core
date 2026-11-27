@@ -13,7 +13,7 @@ export type ProfileControlsController = {
   canLoad: boolean
   canSave: boolean
   load: (id: string) => void
-  save: (name: string, profileId?: string) => boolean
+  save: (name: string, profileId?: string) => boolean | Promise<boolean>
   clearError?: () => void
   remove: () => void
 }

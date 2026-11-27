@@ -68,27 +68,36 @@ export function useSceneSession(
   identity: string,
   secondTracker?: TrackerController
 ) {
-  const [session] = useState(() => new SceneSession(readCalibrationMethod()))
+  const [session] = useState(
+    () =>
+      new SceneSession(readCalibrationMethod(), 2_000, {
+        allowEarlyHandLock: true,
+      })
+  )
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot)
   const binocular = !!secondTracker
   const secondFrame = secondTracker?.frame
   const secondLocked = secondTracker?.settings.locked
+  const secondTransform = secondTracker?.transform
   const pairing = useRef({
     synchronizer: new BinocularFrameSynchronizer(),
     previousId: null as number | null,
+    previousIssue: null as string | null,
     sequence: 0,
   })
   useEffect(() => {
     session.setCameraOrientation({
       eye: tracker.transform,
+      secondEye: secondTransform,
       scene: camera.getSnapshot().transform,
     })
-  }, [session, tracker.transform, camera, identity])
+  }, [session, tracker.transform, secondTransform, camera, identity])
   useEffect(() => {
     session.invalidate()
     session.setBinocular(binocular)
     pairing.current.synchronizer = new BinocularFrameSynchronizer()
     pairing.current.previousId = null
+    pairing.current.previousIssue = null
   }, [session, identity, binocular])
   useEffect(() => {
     const frame = tracker.frame
@@ -105,22 +114,38 @@ export function useSceneSession(
           ? candidate
           : null
       const id = pair?.id ?? null
-      if (capture.previousId !== id) {
+      let issue = null
+      let timestamp = now
+      if (!pair) {
+        const left = sceneEyeEvidence(frame, tracker.settings.locked, now)
+        const right = sceneEyeEvidence(secondFrame ?? null, !!secondLocked, now)
+        const leftTime = left.observation?.timestamp ?? now
+        const rightTime = right.observation?.timestamp ?? now
+        // Loss and recovery must use the same clock. Worker delivery time
+        // can be later than the capture time of the next valid pair.
+        if (!right.ready && left.ready) {
+          issue = `Right eye · ${right.hint}`
+          timestamp = rightTime
+        } else if (!left.ready && right.ready) {
+          issue = `Left eye · ${left.hint}`
+          timestamp = leftTime
+        } else {
+          issue = "Waiting for fresh, synchronized readings from both eyes."
+          timestamp = Math.min(leftTime, rightTime)
+        }
+      }
+      if (capture.previousId !== id || capture.previousIssue !== issue) {
         capture.previousId = id
+        capture.previousIssue = issue
         session.addEye(
           {
-            timestamp: now,
+            timestamp: Number.isFinite(timestamp) ? timestamp : now,
             confidence: 0,
             feature: null,
             ...pair,
             id: ++capture.sequence,
             valid: !!pair,
-            ...(pair
-              ? {}
-              : {
-                  reason:
-                    "Waiting for fresh, synchronized readings from both eyes.",
-                }),
+            ...(issue ? { reason: issue } : {}),
           },
           now
         )

@@ -43,7 +43,7 @@ export type RemoteObservation = {
   feature: number[] | null
   quality: number
   reason: string | null
-  eyes: { center: Point; radius: number }[]
+  eyes: { center: Point; radius: number; reticleRadius?: number }[]
   /** Measured IR eye crops and reflections for setup feedback. */
   eyeRegions?: Rect[]
   glints?: Point[]

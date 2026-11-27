@@ -10,7 +10,7 @@ export type HeadPoseMeasurement = {
 export type HeadPose = {
   id: number
   timestamp: number
-  /** Canonical-face units, estimated by MediaPipe; these are not measured distances. */
+  /** MediaPipe translation divided by the fitted similarity scale, in canonical-face units. */
   position: Vector3
   /** Pitch, yaw, roll in radians, after the configured input camera orientation. */
   rotation: Vector3

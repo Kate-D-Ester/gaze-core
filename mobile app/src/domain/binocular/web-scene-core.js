@@ -42,6 +42,7 @@ __export(exports_binocular_web_entry, {
   BINOCULAR_CALIBRATION_TARGETS: () => BINOCULAR_CALIBRATION_TARGETS,
   BinocularFrameSynchronizer: () => BinocularFrameSynchronizer,
   CALIBRATION_TARGETS: () => CALIBRATION_TARGETS,
+  FIVE_POINT_CALIBRATION_TARGETS: () => FIVE_POINT_CALIBRATION_TARGETS,
   MAX_CALIBRATION_POINT_ERROR: () => MAX_CALIBRATION_POINT_ERROR,
   MAX_CALIBRATION_RMS: () => MAX_CALIBRATION_RMS,
   MAX_EYE_MOVEMENT_RAD: () => MAX_EYE_MOVEMENT_RAD,
@@ -54,6 +55,7 @@ __export(exports_binocular_web_entry, {
   VALIDATION_TARGETS: () => VALIDATION_TARGETS,
   canUseSceneCalibration: () => canUseSceneCalibration,
   collectPair: () => collectPair,
+  compactSceneCalibration: () => compactSceneCalibration,
   createCollector: () => createCollector,
   eyeEvidenceIssue: () => eyeEvidenceIssue,
   fingertipReferenceDistance: () => fingertipReferenceDistance,
@@ -362,15 +364,32 @@ function binocularFeatures(first, second) {
     first[1] - second[1]
   ];
 }
+function centerGaze(feature, reference) {
+  const [x, y] = feature;
+  const [centerX, centerY] = reference;
+  const horizontal = Math.hypot(centerX, 1);
+  const length = Math.hypot(centerX, centerY, 1);
+  const xz = x * centerX + 1;
+  const forward = (xz + y * centerY) / length;
+  if (!Number.isFinite(forward) || forward <= 0.05) {
+    return null;
+  }
+  return [
+    (x - centerX) / (horizontal * forward),
+    (horizontal * y - centerY * xz / horizontal) / (length * forward)
+  ];
+}
 function mapBinocularGaze(model, first, second) {
   if (!second) {
     return null;
   }
-  const aligned = applyAffineMapping(model.secondEyeAlignment, second);
-  if (!aligned) {
+  const left = model.reference ? centerGaze(first, model.reference.first) : first;
+  const right = model.reference ? centerGaze(second, model.reference.second) : second;
+  const aligned = right && applyAffineMapping(model.secondEyeAlignment, right);
+  if (!left || !aligned) {
     return null;
   }
-  const features = binocularFeatures(first, aligned).map((value, axis) => (value - model.mean[axis]) / model.scale[axis]);
+  const features = binocularFeatures(left, aligned).map((value, axis) => (value - model.mean[axis]) / model.scale[axis]);
   const row = [1, ...features];
   const divisor = model.denominator ? 1 + model.denominator[0] * features[2] + model.denominator[1] * features[3] : 1;
   if (!Number.isFinite(divisor) || divisor < 0.25) {
@@ -379,7 +398,7 @@ function mapBinocularGaze(model, first, second) {
   const result = [0, 1].map((axis) => model.coefficients[axis].reduce((sum, value, i) => sum + value * row[i], 0) / divisor);
   return result.every(Number.isFinite) ? result : null;
 }
-function solveBinocularMapping(samples, secondEyeAlignment, projective) {
+function solveBinocularMapping(samples, secondEyeAlignment, mode) {
   const features = samples.map(({ feature, secondEye }) => {
     const aligned = applyAffineMapping(secondEyeAlignment, secondEye);
     return aligned && binocularFeatures(feature, aligned);
@@ -394,8 +413,20 @@ function solveBinocularMapping(samples, secondEyeAlignment, projective) {
     ...feature.map((value, axis) => (value - mean[axis]) / scale[axis])
   ]);
   const targets = samples.map(({ target }) => target);
+  if (mode === "fixed-distance") {
+    const fit = fitScreenCoordinates(rows.map((row) => row.slice(0, 3)), targets);
+    if (!fit) {
+      return null;
+    }
+    return {
+      coefficients: [[...fit[0], 0, 0], [...fit[1], 0, 0]],
+      mean,
+      scale,
+      secondEyeAlignment
+    };
+  }
   const penalty = Math.sqrt(samples.length) * 0.005;
-  if (!projective) {
+  if (mode === "affine") {
     for (const index of [1, 2, 3, 4]) {
       rows.push(Array.from({ length: 5 }, (_, axis) => axis === index ? penalty : 0));
       targets.push([0, 0]);
@@ -433,10 +464,15 @@ function solveBinocularMapping(samples, secondEyeAlignment, projective) {
     denominator: [solution[10], solution[11]]
   };
 }
-function fitBinocularMapping(samples, groups, requireDepthVariation = false, extraSamples = [], extraGroup = "") {
-  const gridSize = 9;
+function fitBinocularMapping(samples, groups, {
+  fixedDistance = false,
+  requireDepthVariation = false,
+  extraSamples = [],
+  centerGroup = ""
+} = {}) {
+  const gridSize = fixedDistance ? 5 : 9;
   const locations = [...new Set(groups)];
-  if (samples.length !== groups.length || locations.length !== gridSize || samples.length !== gridSize && samples.length !== 2 * gridSize || new Set(groups.slice(0, gridSize)).size !== gridSize || samples.length === 2 * gridSize && new Set(groups.slice(gridSize)).size !== gridSize || [...samples, ...extraSamples].some(({ feature, secondEye, target }) => !secondEye || ![...feature, ...secondEye, ...target].every(Number.isFinite)) || !fitAffineMapping(samples)) {
+  if (samples.length !== groups.length || locations.length !== gridSize || samples.length !== gridSize && (fixedDistance || samples.length !== 2 * gridSize) || new Set(groups.slice(0, gridSize)).size !== gridSize || samples.length === 2 * gridSize && new Set(groups.slice(gridSize)).size !== gridSize || [...samples, ...extraSamples].some(({ feature, secondEye, target }) => !secondEye || ![...feature, ...secondEye, ...target].every(Number.isFinite)) || !fitAffineMapping(samples)) {
     return null;
   }
   const near = samples.slice(0, gridSize);
@@ -474,18 +510,41 @@ function fitBinocularMapping(samples, groups, requireDepthVariation = false, ext
     return point ? Math.hypot(point[0] - target[0], point[1] - target[1]) : Infinity;
   });
   const rms = (errors) => Math.sqrt(errors.reduce((sum, error) => sum + error ** 2, 0) / errors.length);
-  const fit = (projective) => {
-    const mapping = solveBinocularMapping([...samples, ...extraSamples], alignment, projective);
+  const center = samples[groups.indexOf(centerGroup)];
+  const fit = (mode, centerAxes = false) => {
+    const solve = (training, alignmentSamples) => {
+      if (!centerAxes) {
+        const transform = align(alignmentSamples);
+        return transform && solveBinocularMapping(training, transform, mode);
+      }
+      const mean = (eye) => [0, 1].map((axis) => training.reduce((sum, sample) => sum + sample[eye][axis], 0) / training.length);
+      const anchor = training.includes(center) ? center : undefined;
+      const reference = {
+        first: anchor?.feature ?? mean("feature"),
+        second: anchor?.secondEye ?? mean("secondEye")
+      };
+      const centered = training.map(({ feature, secondEye, target }) => {
+        const first = centerGaze(feature, reference.first);
+        const second = centerGaze(secondEye, reference.second);
+        return first && second && { feature: first, secondEye: second, target };
+      });
+      if (!centered.every((sample) => sample !== null)) {
+        return null;
+      }
+      const transform = align(centered);
+      const mapping = transform && solveBinocularMapping(centered, transform, mode);
+      return mapping && { ...mapping, reference };
+    };
+    const mapping = solve([...samples, ...extraSamples], near);
     if (!mapping) {
       return null;
     }
     const training = errors(mapping, samples);
     const heldOut = locations.flatMap((group) => {
-      const foldAlignment = align(near.filter((_, i) => groups[i] !== group));
-      const fold = foldAlignment && solveBinocularMapping([
+      const fold = solve([
         ...samples.filter((_, i) => groups[i] !== group),
-        ...group === extraGroup ? [] : extraSamples
-      ], foldAlignment, projective);
+        ...group === centerGroup ? [] : extraSamples
+      ], near.filter((_, i) => groups[i] !== group));
       return errors(fold, samples.filter((_, i) => groups[i] === group));
     });
     const validationRms = rms(heldOut);
@@ -500,8 +559,13 @@ function fitBinocularMapping(samples, groups, requireDepthVariation = false, ext
       trainingRms: rms(training)
     };
   };
-  const affine = fit(false);
-  const perspective = fit(true);
+  if (fixedDistance) {
+    const affine = fit("fixed-distance");
+    const centered = fit("fixed-distance", true);
+    return centered && (!affine || centered.validationRms < affine.validationRms * 0.9 - 0.001) ? centered : affine;
+  }
+  const affine = fit("affine");
+  const perspective = fit("projective");
   return perspective && (!affine || perspective.validationRms < affine.validationRms * 0.9 - 0.001) ? perspective : affine;
 }
 function fitAffineMapping(samples) {
@@ -561,6 +625,17 @@ var MAX_HAND_RECOVERY_MS = 3000;
 var MIN_EYE_CONFIDENCE = 0.7;
 var MAX_EYE_MOVEMENT_RAD = 0.03;
 var MAX_EYE_SCATTER_RAD = 0.01;
+var MAX_FINGERTIP_SCATTER = 0.012;
+var MAX_FINGERTIP_MOVEMENT = 0.025;
+var MIN_HOLD_SAMPLES = 20;
+var MIN_HOLD_DURATION_MS = 800;
+var UNSTEADY_HOLD_PROGRESS_LIMIT = 0.85;
+var MIN_HOLD_INLIER_FRACTION = 2 / 3;
+var MAX_HOLD_WINDOW_MS = 8000;
+var MAX_HOLD_WINDOW_SAMPLES = 120;
+var MAX_BRIEF_HOLD_GAP_MS = 100;
+var MAX_HOLD_RESUME_CREDIT_MS = 50;
+var HOLD_SETTLE_MS = 300;
 var MAX_CALIBRATION_RMS = 0.025;
 var MAX_CALIBRATION_POINT_ERROR = 0.05;
 var REGION_NAMES = [
@@ -597,6 +672,13 @@ var BINOCULAR_CALIBRATION_TARGETS = [
   6,
   5,
   8,
+  7
+].map((index) => CALIBRATION_TARGETS[index]);
+var FIVE_POINT_CALIBRATION_TARGETS = [
+  0,
+  1,
+  3,
+  5,
   7
 ].map((index) => CALIBRATION_TARGETS[index]);
 var VALIDATION_TARGETS = [
@@ -873,6 +955,7 @@ function createCollector(mode, targets) {
     targets,
     holds: [],
     pending: [],
+    settling: [],
     anchor: null,
     candidate: null,
     lastEyeId: -1,
@@ -891,8 +974,11 @@ function collectorTargets(c) {
 }
 function clearHold(c) {
   c.pending = [];
+  c.settling = [];
   c.anchor = null;
   c.paused = false;
+  c.pauseStartedAt = undefined;
+  c.pausedAt = undefined;
   c.heldDurationMs = 0;
   c.recoveryLimitMs = MAX_HAND_GAP_MS;
   c.movementSince = null;
@@ -933,20 +1019,97 @@ function aggregate(pairs) {
 function pairedEyeMovement(first, second) {
   return Math.max(gazeAngle(first.feature, second.feature), first.secondEye && second.secondEye ? gazeAngle(first.secondEye, second.secondEye) : 0);
 }
-function collectPair(c, pair, missingTimestamp, evidenceHint, recoveryLimitMs = MAX_HAND_GAP_MS) {
+function settleBinocularHold(c, pair) {
+  c.settling = [...c.settling, pair].filter((sample) => pair.sceneTimestamp - sample.sceneTimestamp <= 2 * HOLD_SETTLE_MS).slice(-32);
+  if (c.settling.length < 3 || pair.sceneTimestamp - c.settling[0].sceneTimestamp < HOLD_SETTLE_MS) {
+    return null;
+  }
+  const center = aggregate(c.settling);
+  const stable = c.settling.filter((sample) => pairedEyeMovement(sample, center) <= MAX_EYE_MOVEMENT_RAD && pointDistance(sample.target, center.target) <= MAX_FINGERTIP_MOVEMENT);
+  if (stable.length < 3 || stable.length < MIN_HOLD_INLIER_FRACTION * c.settling.length || stable.at(-1) !== pair || pair.sceneTimestamp - stable[0].sceneTimestamp < HOLD_SETTLE_MS) {
+    return null;
+  }
+  c.settling = [];
+  return {
+    ...stable[0],
+    feature: center.feature,
+    secondEye: center.secondEye,
+    target: center.target
+  };
+}
+function assessHold(window, observedMs, selectStablePairs, inlierRadius = 2) {
+  const samples = window.map(({ pair }) => pair);
+  const center = aggregate(samples);
+  let pairs = samples;
+  let hasConsensus = true;
+  let latestIsStable = true;
+  if (selectStablePairs) {
+    pairs = [];
+    observedMs = 0;
+    let previousIsStable = false;
+    for (const { pair, observedMs: interval } of window) {
+      const stable = pairedEyeMovement(pair, center) <= inlierRadius * MAX_EYE_SCATTER_RAD && pointDistance(pair.target, center.target) <= inlierRadius * MAX_FINGERTIP_SCATTER;
+      if (stable) {
+        pairs.push(pair);
+        if (previousIsStable) {
+          observedMs += interval;
+        }
+      }
+      previousIsStable = stable;
+    }
+    hasConsensus = pairs.length >= MIN_HOLD_INLIER_FRACTION * samples.length;
+    latestIsStable = previousIsStable;
+  }
+  const hold = pairs.length > 0 && pairs.length < samples.length ? aggregate(pairs) : { ...center, pairs };
+  const scatter = (error) => pairs.length ? Math.sqrt(pairs.reduce((sum, pair) => sum + error(pair) ** 2, 0) / pairs.length) : Infinity;
+  return {
+    hold,
+    observedMs,
+    hasConsensus,
+    latestIsStable,
+    fingerSteady: scatter((pair) => pointDistance(pair.target, hold.target)) <= MAX_FINGERTIP_SCATTER,
+    gazeSteady: scatter((pair) => pairedEyeMovement(pair, hold)) <= MAX_EYE_SCATTER_RAD
+  };
+}
+function recentHoldStart(samples) {
+  let span = 0;
+  for (let start = samples.length - 2;start >= 0; start--) {
+    span += samples[start + 1].observedMs;
+    if (samples.length - start >= MIN_HOLD_SAMPLES && span >= MIN_HOLD_DURATION_MS) {
+      return start;
+    }
+  }
+  return 0;
+}
+function isSteadyHold(stability) {
+  return stability.hasConsensus && stability.gazeSteady && stability.fingerSteady;
+}
+function canSaveHold(stability) {
+  return isSteadyHold(stability) && stability.latestIsStable && stability.hold.pairs.length >= MIN_HOLD_SAMPLES && stability.observedMs >= MIN_HOLD_DURATION_MS;
+}
+function collectPair(c, pair, missingTimestamp, evidenceHint, recoveryLimitMs = MAX_HAND_GAP_MS, referenceTimestamp) {
+  let referenceInterval = 0;
+  if (referenceTimestamp !== undefined && Number.isFinite(referenceTimestamp) && referenceTimestamp > (c.lastReferenceTimestamp ?? -Infinity)) {
+    referenceInterval = referenceTimestamp - (c.lastReferenceTimestamp ?? referenceTimestamp);
+    c.lastReferenceTimestamp = referenceTimestamp;
+  }
   const targets = collectorTargets(c);
   const required = targets.length || 1;
   const target = c.targetOverride ?? targets[c.holds.length] ?? null;
   const limit = c.armed ? recoveryLimitMs : MAX_HAND_GAP_MS;
-  const recovering = !!c.candidate && missingTimestamp !== undefined && missingTimestamp >= c.lastTimestamp && missingTimestamp - c.lastTimestamp <= limit;
+  const recovering = !!c.candidate && missingTimestamp !== undefined && missingTimestamp >= c.lastTimestamp - MAX_PAIR_SKEW_MS && missingTimestamp - c.lastTimestamp <= limit;
   const available = pair ?? (recovering ? c.candidate : null);
   const nearTarget = !!available && (c.freeTarget || !!target && (c.regionTarget ? sceneRegion(available.target) === sceneRegion(target) : Math.hypot((available.target[0] - target[0]) * available.width, (available.target[1] - target[1]) * available.height) <= Math.min(available.width, available.height) * 0.1));
   const regionHint = c.regionTarget ? "highlighted section" : "ring";
+  const useRollingHold = c.binocular || c.regionTarget === true;
   let hint = c.armed ? "Hold steady." : `Place fingertip in the ${regionHint}.`;
   let saved = false;
+  let addedSample = false;
   if (!pair) {
     if (recovering) {
       c.paused = true;
+      c.pauseStartedAt = Math.min(c.pauseStartedAt ?? Infinity, missingTimestamp);
+      c.pausedAt = Math.max(c.pausedAt ?? -Infinity, missingTimestamp, c.lastTimestamp);
       c.recoveryLimitMs = limit;
       hint = evidenceHint ?? "Reacquiring hand…";
     } else {
@@ -955,7 +1118,8 @@ function collectPair(c, pair, missingTimestamp, evidenceHint, recoveryLimitMs = 
       hint = evidenceHint ?? "Waiting for eye and hand.";
     }
   } else if (pair.eyeId > c.lastEyeId && pair.sceneId > c.lastSceneId) {
-    const gap = pair.sceneTimestamp - c.lastTimestamp;
+    const previousTimestamp = c.lastTimestamp;
+    const gap = pair.sceneTimestamp - previousTimestamp;
     c.lastTimestamp = pair.sceneTimestamp;
     c.lastEyeId = pair.eyeId;
     c.lastSceneId = pair.sceneId;
@@ -970,16 +1134,23 @@ function collectPair(c, pair, missingTimestamp, evidenceHint, recoveryLimitMs = 
       if (gap > (c.paused ? c.recoveryLimitMs : MAX_HAND_GAP_MS)) {
         clearHold(c);
       }
-      const fingerMoved = !!c.anchor && pointDistance(c.anchor.target, pair.target) > 0.025;
+      const fingerMoved = !!c.anchor && pointDistance(c.anchor.target, pair.target) > MAX_FINGERTIP_MOVEMENT;
       const gazeMoved = !!c.anchor && pairedEyeMovement(c.anchor, pair) > MAX_EYE_MOVEMENT_RAD;
       if (!nearTarget || fingerMoved || gazeMoved) {
+        if (!nearTarget) {
+          c.settling = [];
+        }
         c.movementSince ??= pair.sceneTimestamp;
         c.paused = true;
-        hint = gazeMoved ? "Gaze moved. Hold steady…" : "Fingertip moved. Hold steady…";
+        hint = gazeMoved ? "Gaze readings shifted. Hold steady…" : "Fingertip readings shifted. Hold steady…";
         if (pair.sceneTimestamp - c.movementSince >= 200) {
           clearHold(c);
           if (nearTarget) {
-            c.anchor = pair;
+            if (pair.secondEye) {
+              c.settling = [pair];
+            } else {
+              c.anchor = pair;
+            }
             hint = "Settling gaze and fingertip…";
           } else {
             c.paused = true;
@@ -989,33 +1160,87 @@ function collectPair(c, pair, missingTimestamp, evidenceHint, recoveryLimitMs = 
       } else {
         c.movementSince = null;
         if (!c.anchor) {
-          clearHold(c);
-          c.anchor = pair;
+          c.anchor = pair.secondEye ? settleBinocularHold(c, pair) : pair;
           hint = "Settling gaze and fingertip…";
         }
-        if (pair.sceneTimestamp - c.anchor.sceneTimestamp >= 300) {
-          if (c.pending.length && !c.paused) {
-            c.heldDurationMs += gap;
+        if (c.anchor && pair.sceneTimestamp - c.anchor.sceneTimestamp >= HOLD_SETTLE_MS) {
+          let observedMs = 0;
+          if (c.pending.length) {
+            if (!c.paused) {
+              observedMs = gap;
+            } else if (referenceInterval > 0) {
+              let resumedInterval = referenceInterval < gap ? referenceInterval : 0;
+              if (c.pausedAt !== undefined) {
+                resumedInterval = pair.sceneTimestamp - c.pausedAt;
+              }
+              if (useRollingHold && gap <= MAX_BRIEF_HOLD_GAP_MS && c.pauseStartedAt !== undefined && c.pauseStartedAt < pair.sceneTimestamp) {
+                const timeBeforePause = c.pauseStartedAt - previousTimestamp;
+                resumedInterval = Math.max(resumedInterval, timeBeforePause);
+              }
+              observedMs = Math.max(0, Math.min(resumedInterval, referenceInterval, gap, MAX_HOLD_RESUME_CREDIT_MS));
+            }
           }
-          c.pending.push(pair);
+          c.pending.push({ pair, observedMs });
+          c.heldDurationMs += observedMs;
+          addedSample = true;
+          if (useRollingHold) {
+            while (c.pending.length > MAX_HOLD_WINDOW_SAMPLES || pair.sceneTimestamp - c.pending[0].pair.sceneTimestamp > MAX_HOLD_WINDOW_MS) {
+              c.heldDurationMs -= c.pending.shift().observedMs;
+            }
+            c.heldDurationMs -= c.pending[0].observedMs;
+            c.pending[0].observedMs = 0;
+          }
         }
         c.paused = false;
-        if (c.pending.length >= 20 && c.heldDurationMs >= 800) {
-          const hold = aggregate(c.pending);
-          const scatter = (axis) => Math.sqrt(c.pending.reduce((sum, p) => sum + (axis === "feature" ? pairedEyeMovement(p, hold) : pointDistance(p.target, hold.target)) ** 2, 0) / c.pending.length);
-          const fingerSteady = scatter("target") <= 0.012;
-          const gazeSteady = scatter("feature") <= MAX_EYE_SCATTER_RAD;
-          if (fingerSteady && gazeSteady) {
-            c.holds.push(hold);
-            c.targetOverride = null;
-            saved = true;
-            c.armed = false;
-            hint = "Point saved.";
-          } else {
-            hint = gazeSteady ? "Hold your fingertip steady." : "Hold your gaze on your fingertip.";
-          }
-          clearHold(c);
+        c.pauseStartedAt = undefined;
+        c.pausedAt = undefined;
+      }
+    }
+  }
+  let sampleCount = c.pending.length;
+  let observedMs = c.heldDurationMs;
+  let progressLimit = 0.99;
+  const enoughRawEvidence = sampleCount >= MIN_HOLD_SAMPLES && observedMs >= MIN_HOLD_DURATION_MS;
+  if (sampleCount && (useRollingHold || addedSample && enoughRawEvidence)) {
+    let stability = assessHold(c.pending, observedMs, useRollingHold);
+    if (addedSample && enoughRawEvidence && useRollingHold && c.mode === "calibration" && !canSaveHold(stability)) {
+      const start = recentHoldStart(c.pending);
+      if (start > 0) {
+        const recent = assessHold(c.pending.slice(start), 0, true);
+        if (canSaveHold(recent)) {
+          stability = recent;
         }
+      }
+      if (stability.hasConsensus && stability.latestIsStable && (!stability.gazeSteady || !stability.fingerSteady)) {
+        const tight = assessHold(c.pending, 0, true, 1);
+        if (canSaveHold(tight)) {
+          stability = tight;
+        }
+      }
+    }
+    sampleCount = stability.hold.pairs.length;
+    observedMs = stability.observedMs;
+    if (!isSteadyHold(stability) || !stability.latestIsStable) {
+      progressLimit = UNSTEADY_HOLD_PROGRESS_LIMIT;
+    }
+    if (addedSample && enoughRawEvidence) {
+      if (!isSteadyHold(stability)) {
+        hint = stability.gazeSteady && stability.hasConsensus ? "Fingertip readings are unstable. Hold steady." : "Waiting for steadier eye and fingertip readings.";
+        if (!useRollingHold) {
+          clearHold(c);
+          sampleCount = observedMs = 0;
+        }
+      } else if (canSaveHold(stability)) {
+        c.holds.push(c.mode === "validation" && useRollingHold ? aggregate(c.pending.map(({ pair }) => pair)) : stability.hold);
+        c.targetOverride = null;
+        saved = true;
+        c.armed = false;
+        hint = "Point saved.";
+        clearHold(c);
+      } else if (sampleCount >= MIN_HOLD_SAMPLES && stability.latestIsStable) {
+        hint = "Samples received. Keep holding for more steady tracking time.";
+      } else {
+        hint = "Collecting more steady readings…";
       }
     }
   }
@@ -1031,13 +1256,13 @@ function collectPair(c, pair, missingTimestamp, evidenceHint, recoveryLimitMs = 
   }
   return {
     complete: c.holds.length >= required,
-    progress: saved ? 1 : Math.min(1, c.pending.length / 20, c.heldDurationMs / 800),
+    progress: saved ? 1 : Math.min(progressLimit, sampleCount / MIN_HOLD_SAMPLES, observedMs / MIN_HOLD_DURATION_MS),
     hint,
     holds: c.holds,
     armed: c.armed,
     status,
-    samples: saved ? c.holds.at(-1).pairs.length : c.pending.length,
-    canLock: !!nearTarget && !c.armed && c.holds.length < required && (c.freeTarget || target === (c.targetOverride ?? targets[c.holds.length])),
+    samples: saved ? c.holds.at(-1).pairs.length : sampleCount,
+    canLock: !c.armed && c.holds.length < required && (c.allowEarlyLock === true || nearTarget && (c.freeTarget || target === (c.targetOverride ?? targets[c.holds.length]))),
     target: c.targetOverride ?? targets[c.holds.length] ?? null
   };
 }
@@ -1184,7 +1409,7 @@ function crossValidate(holds, model) {
 function fitSceneCalibration(holds) {
   return inspectSceneCalibration(holds).calibration;
 }
-function inspectSceneCalibration(holds, sweep = [], rig, horizontalFov) {
+function inspectSceneCalibration(holds, sweep = [], rig, horizontalFov, { fixedDistance = false } = {}) {
   const failure = (reason) => ({
     calibration: null,
     reason,
@@ -1197,8 +1422,11 @@ function inspectSceneCalibration(holds, sweep = [], rig, horizontalFov) {
     return failure("Invalid camera or gaze coordinates. Reconnect the cameras.");
   }
   const binocular = holds.some((hold) => hold.secondEye);
-  if ((binocular ? holds.length !== 9 && holds.length !== 18 : holds.length !== 9) || new Set(holds.slice(0, 9).map((h) => h.region)).size !== 9 || binocular && holds.length === 18 && new Set(holds.slice(9).map((h) => h.region)).size !== 9 || holds.some((h) => h.region !== sceneRegion(h.target))) {
-    return failure("Scene coverage is incomplete. Follow all nine ring positions.");
+  const required = fixedDistance ? FIVE_POINT_CALIBRATION_TARGETS.length : 9;
+  const twoPasses = binocular && !fixedDistance && holds.length === 2 * required;
+  const targetRegions = new Set(holds.slice(0, required).map((h) => h.region));
+  if (holds.length !== required && !twoPasses || targetRegions.size !== required || twoPasses && new Set(holds.slice(required).map((h) => h.region)).size !== required || fixedDistance && (!binocular || !FIVE_POINT_CALIBRATION_TARGETS.every((target) => targetRegions.has(sceneRegion(target)))) || holds.some((h) => h.region !== sceneRegion(h.target))) {
+    return failure(fixedDistance ? "Scene coverage is incomplete. Capture the center and all four corners." : "Scene coverage is incomplete. Follow all nine ring positions.");
   }
   const min = [0, 1].map((axis) => Math.min(...holds.map((h) => h.target[axis])));
   const max = [0, 1].map((axis) => Math.max(...holds.map((h) => h.target[axis])));
@@ -1206,14 +1434,15 @@ function inspectSceneCalibration(holds, sweep = [], rig, horizontalFov) {
     return failure("Scene coverage is too small. Spread the points across the view.");
   }
   if (binocular) {
-    const fit = fitBinocularMapping(holds, holds.map(({ region }) => String(region)), true, sweep.map(({ feature, secondEye, target }) => ({
-      feature,
-      secondEye,
-      target
-    })), String(holds[0].region));
+    const fit = fitBinocularMapping(holds, holds.map(({ region }) => String(region)), {
+      fixedDistance,
+      requireDepthVariation: !fixedDistance,
+      extraSamples: fixedDistance ? [] : sweep,
+      centerGroup: String(fixedDistance ? sceneRegion(FIVE_POINT_CALIBRATION_TARGETS[0]) : holds[0].region)
+    });
     const coefficients = fitAffineMapping(holds);
     if (!fit || !coefficients) {
-      return failure("Could not fit both eyes. Check the eye models and repeat at two distinct distances.");
+      return failure(fixedDistance ? "Could not fit both eyes. Check the eye models and spread the targets across the scene." : "Could not fit both eyes. Check the eye models and repeat at two distinct distances.");
     }
     const maximum = Math.max(...fit.training);
     const candidate = {
@@ -1272,9 +1501,12 @@ function inspectSceneCalibration(holds, sweep = [], rig, horizontalFov) {
       }
     }
     if (maximum > MAX_CALIBRATION_POINT_ERROR) {
+      const retryIndex = holds.length === required ? fit.training.indexOf(maximum) : null;
+      const reason = retryIndex === null ? "The paired holds were inconsistent. Repeat calibration at two steady viewing distances." : `Refine ${sceneRegionLabel(holds[retryIndex].region).toLowerCase()}. The other ${required - 1} points are saved.`;
       return {
-        ...failure("The paired holds were inconsistent. Repeat calibration at two steady viewing distances."),
+        ...failure(reason),
         previewCalibration: candidate,
+        retryIndex,
         rms: fit.trainingRms,
         maximum,
         pointErrors: fit.training
@@ -1512,6 +1744,8 @@ function canUseSceneCalibration(state) {
 }
 
 class SceneSession {
+  eyeLossRecoveryMs;
+  options;
   horizontalFov;
   setHorizontalFov(value) {
     if (value === this.horizontalFov) {
@@ -1560,13 +1794,16 @@ class SceneSession {
   previousMapping = null;
   nearHolds = [];
   depthSweepPairs = [];
+  validDepthSweepPairs = null;
   depthSweepDone = false;
   eyeMovementSince = null;
   orientation = {
     eye: DEFAULT_CAMERA_TRANSFORM,
     scene: DEFAULT_CAMERA_TRANSFORM
   };
-  constructor(method = "hand") {
+  constructor(method = "hand", eyeLossRecoveryMs = 0, options = {}) {
+    this.eyeLossRecoveryMs = eyeLossRecoveryMs;
+    this.options = options;
     this.snapshot.method = method;
   }
   getSnapshot = () => this.snapshot;
@@ -1580,15 +1817,19 @@ class SceneSession {
     this.snapshot = { ...this.snapshot, ...next };
     this.listeners.forEach((fn) => fn());
   }
+  canRecoverEyeAt(timestamp) {
+    const limit = this.collector?.armed ? this.eyeLossRecoveryMs : Math.min(this.eyeLossRecoveryMs, MAX_HAND_GAP_MS);
+    return !!this.collector && limit > 0 && timestamp - this.lastGoodEyeTimestamp <= limit;
+  }
   addEye(eye, now = eye.timestamp) {
     if (this.eyes.at(-1)?.id === eye.id) {
       return;
     }
     this.eyes.push(eye);
     this.eyes = this.eyes.filter((value) => eye.timestamp - value.timestamp <= 3000).slice(-180);
-    const issue = eyeEvidenceIssue(eye);
+    const issue = eyeEvidenceIssue(eye) ?? (this.snapshot.binocular && !eye.secondEye ? { hint: "Waiting for readings from both eyes.", canPause: true } : null);
     if (!issue) {
-      this.lastGoodEyeTimestamp = eye.timestamp;
+      this.lastGoodEyeTimestamp = Math.max(this.lastGoodEyeTimestamp, eye.timestamp);
     }
     const anchor = this.collector?.anchor;
     const moved = !!anchor && !issue && !!eye.feature && pairedEyeMovement({ feature: eye.feature, secondEye: eye.secondEye }, anchor) > MAX_EYE_MOVEMENT_RAD;
@@ -1600,20 +1841,23 @@ class SceneSession {
         collection: collectPair(this.collector, null, eye.timestamp + this.snapshot.delayMs, issue.hint, MAX_HAND_RECOVERY_MS)
       });
     } else if (this.collector && issue) {
-      this.continuityAfter = eye.timestamp;
-      this.pendingHands = [];
+      const recovering = this.canRecoverEyeAt(eye.timestamp);
+      this.continuityAfter = Math.max(this.continuityAfter, eye.timestamp);
+      if (!recovering) {
+        this.pendingHands = [];
+      }
       this.update({
-        collection: collectPair(this.collector, null, undefined, issue.hint)
+        collection: collectPair(this.collector, null, recovering ? eye.timestamp + this.snapshot.delayMs : undefined, issue.hint, this.eyeLossRecoveryMs)
       });
     } else if (this.collector && moved) {
       this.eyeMovementSince ??= eye.timestamp;
       const sustained = eye.timestamp - this.eyeMovementSince >= 200;
       if (sustained) {
-        this.continuityAfter = eye.timestamp;
+        this.continuityAfter = Math.max(this.continuityAfter, eye.timestamp);
         this.pendingHands = [];
       }
       this.update({
-        collection: collectPair(this.collector, null, sustained ? undefined : eye.timestamp + this.snapshot.delayMs, "Gaze moved. Hold steady…", MAX_HAND_RECOVERY_MS)
+        collection: collectPair(this.collector, null, sustained ? undefined : eye.timestamp + this.snapshot.delayMs, "Gaze readings shifted. Hold steady…", MAX_HAND_RECOVERY_MS)
       });
     }
     this.drainHands(now);
@@ -1623,6 +1867,7 @@ class SceneSession {
     this.collector = null;
     this.nearHolds = [];
     this.depthSweepPairs = [];
+    this.validDepthSweepPairs = null;
     this.depthSweepDone = false;
     this.eyes = [];
     this.lastHandId = -1;
@@ -1641,6 +1886,9 @@ class SceneSession {
       distancePass: null,
       depthSweep: null,
       depthSweepSamples: 0,
+      depthSweepReady: false,
+      depthSweepFinishRequested: false,
+      fixedDistance: false,
       collection: null,
       measurement: null,
       trace: [],
@@ -1656,8 +1904,10 @@ class SceneSession {
       return;
     }
     this.invalidate("");
+    this.horizontalFov = profile.setup?.rig?.horizontalFov ?? profile.calibration.geometry?.horizontalFov;
     this.update({
       calibration: JSON.parse(JSON.stringify(profile.calibration)),
+      fixedDistance: !!profile.calibration.binocular && profile.calibration.holds.length === FIVE_POINT_CALIBRATION_TARGETS.length,
       method: profile.method,
       offset: [...profile.offset],
       delayMs: profile.delayMs,
@@ -1773,6 +2023,7 @@ class SceneSession {
       validation: baseline.validation,
       offset: baseline.offset,
       reusedCalibration: baseline.reusedCalibration,
+      fixedDistance: baseline.fixedDistance,
       measurement: null,
       trace: []
     };
@@ -1805,6 +2056,7 @@ class SceneSession {
     this.configureCollector("calibration");
     this.collector.holds = [...failure.holds];
     repeatCollectedPoint(this.collector, failure.retryIndex);
+    this.depthSweepPairs = [...failure.sweep ?? []];
     this.lastHandId = -1;
     this.pendingHands = [];
     this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity;
@@ -1814,7 +2066,7 @@ class SceneSession {
       notice: failure.reason
     });
   }
-  startCapture(mode) {
+  startCapture(mode, options = {}) {
     if (mode === "validation" && !this.snapshot.calibration) {
       return;
     }
@@ -1827,68 +2079,134 @@ class SceneSession {
     this.nearHolds = [];
     if (mode === "calibration") {
       this.depthSweepPairs = [];
+      this.validDepthSweepPairs = null;
       this.depthSweepDone = false;
     }
-    this.beginCapture(mode, null);
+    const fixedDistance = mode === "calibration" ? !!options.fixedDistance && !!this.snapshot.binocular && this.snapshot.method === "hand" : this.snapshot.fixedDistance;
+    this.beginCapture(mode, null, fixedDistance);
   }
   continueAtFartherDistance() {
     if (this.snapshot.distancePass === "move-farther") {
       this.beginCapture("calibration", "far");
     }
   }
+  continueAtWorkingDistance() {
+    if (!this.snapshot.depthSweep || !this.collector) {
+      return;
+    }
+    this.depthSweepPairs = [];
+    this.validDepthSweepPairs = null;
+    this.depthSweepDone = true;
+    this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity;
+    this.configureCollector("calibration", true);
+    this.update({
+      fixedDistance: true,
+      depthSweep: null,
+      depthSweepSamples: 0,
+      depthSweepReady: false,
+      depthSweepFinishRequested: false,
+      collection: collectPair(this.collector, null),
+      notice: "Keep your fingertip at the same distance for the remaining points."
+    });
+  }
   startDepthSweep() {
     if (this.snapshot.depthSweep !== "ready") {
       return;
     }
     this.depthSweepPairs = [];
+    this.validDepthSweepPairs = null;
     this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity;
-    this.update({ depthSweep: "recording", depthSweepSamples: 0, notice: "" });
+    this.update({
+      depthSweep: "recording",
+      depthSweepSamples: 0,
+      depthSweepReady: false,
+      depthSweepFinishRequested: false,
+      notice: ""
+    });
+  }
+  depthSweepReady(minimumSpanMs) {
+    const pairs = this.depthSweepPairs;
+    const observedMs = pairs.reduce((sum, pair, index) => index ? sum + Math.min(150, pair.sceneTimestamp - pairs[index - 1].sceneTimestamp) : sum, 0);
+    if (pairs.length < 12 || observedMs < minimumSpanMs) {
+      return false;
+    }
+    const median = (values) => {
+      values.sort((a, b) => a - b);
+      const middle = Math.floor(values.length / 2);
+      return (values[middle] + values[Math.ceil(values.length / 2) - 1]) / 2;
+    };
+    const evidence = [0, 1].map((axis) => {
+      const values = pairs.map((pair) => pair.feature[axis] - pair.secondEye[axis]);
+      const centers = [];
+      const residuals = [];
+      for (let i = 0;i + 6 <= values.length; i += 6) {
+        const window = values.slice(i, i + 6);
+        const center = median([...window]);
+        const span = pairs[i + 4].eyeTimestamp - pairs[i + 1].eyeTimestamp;
+        const centerTime = (pairs[i + 2].eyeTimestamp + pairs[i + 3].eyeTimestamp) / 2;
+        const slope = span > 0 ? (median(window.slice(3)) - median(window.slice(0, 3))) / span : 0;
+        centers.push(center);
+        residuals.push(...window.map((value, index) => Math.abs(value - center - slope * (pairs[i + index].eyeTimestamp - centerTime))));
+      }
+      residuals.sort((a, b) => a - b);
+      return {
+        spread: Math.max(...centers) - Math.min(...centers),
+        noise: residuals[Math.floor(residuals.length * 0.9)]
+      };
+    });
+    return Math.hypot(...evidence.map((axis) => axis.spread)) >= Math.max(0.006, 6 * Math.hypot(...evidence.map((axis) => axis.noise)));
   }
   finishDepthSweep() {
     if (this.snapshot.depthSweep !== "recording") {
       return;
     }
-    const pairs = this.depthSweepPairs;
-    const first = pairs[0];
-    const last = pairs.at(-1);
-    const span = first && last ? last.sceneTimestamp - first.sceneTimestamp : 0;
-    const movement = first ? Math.max(...pairs.map((pair) => pairedEyeMovement(first, pair))) : 0;
-    if (pairs.length < 12 || span < 800 || movement < 0.003) {
-      this.update({
-        notice: "Keep looking at your fingertip while moving it slowly nearer and farther, then finish."
-      });
+    const pairs = this.validDepthSweepPairs;
+    if (pairs) {
+      this.saveDepthSweep(pairs, this.snapshot.depthSweepSamples ?? 0);
       return;
     }
+    if (!this.snapshot.depthSweepFinishRequested) {
+      this.update({ depthSweepFinishRequested: true });
+    }
+  }
+  saveDepthSweep(pairs, sampleCount) {
     this.depthSweepPairs = Array.from({ length: 6 }, (_, i) => pairs[Math.round(i * (pairs.length - 1) / 5)]);
     this.depthSweepDone = true;
+    this.validDepthSweepPairs = null;
     this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity;
     this.update({
       depthSweep: null,
+      depthSweepSamples: sampleCount,
+      depthSweepReady: false,
+      depthSweepFinishRequested: false,
       notice: "Depth movement saved. Continue the nine points."
     });
   }
-  beginCapture(mode, distancePass) {
+  beginCapture(mode, distancePass, fixedDistance = false) {
     this.collector = createCollector(mode);
-    this.configureCollector(mode);
+    this.configureCollector(mode, fixedDistance);
     this.lastHandId = -1;
     this.pendingHands = [];
     this.continuityAfter = distancePass === "far" ? this.eyes.at(-1)?.timestamp ?? -Infinity : -Infinity;
     this.update({
       capture: mode,
       distancePass,
+      fixedDistance,
       collection: collectPair(this.collector, null),
       notice: "",
       fitFailure: null
     });
   }
-  configureCollector(mode) {
+  configureCollector(mode, fixedDistance = this.snapshot.fixedDistance) {
     if (!this.collector) {
       return;
     }
-    this.collector.automatic = this.snapshot.method === "marker";
-    this.collector.regionTarget = this.snapshot.method === "hand" && !!this.snapshot.binocular;
+    this.collector.automatic = this.snapshot.method === "marker" || !!(fixedDistance && mode === "calibration");
+    this.collector.binocular = this.snapshot.binocular;
+    this.collector.regionTarget = this.snapshot.method === "hand" && !!this.snapshot.binocular && !fixedDistance;
+    this.collector.allowEarlyLock = this.collector.regionTarget && this.options.allowEarlyHandLock;
     if (mode === "calibration" && this.snapshot.binocular) {
-      this.collector.targets = BINOCULAR_CALIBRATION_TARGETS;
+      this.collector.targets = fixedDistance ? FIVE_POINT_CALIBRATION_TARGETS : BINOCULAR_CALIBRATION_TARGETS;
     }
     if (mode === "calibration" && this.snapshot.method === "one-point") {
       this.collector.targets = [[0.5, 0.5]];
@@ -1899,12 +2217,21 @@ class SceneSession {
     if (!this.collector || this.snapshot.depthSweep || !this.snapshot.collection?.canLock && !this.collector.freeTarget) {
       return;
     }
+    this.armPoint(this.collector);
+  }
+  retryCurrentPoint() {
+    if (this.collector?.armed && !this.snapshot.depthSweep) {
+      this.armPoint(this.collector);
+    }
+  }
+  armPoint(collector) {
     this.pendingHands = [];
-    this.continuityAfter = this.eyes.at(-1)?.timestamp ?? -Infinity;
-    lockCalibrationPoint(this.collector);
+    this.eyeMovementSince = null;
+    this.continuityAfter = Math.max(this.lastGoodEyeTimestamp, this.eyes.at(-1)?.timestamp ?? -Infinity);
+    lockCalibrationPoint(collector);
     this.update({
       collection: {
-        ...this.snapshot.collection ?? collectPair(this.collector, null),
+        ...this.snapshot.collection ?? collectPair(collector, null),
         armed: true,
         canLock: false,
         progress: 0,
@@ -1920,12 +2247,15 @@ class SceneSession {
     this.collector = null;
     this.nearHolds = [];
     this.depthSweepPairs = [];
+    this.validDepthSweepPairs = null;
     this.depthSweepDone = false;
     this.pendingHands = [];
     this.update({
       capture: null,
       depthSweep: null,
       depthSweepSamples: 0,
+      depthSweepReady: false,
+      depthSweepFinishRequested: false,
       distancePass: null,
       collection: null,
       ...baseline ? this.restoredMapping(baseline) : {},
@@ -1954,7 +2284,7 @@ class SceneSession {
     if (!reference.position) {
       this.pendingHands = [];
       this.update({
-        collection: collectPair(this.collector, null, reference.scene.timestamp, reference.reason ?? "Paused · reacquiring target.", MAX_HAND_RECOVERY_MS)
+        collection: collectPair(this.collector, null, reference.scene.timestamp, reference.reason ?? "Paused · reacquiring target.", MAX_HAND_RECOVERY_MS, this.eyeLossRecoveryMs > 0 ? reference.scene.timestamp : undefined)
       });
       return;
     }
@@ -1967,7 +2297,8 @@ class SceneSession {
       const hand = this.pendingHands[0];
       const targetTime = hand.scene.timestamp - this.snapshot.delayMs;
       const maxAge = MAX_FRAME_AGE_MS + Math.max(0, -this.snapshot.delayMs);
-      if (now - hand.scene.timestamp <= maxAge && this.snapshot.delayMs < 0 && (this.eyes.at(-1)?.timestamp ?? -Infinity) < targetTime) {
+      const waitForEye = this.snapshot.delayMs < 0 || this.snapshot.binocular && this.eyeLossRecoveryMs > 0 && (this.collector.armed || this.snapshot.depthSweep === "recording" || now - targetTime < MAX_PAIR_SKEW_MS);
+      if (now - hand.scene.timestamp <= maxAge && waitForEye && (this.eyes.at(-1)?.timestamp ?? -Infinity) < targetTime) {
         return;
       }
       this.pendingHands.shift();
@@ -1991,10 +2322,24 @@ class SceneSession {
         const previous = this.depthSweepPairs.at(-1);
         if (!previous || pair.eyeId > previous.eyeId && pair.sceneId > previous.sceneId && pair.sceneTimestamp - previous.sceneTimestamp >= 70) {
           this.depthSweepPairs.push(pair);
-          if (this.depthSweepPairs.length > 120) {
+          if (this.depthSweepPairs.length > 36) {
             this.depthSweepPairs.shift();
           }
-          this.update({ depthSweepSamples: this.depthSweepPairs.length });
+          if (this.depthSweepReady(800)) {
+            this.validDepthSweepPairs = [...this.depthSweepPairs];
+          }
+          const sampleCount = (this.snapshot.depthSweepSamples ?? 0) + 1;
+          if (this.validDepthSweepPairs && this.snapshot.depthSweepFinishRequested) {
+            this.saveDepthSweep(this.validDepthSweepPairs, sampleCount);
+            return;
+          }
+          this.update({
+            depthSweepSamples: sampleCount,
+            depthSweepReady: this.validDepthSweepPairs !== null,
+            ...this.validDepthSweepPairs && !this.snapshot.depthSweepReady ? {
+              notice: "Ready to finish. Press Space or Finish depth sweep."
+            } : {}
+          });
         }
       }
       return;
@@ -2004,9 +2349,11 @@ class SceneSession {
       const region = sceneRegion(pair.target);
       this.collector.targetOverride = covered.has(region) ? CALIBRATION_TARGETS.find((target) => !covered.has(sceneRegion(target))) ?? null : CALIBRATION_TARGETS.find((target) => sceneRegion(target) === region) ?? null;
     }
-    const collection = collectPair(this.collector, pair, result.issue?.canPause && hand.scene.timestamp - this.snapshot.delayMs - this.lastGoodEyeTimestamp <= MAX_HAND_GAP_MS ? hand.scene.timestamp : undefined, result.issue?.hint, MAX_HAND_RECOVERY_MS);
+    const eyeTime = hand.scene.timestamp - this.snapshot.delayMs;
+    const recoveringEye = !pair && this.canRecoverEyeAt(eyeTime);
+    const collection = collectPair(this.collector, pair, recoveringEye || result.issue?.canPause && eyeTime - this.lastGoodEyeTimestamp <= MAX_HAND_GAP_MS ? hand.scene.timestamp : undefined, result.issue?.hint, recoveringEye ? this.eyeLossRecoveryMs : MAX_HAND_RECOVERY_MS, this.eyeLossRecoveryMs > 0 ? hand.scene.timestamp : undefined);
     if (!collection.complete) {
-      if (collection.status === "saved" && collection.holds.length === 1 && this.snapshot.binocular && this.snapshot.method === "hand" && this.snapshot.capture === "calibration" && !this.depthSweepDone) {
+      if (collection.status === "saved" && collection.holds.length === 1 && this.snapshot.binocular && this.snapshot.method === "hand" && this.snapshot.capture === "calibration" && !this.snapshot.fixedDistance && !this.depthSweepDone) {
         this.update({ collection, depthSweep: "ready", depthSweepSamples: 0 });
       } else {
         this.update({ collection });
@@ -2075,8 +2422,13 @@ class SceneSession {
         return;
       }
       const holds = [...this.nearHolds, ...collection.holds];
+      const retryIndex = this.snapshot.fitFailure?.retryIndex;
+      if (retryIndex != null && holds.length) {
+        holds.splice(retryIndex, 0, holds.pop());
+      }
       this.nearHolds = [];
-      const result = inspectSceneCalibration(holds, this.depthSweepPairs, undefined, this.horizontalFov);
+      const { fixedDistance } = this.snapshot;
+      const result = inspectSceneCalibration(holds, this.depthSweepPairs, undefined, this.horizontalFov, { fixedDistance });
       const { calibration } = result;
       const firstHold = holds.find((hold) => hold.region === sceneRegion(BINOCULAR_CALIBRATION_TARGETS[0]));
       if (calibration?.geometry && this.snapshot.method === "hand" && firstHold) {
@@ -2089,17 +2441,20 @@ class SceneSession {
         calibration: calibration ? { ...calibration, method: this.snapshot.method } : this.snapshot.calibration,
         validation: calibration ? null : this.snapshot.validation,
         offset: calibration ? [0, 0] : this.snapshot.offset,
+        ...calibration ? { reusedCalibration: false, measurement: null, trace: [] } : {},
         capture: null,
         distancePass: null,
         collection,
-        notice: calibration ? "Mapping fitted. Check five fresh points." : result.reason,
-        fitFailure: calibration ? null : { ...result, holds }
+        notice: calibration && fixedDistance ? "Five points saved. Unverified preview. Check accuracy at this distance." : result.reason,
+        fitFailure: calibration ? null : { ...result, holds, sweep: [...this.depthSweepPairs] }
       });
-      if (calibration) {
+      if (calibration && !fixedDistance) {
         this.startCapture("validation");
-        this.update({
-          notice: this.snapshot.binocular && !calibration.geometry ? "3D fit was not reliable; using the 2D mapping. Check five fresh points." : "Check five fresh points."
-        });
+        let notice = "Check five fresh points.";
+        if (this.snapshot.binocular && !calibration.geometry) {
+          notice = "Using the 2D mapping. Check five fresh points at your working distance.";
+        }
+        this.update({ notice });
         return;
       }
     }
@@ -2202,15 +2557,23 @@ class SceneSession {
     this.update({ measurement, trace });
   }
   checkCaptureFreshness(now) {
+    this.drainHands(now);
+    const nextTargetTime = (this.pendingHands[0]?.scene.timestamp ?? Infinity) - this.snapshot.delayMs;
+    if (this.pendingHands.length && nextTargetTime - this.lastGoodEyeTimestamp <= MAX_HAND_GAP_MS) {
+      return;
+    }
     if (this.collector && now - this.lastGoodEyeTimestamp > MAX_HAND_GAP_MS) {
-      this.continuityAfter = Math.max(this.continuityAfter, now);
-      this.pendingHands = [];
+      const recovering = this.canRecoverEyeAt(now);
+      if (!recovering) {
+        this.continuityAfter = Math.max(this.continuityAfter, this.lastGoodEyeTimestamp);
+        this.pendingHands = [];
+      }
       this.update({
-        collection: collectPair(this.collector, null, undefined, "Eye frames delayed.")
+        collection: collectPair(this.collector, null, recovering ? now : undefined, recovering ? eyeEvidenceIssue(this.eyes.at(-1))?.hint ?? "Paused · waiting for fresh pupil readings." : "Eye frames delayed.", this.eyeLossRecoveryMs)
       });
       return;
     }
-    if (this.collector && this.collector.lastTimestamp < now - (MAX_HAND_GAP_MS + Math.max(0, -this.snapshot.delayMs))) {
+    if (this.collector && this.collector.lastTimestamp < now - (MAX_HAND_GAP_MS + Math.abs(this.snapshot.delayMs))) {
       this.update({
         collection: collectPair(this.collector, null, now, eyeEvidenceIssue(this.eyes.at(-1))?.hint ?? "Paused · waiting for hand frames.", MAX_HAND_RECOVERY_MS)
       });
@@ -2321,53 +2684,130 @@ function isBinocularMapping(value) {
     "mean",
     "scale",
     "denominator",
+    "reference",
     "secondEyeAlignment"
-  ]) && isMatrix(value.coefficients, 2, 5) && isMatrix(value.secondEyeAlignment, 2, 3) && isVector(value.mean, 4) && isVector(value.scale, 4) && value.scale.every((scale) => scale > 0) && (value.denominator === undefined || isVector(value.denominator, 2));
+  ]) && isMatrix(value.coefficients, 2, 5) && isMatrix(value.secondEyeAlignment, 2, 3) && isVector(value.mean, 4) && isVector(value.scale, 4) && value.scale.every((scale) => scale > 0) && (value.denominator === undefined || isVector(value.denominator, 2)) && (value.reference === undefined || isRecord(value.reference) && hasOnlyKeys(value.reference, ["first", "second"]) && isVector(value.reference.first, 2) && isVector(value.reference.second, 2));
+}
+
+// ../frontend/apps/web/src/features/eye-tracking/tracker-preferences.ts
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isDimension(value) {
+  return Number.isSafeInteger(value) && Number(value) > 0 && Number(value) <= 16384;
+}
+function isPoint(value) {
+  return Array.isArray(value) && value.length === 2 && value.every((coordinate) => typeof coordinate === "number" && Number.isFinite(coordinate) && Math.abs(coordinate) <= 16384);
+}
+function isValidSettings(format, value, dimensions) {
+  const roi = value.roi;
+  const corners = value.corners;
+  const thresholdMode = value.thresholdMode;
+  const threshold = value.threshold;
+  const usesManualThreshold = format === "classic" || thresholdMode === "manual";
+  const minimumThreshold = usesManualThreshold ? 0 : -50;
+  const maximumThreshold = usesManualThreshold ? 255 : 80;
+  if (!isRecord2(roi)) {
+    return false;
+  }
+  const roiValues = [roi.x, roi.y, roi.width, roi.height];
+  const validRoi = roiValues.every((coordinate) => typeof coordinate === "number" && Number.isSafeInteger(coordinate)) && Number(roi.x) >= 0 && Number(roi.y) >= 0 && Number(roi.width) > 0 && Number(roi.height) > 0 && Number(roi.x) + Number(roi.width) <= dimensions.width && Number(roi.y) + Number(roi.height) <= dimensions.height;
+  const validCorners = corners === null || Array.isArray(corners) && corners.length === 2 && isPoint(corners[0]) && isPoint(corners[1]);
+  return value.format === format && validRoi && validCorners && (thresholdMode === "auto" || thresholdMode === "manual") && typeof threshold === "number" && Number.isFinite(threshold) && threshold >= minimumThreshold && threshold <= maximumThreshold && typeof value.fov === "number" && Number.isFinite(value.fov) && value.fov >= 10 && value.fov <= 140 && typeof value.radiusMm === "number" && Number.isFinite(value.radiusMm) && value.radiusMm >= 8 && value.radiusMm <= 16;
+}
+function parseSavedPreferences(format, value) {
+  if (!isRecord2(value) || !isRecord2(value.frameDimensions)) {
+    return null;
+  }
+  const width = value.frameDimensions.width;
+  const height = value.frameDimensions.height;
+  if (!isDimension(width) || !isDimension(height) || !isRecord2(value.settings)) {
+    return null;
+  }
+  const frameDimensions = { width, height };
+  if (!isValidSettings(format, value.settings, frameDimensions)) {
+    return null;
+  }
+  const settings = {
+    format,
+    roi: {
+      x: Number(value.settings.roi.x),
+      y: Number(value.settings.roi.y),
+      width: Number(value.settings.roi.width),
+      height: Number(value.settings.roi.height)
+    },
+    threshold: Number(value.settings.threshold),
+    thresholdMode: value.settings.thresholdMode,
+    fov: Number(value.settings.fov),
+    radiusMm: Number(value.settings.radiusMm),
+    corners: value.settings.corners === null ? null : [
+      [
+        Number(value.settings.corners[0][0]),
+        Number(value.settings.corners[0][1])
+      ],
+      [
+        Number(value.settings.corners[1][0]),
+        Number(value.settings.corners[1][1])
+      ]
+    ]
+  };
+  return { frameDimensions, settings };
 }
 
 // ../frontend/apps/web/src/features/scene-eye-tracking/calibration-profile-validation.ts
-function isRecord2(value) {
+function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isNumber(value) {
   return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 1000000000000;
 }
-function isPoint(value) {
+function isPoint2(value) {
   return Array.isArray(value) && value.length === 2 && value.every(isNumber);
 }
 function isErrorMetric(value) {
   return value === null || isNumber(value) && value >= 0;
 }
 function isTransform(value) {
-  return isRecord2(value) && isNumber(value.rotation) && value.rotation >= 0 && value.rotation < 360 && typeof value.mirrorX === "boolean" && typeof value.mirrorY === "boolean";
+  return isRecord3(value) && isNumber(value.rotation) && value.rotation >= 0 && value.rotation < 360 && typeof value.mirrorX === "boolean" && typeof value.mirrorY === "boolean";
 }
 function isOrientation(value) {
-  return isRecord2(value) && isTransform(value.eye) && isTransform(value.scene);
+  return isRecord3(value) && isTransform(value.eye) && isTransform(value.scene);
+}
+function isSavedCamera(value) {
+  return isRecord3(value) && typeof value.sourceKey === "string" && /^[a-f0-9]{64}$/.test(value.sourceKey) && isTransform(value.transform) && isRecord3(value.captureSize) && [value.captureSize.width, value.captureSize.height].every((n) => isNumber(n) && Number.isInteger(n) && n > 0 && n <= 16384);
+}
+function isSavedEye(value, format) {
+  if (!isSavedCamera(value)) {
+    return false;
+  }
+  const prefs = parseSavedPreferences(format, value);
+  const model = value.model;
+  return !!prefs && isRecord3(model) && model.ready === true && isPoint2(model.center) && model.center[0] >= 0 && model.center[1] >= 0 && model.center[0] <= prefs.frameDimensions.width && model.center[1] <= prefs.frameDimensions.height && isNumber(model.radius) && model.radius > 0 && model.radius <= Math.max(prefs.frameDimensions.width, prefs.frameDimensions.height) && isNumber(model.residual) && model.residual >= 0 && isNumber(model.samples) && Number.isInteger(model.samples) && model.samples >= 0 && isNumber(model.coverage) && model.coverage >= 0 && model.coverage <= 1;
 }
 function isSetup(value) {
-  return isRecord2(value) && (value.trackerFormat === "classic" || value.trackerFormat === "spatial") && (value.binocular === undefined || typeof value.binocular === "boolean") && (!value.binocular || typeof value.fingerprint === "string") && isOrientation(value.orientation) && (value.fingerprint === undefined || typeof value.fingerprint === "string" && value.fingerprint.length > 0 && value.fingerprint.length <= 20000);
+  return isRecord3(value) && (value.trackerFormat === "classic" || value.trackerFormat === "spatial") && (value.binocular === undefined || typeof value.binocular === "boolean") && (!value.binocular || typeof value.fingerprint === "string") && isOrientation(value.orientation) && (value.rig === undefined || isRecord3(value.rig) && typeof value.fingerprint === "string" && (value.rig.horizontalFov === undefined || isNumber(value.rig.horizontalFov) && value.rig.horizontalFov > 5 && value.rig.horizontalFov < 150) && isSavedCamera(value.rig.scene) && isSavedEye(value.rig.eye, value.trackerFormat) && (value.binocular ? isSavedEye(value.rig.secondEye, value.trackerFormat) : value.rig.secondEye === undefined)) && (value.fingerprint === undefined || typeof value.fingerprint === "string" && value.fingerprint.length > 0 && value.fingerprint.length <= 20000);
 }
 function isHold(value, binocular) {
-  if (!isRecord2(value) || !Number.isInteger(value.region) || !isPoint(value.feature) || binocular && !isPoint(value.secondEye) || !isPoint(value.target)) {
+  if (!isRecord3(value) || !Number.isInteger(value.region) || !isPoint2(value.feature) || binocular && !isPoint2(value.secondEye) || !isPoint2(value.target)) {
     return false;
   }
   if (!Array.isArray(value.pairs) || value.pairs.length !== 1) {
     return false;
   }
   const pair = value.pairs[0];
-  if (!isRecord2(pair) || !isPoint(pair.feature) || !isPoint(pair.target) || binocular && !isPoint(pair.secondEye)) {
+  if (!isRecord3(pair) || !isPoint2(pair.feature) || !isPoint2(pair.target) || binocular && !isPoint2(pair.secondEye)) {
     return false;
   }
   return [pair.eyeId, pair.sceneId, pair.eyeTimestamp, pair.sceneTimestamp].every(isNumber) && isNumber(pair.width) && pair.width > 0 && pair.width <= 16384 && isNumber(pair.height) && pair.height > 0 && pair.height <= 16384 && typeof pair.handedness === "string";
 }
 function isCalibration(value) {
-  if (!isRecord2(value) || !["affine", "quadratic", "projective"].includes(String(value.model))) {
+  if (!isRecord3(value) || !["affine", "quadratic", "projective"].includes(String(value.model))) {
     return false;
   }
   const coefficientCount = value.model === "quadratic" ? 6 : 3;
   const binocular = value.binocular !== undefined;
   if (value.geometry !== undefined) {
-    if (!binocular || !isRecord2(value.geometry) || !isNumber(value.geometry.horizontalFov) || value.geometry.horizontalFov <= 5 || value.geometry.horizontalFov >= 150) {
+    if (!binocular || !isRecord3(value.geometry) || !isNumber(value.geometry.horizontalFov) || value.geometry.horizontalFov <= 5 || value.geometry.horizontalFov >= 150) {
       return false;
     }
     if (value.geometry.assumedEyeSpacingMm !== undefined && (!isNumber(value.geometry.assumedEyeSpacingMm) || value.geometry.assumedEyeSpacingMm < 20 || value.geometry.assumedEyeSpacingMm > 100)) {
@@ -2377,7 +2817,7 @@ function isCalibration(value) {
       return false;
     }
     const validPose = (pose) => {
-      if (!isRecord2(pose) || !Array.isArray(pose.rotation) || pose.rotation.length !== 9 || !pose.rotation.every(isNumber) || !Array.isArray(pose.translation) || pose.translation.length !== 3 || !pose.translation.every(isNumber)) {
+      if (!isRecord3(pose) || !Array.isArray(pose.rotation) || pose.rotation.length !== 9 || !pose.rotation.every(isNumber) || !Array.isArray(pose.translation) || pose.translation.length !== 3 || !pose.translation.every(isNumber)) {
         return false;
       }
       return !!transformRay({ origin: [0, 0, 0], direction: [0, 0, 1] }, pose);
@@ -2392,13 +2832,13 @@ function isCalibration(value) {
   if (!Array.isArray(value.coefficients) || value.coefficients.length !== 2 || !value.coefficients.every((row) => Array.isArray(row) && row.length === coefficientCount && row.every(isNumber))) {
     return false;
   }
-  if (!isPoint(value.mean) || !isPoint(value.scale) || value.scale.some((scale) => scale <= 0)) {
+  if (!isPoint2(value.mean) || !isPoint2(value.scale) || value.scale.some((scale) => scale <= 0)) {
     return false;
   }
-  if (value.model === "projective" && !isPoint(value.denominator)) {
+  if (value.model === "projective" && !isPoint2(value.denominator)) {
     return false;
   }
-  if (!isRecord2(value.bounds) || !isPoint(value.bounds.min) || !isPoint(value.bounds.max)) {
+  if (!isRecord3(value.bounds) || !isPoint2(value.bounds.min) || !isPoint2(value.bounds.max)) {
     return false;
   }
   if (!isErrorMetric(value.crossValidationRms) || !isErrorMetric(value.maxValidationError)) {
@@ -2410,11 +2850,11 @@ function isCalibration(value) {
   if (value.maxTrainingError !== undefined && !isErrorMetric(value.maxTrainingError)) {
     return false;
   }
-  if (!Array.isArray(value.holds) || value.holds.length < 1 || (binocular ? value.holds.length !== 9 && value.holds.length !== 18 : value.holds.length > 9) || !value.holds.every((hold) => isHold(hold, binocular))) {
+  if (!Array.isArray(value.holds) || value.holds.length < 1 || (binocular ? ![5, 9, 18].includes(value.holds.length) || value.holds.length === 5 && value.geometry !== undefined : value.holds.length > 9) || !value.holds.every((hold) => isHold(hold, binocular))) {
     return false;
   }
   if (value.onePoint !== undefined) {
-    if (!isRecord2(value.onePoint) || !["previous", "projection"].includes(String(value.onePoint.basis)) || !isPoint(value.onePoint.gain)) {
+    if (!isRecord3(value.onePoint) || !["previous", "projection"].includes(String(value.onePoint.basis)) || !isPoint2(value.onePoint.gain)) {
       return false;
     }
     if (value.onePoint.gain.some((gain) => Math.abs(gain) < 0.01 || Math.abs(gain) > 4)) {
@@ -2427,5 +2867,24 @@ function isCalibration(value) {
   return true;
 }
 function isSceneCalibrationProfile(value) {
-  return isRecord2(value) && typeof value.id === "string" && value.id.length > 0 && value.id.length <= 80 && typeof value.name === "string" && value.name.trim().length > 0 && value.name.length <= 60 && typeof value.updatedAt === "string" && Number.isFinite(Date.parse(value.updatedAt)) && ["hand", "marker", "one-point"].includes(String(value.method)) && (value.unverified === undefined || typeof value.unverified === "boolean") && isCalibration(value.calibration) && isSetup(value.setup) && !!value.calibration.binocular === !!value.setup.binocular && isPoint(value.offset) && value.offset.every((coordinate) => Math.abs(coordinate) <= 1) && isNumber(value.delayMs) && Math.abs(value.delayMs) <= 500;
+  return isRecord3(value) && typeof value.id === "string" && value.id.length > 0 && value.id.length <= 80 && typeof value.name === "string" && value.name.trim().length > 0 && value.name.length <= 60 && typeof value.updatedAt === "string" && Number.isFinite(Date.parse(value.updatedAt)) && ["hand", "marker", "one-point"].includes(String(value.method)) && (value.unverified === undefined || typeof value.unverified === "boolean") && isCalibration(value.calibration) && isSetup(value.setup) && !!value.calibration.binocular === !!value.setup.binocular && isPoint2(value.offset) && value.offset.every((coordinate) => Math.abs(coordinate) <= 1) && isNumber(value.delayMs) && Math.abs(value.delayMs) <= 500;
+}
+// ../frontend/apps/web/src/features/scene-eye-tracking/calibration-profiles.ts
+function compactSceneCalibration(calibration) {
+  return {
+    ...calibration,
+    holds: calibration.holds.map((hold) => ({
+      ...hold,
+      pairs: hold.pairs.slice(0, 1).map((pair) => {
+        const summary = {
+          ...pair,
+          feature: [...hold.feature],
+          ...hold.secondEye ? { secondEye: hold.secondEye } : {},
+          target: [...hold.target]
+        };
+        delete summary.rays;
+        return summary;
+      })
+    }))
+  };
 }

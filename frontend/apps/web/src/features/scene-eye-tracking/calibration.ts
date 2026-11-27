@@ -7,6 +7,7 @@ import type {
 import {
   intersectBinocularRays,
   normalize,
+  reflectRayX,
   transformRay,
 } from "../eye-tracking/geometry"
 import { rotateHeadVector } from "../eye-tracking/head-tracking/head-geometry"
@@ -17,9 +18,11 @@ import {
   mapBinocularGaze,
 } from "../eye-tracking/calibration-mapping"
 import type {
+  BinocularSceneProjection,
   CalibrationFitResult,
   EvidenceIssue,
   PairInspectionResult,
+  SceneCalibrationFitOptions,
   ValidationResidual,
 } from "./calibration.types"
 import type {
@@ -31,6 +34,7 @@ import type {
   HandObservation,
   ReferenceObservation,
   SceneCalibration,
+  SceneCameraReflections,
   ValidationPoint,
   ValidationResult,
   BinocularSceneGeometry,
@@ -46,6 +50,17 @@ export const MAX_HAND_RECOVERY_MS = 3000
 export const MIN_EYE_CONFIDENCE = 0.7
 export const MAX_EYE_MOVEMENT_RAD = 0.03
 const MAX_EYE_SCATTER_RAD = 0.01
+const MAX_FINGERTIP_SCATTER = 0.012
+const MAX_FINGERTIP_MOVEMENT = 0.025
+const MIN_HOLD_SAMPLES = 20
+const MIN_HOLD_DURATION_MS = 800
+const UNSTEADY_HOLD_PROGRESS_LIMIT = 0.85
+const MIN_HOLD_INLIER_FRACTION = 2 / 3
+const MAX_HOLD_WINDOW_MS = 8000
+const MAX_HOLD_WINDOW_SAMPLES = 120
+const MAX_BRIEF_HOLD_GAP_MS = 100
+const MAX_HOLD_RESUME_CREDIT_MS = 50
+const HOLD_SETTLE_MS = 300
 // Normalized image error, not an angular accuracy claim.
 export const MAX_CALIBRATION_RMS = 0.025
 export const MAX_CALIBRATION_POINT_ERROR = 0.05
@@ -67,7 +82,7 @@ export const CALIBRATION_TARGETS: readonly Point[] = [
   [0.5, 0.5],
   [0.15, 0.15],
   [0.5, 0.15],
-  [0.85, 0.15],
+  [0.77, 0.27],
   [0.85, 0.5],
   [0.85, 0.85],
   [0.5, 0.85],
@@ -77,6 +92,9 @@ export const CALIBRATION_TARGETS: readonly Point[] = [
 // Alternate distance while distributing each distance across the scene.
 export const BINOCULAR_CALIBRATION_TARGETS: readonly Point[] = [
   0, 1, 2, 4, 3, 6, 5, 8, 7,
+].map((index) => CALIBRATION_TARGETS[index])
+export const FIVE_POINT_CALIBRATION_TARGETS: readonly Point[] = [
+  0, 1, 3, 5, 7,
 ].map((index) => CALIBRATION_TARGETS[index])
 export const VALIDATION_TARGETS: readonly Point[] = [
   [0.3, 0.3],
@@ -99,7 +117,8 @@ export function fitAutomaticBinocularSceneGeometry(
 export function fitBinocularSceneGeometry(
   samples: CalibrationPair[],
   rig?: BinocularSceneRig,
-  knownFov?: number
+  knownFov?: number,
+  reflections?: SceneCameraReflections
 ): BinocularSceneGeometry | null {
   const automatic = !rig
   const fitFov = automatic && knownFov === undefined
@@ -154,14 +173,20 @@ export function fitBinocularSceneGeometry(
       ? Math.tan(((rig?.horizontalFov ?? knownFov!) * Math.PI) / 360)
       : Math.exp(p[9])
   const eyeNames = ["first", "second"] as const
+  // A single image flip reverses handedness. Rectify it before fitting a
+  // proper rotation, then project the result back into the displayed image.
+  const rays = samples.map(({ rays }) => ({
+    first: reflectRayX(rays!.first, reflections?.first),
+    second: reflectRayX(rays!.second, reflections?.second),
+  }))
   const localOrigins = eyeNames.map(
     (name) =>
       [0, 1, 2].map((axis) =>
-        median(samples.map((sample) => sample.rays![name].origin[axis]))
+        median(rays.map((pair) => pair[name].origin[axis]))
       ) as Vector3
   )
-  const directions = samples.map((sample) =>
-    eyeNames.map((name) => normalize(sample.rays![name].direction))
+  const directions = rays.map((pair) =>
+    eyeNames.map((name) => normalize(pair[name].direction))
   )
   if (directions.some((pair) => pair.some((direction) => !direction))) {
     return null
@@ -173,14 +198,14 @@ export function fitBinocularSceneGeometry(
     for (let i = 0; i < samples.length; i++) {
       const sample = samples[i]
       const sceneRay = normalize([
-        (sample.target[0] - 0.5) * 2 * tangent,
+        (sample.target[0] - 0.5) * 2 * tangent * (reflections?.scene ? -1 : 1),
         ((sample.target[1] - 0.5) * 2 * tangent * sample.height) / sample.width,
         1,
       ])!
       const depth = Math.exp(p[depthOffset + i])
       for (let eye = 0; eye < 2; eye++) {
         const rotation = p.slice(eye * 3, eye * 3 + 3) as Vector3
-        const originDelta = samples[i].rays![eyeNames[eye]].origin.map(
+        const originDelta = rays[i][eyeNames[eye]].origin.map(
           (v, axis) => v - localOrigins[eye][axis]
         ) as Vector3
         const shifted = rotateHeadVector(originDelta, rotation)
@@ -267,6 +292,9 @@ export function fitBinocularSceneGeometry(
   return {
     first: pose(0),
     second: pose(1),
+    ...(reflections && Object.values(reflections).some(Boolean)
+      ? { reflections }
+      : {}),
     horizontalFov:
       rig?.horizontalFov ??
       (2 * Math.atan(tangentFor(best.parameters)) * 180) / Math.PI,
@@ -279,13 +307,7 @@ export function projectBinocularSceneGeometry(
   rays: BinocularRays,
   width: number,
   height: number
-): {
-  position: Point
-  point: Vector3
-  separation: number
-  vergenceDegrees: number
-  eyeDistance: number
-} | null {
+): BinocularSceneProjection | null {
   if (
     !finite([width, height, model.horizontalFov]) ||
     width <= 0 ||
@@ -295,8 +317,14 @@ export function projectBinocularSceneGeometry(
   ) {
     return null
   }
-  const first = transformRay(rays.first, model.first)
-  const second = transformRay(rays.second, model.second)
+  const first = transformRay(
+    reflectRayX(rays.first, model.reflections?.first),
+    model.first
+  )
+  const second = transformRay(
+    reflectRayX(rays.second, model.reflections?.second),
+    model.second
+  )
   const intersection = first && second && intersectBinocularRays(first, second)
   if (
     !first ||
@@ -309,7 +337,9 @@ export function projectBinocularSceneGeometry(
   }
   const tangent = Math.tan((model.horizontalFov * Math.PI) / 360)
   const position: Point = [
-    0.5 + intersection.point[0] / intersection.point[2] / (2 * tangent),
+    0.5 +
+      (model.reflections?.scene ? -1 : 1) *
+        (intersection.point[0] / intersection.point[2] / (2 * tangent)),
     0.5 +
       intersection.point[1] /
         intersection.point[2] /
@@ -396,6 +426,12 @@ export function eyeEvidenceIssue(
 }
 export const sceneRegion = (p: Point) =>
   Math.min(2, Math.floor(p[1] * 3)) * 3 + Math.min(2, Math.floor(p[0] * 3))
+function acceptsTargetRegion(c: Collector, target: Point | null) {
+  return (
+    !!c.regionTarget ||
+    (c.mode === "calibration" && !!target && sceneRegion(target) === 2)
+  )
+}
 export function pairObservation(
   eyes: EyeObservation[],
   hand: HandObservation,
@@ -528,6 +564,7 @@ export function createCollector(
     targets,
     holds: [],
     pending: [],
+    settling: [],
     anchor: null,
     candidate: null,
     lastEyeId: -1,
@@ -549,8 +586,11 @@ function collectorTargets(c: Collector) {
 }
 function clearHold(c: Collector) {
   c.pending = []
+  c.settling = []
   c.anchor = null
   c.paused = false
+  c.pauseStartedAt = undefined
+  c.pausedAt = undefined
   c.heldDurationMs = 0
   c.recoveryLimitMs = MAX_HAND_GAP_MS
   c.movementSince = null
@@ -607,21 +647,148 @@ export function pairedEyeMovement(
       : 0
   )
 }
+function settleBinocularHold(c: Collector, pair: CalibrationPair) {
+  c.settling = [...c.settling, pair]
+    .filter(
+      (sample) =>
+        pair.sceneTimestamp - sample.sceneTimestamp <= 2 * HOLD_SETTLE_MS
+    )
+    .slice(-32)
+  if (
+    c.settling.length < 3 ||
+    pair.sceneTimestamp - c.settling[0].sceneTimestamp < HOLD_SETTLE_MS
+  ) {
+    return null
+  }
+  const center = aggregate(c.settling)
+  const stable = c.settling.filter(
+    (sample) =>
+      pairedEyeMovement(sample, center) <= MAX_EYE_MOVEMENT_RAD &&
+      distance(sample.target, center.target) <= MAX_FINGERTIP_MOVEMENT
+  )
+  if (
+    stable.length < 3 ||
+    stable.length < MIN_HOLD_INLIER_FRACTION * c.settling.length ||
+    stable.at(-1) !== pair ||
+    pair.sceneTimestamp - stable[0].sceneTimestamp < HOLD_SETTLE_MS
+  ) {
+    return null
+  }
+  c.settling = []
+  // The median is only a movement reference. Saved points use measured pairs.
+  return {
+    ...stable[0],
+    feature: center.feature,
+    secondEye: center.secondEye,
+    target: center.target,
+  }
+}
+function assessHold(
+  window: Collector["pending"],
+  observedMs: number,
+  selectStablePairs: boolean,
+  inlierRadius = 2
+) {
+  const samples = window.map(({ pair }) => pair)
+  const center = aggregate(samples)
+  let pairs = samples
+  let hasConsensus = true
+  let latestIsStable = true
+  if (selectStablePairs) {
+    pairs = []
+    observedMs = 0
+    let previousIsStable = false
+    for (const { pair, observedMs: interval } of window) {
+      const stable =
+        pairedEyeMovement(pair, center) <= inlierRadius * MAX_EYE_SCATTER_RAD &&
+        distance(pair.target, center.target) <=
+          inlierRadius * MAX_FINGERTIP_SCATTER
+      if (stable) {
+        pairs.push(pair)
+        if (previousIsStable) {
+          observedMs += interval
+        }
+      }
+      previousIsStable = stable
+    }
+    hasConsensus = pairs.length >= MIN_HOLD_INLIER_FRACTION * samples.length
+    latestIsStable = previousIsStable
+  }
+  const hold =
+    pairs.length > 0 && pairs.length < samples.length
+      ? aggregate(pairs)
+      : { ...center, pairs }
+  const scatter = (error: (pair: CalibrationPair) => number) =>
+    pairs.length
+      ? Math.sqrt(
+          pairs.reduce((sum, pair) => sum + error(pair) ** 2, 0) / pairs.length
+        )
+      : Infinity
+  return {
+    hold,
+    observedMs,
+    hasConsensus,
+    latestIsStable,
+    fingerSteady:
+      scatter((pair) => distance(pair.target, hold.target)) <=
+      MAX_FINGERTIP_SCATTER,
+    gazeSteady:
+      scatter((pair) => pairedEyeMovement(pair, hold)) <= MAX_EYE_SCATTER_RAD,
+  }
+}
+function recentHoldStart(samples: Collector["pending"]) {
+  let span = 0
+  for (let start = samples.length - 2; start >= 0; start--) {
+    span += samples[start + 1].observedMs
+    if (
+      samples.length - start >= MIN_HOLD_SAMPLES &&
+      span >= MIN_HOLD_DURATION_MS
+    ) {
+      return start
+    }
+  }
+  return 0
+}
+function isSteadyHold(stability: ReturnType<typeof assessHold>) {
+  return (
+    stability.hasConsensus && stability.gazeSteady && stability.fingerSteady
+  )
+}
+function canSaveHold(stability: ReturnType<typeof assessHold>) {
+  return (
+    isSteadyHold(stability) &&
+    stability.latestIsStable &&
+    stability.hold.pairs.length >= MIN_HOLD_SAMPLES &&
+    stability.observedMs >= MIN_HOLD_DURATION_MS
+  )
+}
 export function collectPair(
   c: Collector,
   pair: CalibrationPair | null,
   missingTimestamp?: number,
   evidenceHint?: string,
-  recoveryLimitMs = MAX_HAND_GAP_MS
+  recoveryLimitMs = MAX_HAND_GAP_MS,
+  referenceTimestamp?: number
 ): CollectionResult {
+  let referenceInterval = 0
+  if (
+    referenceTimestamp !== undefined &&
+    Number.isFinite(referenceTimestamp) &&
+    referenceTimestamp > (c.lastReferenceTimestamp ?? -Infinity)
+  ) {
+    referenceInterval =
+      referenceTimestamp - (c.lastReferenceTimestamp ?? referenceTimestamp)
+    c.lastReferenceTimestamp = referenceTimestamp
+  }
   const targets = collectorTargets(c)
   const required = targets.length || 1
   const target = c.targetOverride ?? targets[c.holds.length] ?? null
+  const targetIsRegion = acceptsTargetRegion(c, target)
   const limit = c.armed ? recoveryLimitMs : MAX_HAND_GAP_MS
   const recovering =
     !!c.candidate &&
     missingTimestamp !== undefined &&
-    missingTimestamp >= c.lastTimestamp &&
+    missingTimestamp >= c.lastTimestamp - MAX_PAIR_SKEW_MS &&
     missingTimestamp - c.lastTimestamp <= limit
   // A brief detection miss must not make the lock button flicker. The last
   // observed location permits confirmation only; it never supplies samples.
@@ -630,19 +797,32 @@ export function collectPair(
     !!available &&
     (c.freeTarget ||
       (!!target &&
-        (c.regionTarget
+        (targetIsRegion
           ? sceneRegion(available.target) === sceneRegion(target)
           : Math.hypot(
               (available.target[0] - target[0]) * available.width,
               (available.target[1] - target[1]) * available.height
             ) <=
             Math.min(available.width, available.height) * 0.1)))
-  const regionHint = c.regionTarget ? "highlighted section" : "ring"
+  const regionHint = targetIsRegion ? "highlighted section" : "ring"
+  const useRollingHold = c.binocular || c.regionTarget === true
   let hint = c.armed ? "Hold steady." : `Place fingertip in the ${regionHint}.`
   let saved = false
+  let addedSample = false
   if (!pair) {
     if (recovering) {
       c.paused = true
+      // An eye frame can be captured before the most recent hand frame
+      // and delivered after it. Keep the existing hold without adding time.
+      c.pauseStartedAt = Math.min(
+        c.pauseStartedAt ?? Infinity,
+        missingTimestamp
+      )
+      c.pausedAt = Math.max(
+        c.pausedAt ?? -Infinity,
+        missingTimestamp,
+        c.lastTimestamp
+      )
       c.recoveryLimitMs = limit
       hint = evidenceHint ?? "Reacquiring hand…"
     } else {
@@ -651,7 +831,8 @@ export function collectPair(
       hint = evidenceHint ?? "Waiting for eye and hand."
     }
   } else if (pair.eyeId > c.lastEyeId && pair.sceneId > c.lastSceneId) {
-    const gap = pair.sceneTimestamp - c.lastTimestamp
+    const previousTimestamp = c.lastTimestamp
+    const gap = pair.sceneTimestamp - previousTimestamp
     c.lastTimestamp = pair.sceneTimestamp
     c.lastEyeId = pair.eyeId
     c.lastSceneId = pair.sceneId
@@ -669,21 +850,29 @@ export function collectPair(
         clearHold(c)
       }
       const fingerMoved =
-        !!c.anchor && distance(c.anchor.target, pair.target) > 0.025
+        !!c.anchor &&
+        distance(c.anchor.target, pair.target) > MAX_FINGERTIP_MOVEMENT
       const gazeMoved =
         !!c.anchor && pairedEyeMovement(c.anchor, pair) > MAX_EYE_MOVEMENT_RAD
       if (!nearTarget || fingerMoved || gazeMoved) {
+        if (!nearTarget) {
+          c.settling = []
+        }
         // Detector jitter contributes neither a sample nor hold time. Keep
         // earlier evidence unless fresh movement persists for 200 ms.
         c.movementSince ??= pair.sceneTimestamp
         c.paused = true
         hint = gazeMoved
-          ? "Gaze moved. Hold steady…"
-          : "Fingertip moved. Hold steady…"
+          ? "Gaze readings shifted. Hold steady…"
+          : "Fingertip readings shifted. Hold steady…"
         if (pair.sceneTimestamp - c.movementSince >= 200) {
           clearHold(c)
           if (nearTarget) {
-            c.anchor = pair
+            if (pair.secondEye) {
+              c.settling = [pair]
+            } else {
+              c.anchor = pair
+            }
             hint = "Settling gaze and fingertip…"
           } else {
             c.paused = true
@@ -693,46 +882,135 @@ export function collectPair(
       } else {
         c.movementSince = null
         if (!c.anchor) {
-          clearHold(c)
-          c.anchor = pair
+          c.anchor = pair.secondEye ? settleBinocularHold(c, pair) : pair
           hint = "Settling gaze and fingertip…"
         }
-        if (pair.sceneTimestamp - c.anchor.sceneTimestamp >= 300) {
-          if (c.pending.length && !c.paused) {
-            c.heldDurationMs += gap
+        if (
+          c.anchor &&
+          pair.sceneTimestamp - c.anchor.sceneTimestamp >= HOLD_SETTLE_MS
+        ) {
+          let observedMs = 0
+          if (c.pending.length) {
+            if (!c.paused) {
+              observedMs = gap
+            } else if (referenceInterval > 0) {
+              let resumedInterval =
+                referenceInterval < gap ? referenceInterval : 0
+              if (c.pausedAt !== undefined) {
+                resumedInterval = pair.sceneTimestamp - c.pausedAt
+              }
+              // Two fresh pairs can straddle a brief miss. Keep the longer
+              // observed side without counting the outage or bridging long gaps.
+              if (
+                useRollingHold &&
+                gap <= MAX_BRIEF_HOLD_GAP_MS &&
+                c.pauseStartedAt !== undefined &&
+                c.pauseStartedAt < pair.sceneTimestamp
+              ) {
+                const timeBeforePause = c.pauseStartedAt - previousTimestamp
+                resumedInterval = Math.max(resumedInterval, timeBeforePause)
+              }
+              observedMs = Math.max(
+                0,
+                Math.min(
+                  resumedInterval,
+                  referenceInterval,
+                  gap,
+                  MAX_HOLD_RESUME_CREDIT_MS
+                )
+              )
+            }
           }
-          c.pending.push(pair)
+          c.pending.push({ pair, observedMs })
+          c.heldDurationMs += observedMs
+          addedSample = true
+          if (useRollingHold) {
+            while (
+              c.pending.length > MAX_HOLD_WINDOW_SAMPLES ||
+              pair.sceneTimestamp - c.pending[0].pair.sceneTimestamp >
+                MAX_HOLD_WINDOW_MS
+            ) {
+              c.heldDurationMs -= c.pending.shift()!.observedMs
+            }
+            c.heldDurationMs -= c.pending[0].observedMs
+            c.pending[0].observedMs = 0
+          }
         }
         c.paused = false
-        if (c.pending.length >= 20 && c.heldDurationMs >= 800) {
-          const hold = aggregate(c.pending)
-          const scatter = (axis: "target" | "feature") =>
-            Math.sqrt(
-              c.pending.reduce(
-                (sum, p) =>
-                  sum +
-                  (axis === "feature"
-                    ? pairedEyeMovement(p, hold)
-                    : distance(p.target, hold.target)) **
-                    2,
-                0
-              ) / c.pending.length
-            )
-          const fingerSteady = scatter("target") <= 0.012
-          const gazeSteady = scatter("feature") <= MAX_EYE_SCATTER_RAD
-          if (fingerSteady && gazeSteady) {
-            c.holds.push(hold)
-            c.targetOverride = null
-            saved = true
-            c.armed = false
-            hint = "Point saved."
-          } else {
-            hint = gazeSteady
-              ? "Hold your fingertip steady."
-              : "Hold your gaze on your fingertip."
-          }
-          clearHold(c)
+        c.pauseStartedAt = undefined
+        c.pausedAt = undefined
+      }
+    }
+  }
+  let sampleCount = c.pending.length
+  let observedMs = c.heldDurationMs
+  let progressLimit = 0.99
+  const enoughRawEvidence =
+    sampleCount >= MIN_HOLD_SAMPLES && observedMs >= MIN_HOLD_DURATION_MS
+  if (sampleCount && (useRollingHold || (addedSample && enoughRawEvidence))) {
+    let stability = assessHold(c.pending, observedMs, useRollingHold)
+    if (
+      addedSample &&
+      enoughRawEvidence &&
+      useRollingHold &&
+      c.mode === "calibration" &&
+      !canSaveHold(stability)
+    ) {
+      // Older jitter can fail the whole window even after a new steady hold.
+      // Test the most recent span that could meet the same count and time.
+      const start = recentHoldStart(c.pending)
+      if (start > 0) {
+        const recent = assessHold(c.pending.slice(start), 0, true)
+        if (canSaveHold(recent)) {
+          stability = recent
         }
+      }
+      // Moderate outliers can fall inside the broad window yet dominate RMS.
+      // Recover the tighter cluster only if it meets the same save criteria
+      // against the full set of observations.
+      if (
+        stability.hasConsensus &&
+        stability.latestIsStable &&
+        (!stability.gazeSteady || !stability.fingerSteady)
+      ) {
+        const tight = assessHold(c.pending, 0, true, 1)
+        if (canSaveHold(tight)) {
+          stability = tight
+        }
+      }
+    }
+    sampleCount = stability.hold.pairs.length
+    observedMs = stability.observedMs
+    if (!isSteadyHold(stability) || !stability.latestIsStable) {
+      progressLimit = UNSTEADY_HOLD_PROGRESS_LIMIT
+    }
+    if (addedSample && enoughRawEvidence) {
+      if (!isSteadyHold(stability)) {
+        hint =
+          stability.gazeSteady && stability.hasConsensus
+            ? "Fingertip readings are unstable. Hold steady."
+            : "Waiting for steadier eye and fingertip readings."
+        if (!useRollingHold) {
+          clearHold(c)
+          sampleCount = observedMs = 0
+        }
+      } else if (canSaveHold(stability)) {
+        // Accuracy checks score every raw pair in the settled window, including
+        // jitter, even when the stable subset determines when sampling is done.
+        c.holds.push(
+          c.mode === "validation" && useRollingHold
+            ? aggregate(c.pending.map(({ pair }) => pair))
+            : stability.hold
+        )
+        c.targetOverride = null
+        saved = true
+        c.armed = false
+        hint = "Point saved."
+        clearHold(c)
+      } else if (sampleCount >= MIN_HOLD_SAMPLES && stability.latestIsStable) {
+        hint = "Samples received. Keep holding for more steady tracking time."
+      } else {
+        hint = "Collecting more steady readings…"
       }
     }
   }
@@ -746,23 +1024,30 @@ export function collectPair(
       status = c.pending.length ? "capturing" : "settling"
     }
   }
+  const nextTarget = c.targetOverride ?? targets[c.holds.length] ?? null
   return {
     complete: c.holds.length >= required,
     progress: saved
       ? 1
-      : Math.min(1, c.pending.length / 20, c.heldDurationMs / 800),
+      : Math.min(
+          progressLimit,
+          sampleCount / MIN_HOLD_SAMPLES,
+          observedMs / MIN_HOLD_DURATION_MS
+        ),
     hint,
     holds: c.holds,
     armed: c.armed,
     status,
-    samples: saved ? c.holds.at(-1)!.pairs.length : c.pending.length,
+    samples: saved ? c.holds.at(-1)!.pairs.length : sampleCount,
     canLock:
-      !!nearTarget &&
       !c.armed &&
       c.holds.length < required &&
-      (c.freeTarget ||
-        target === (c.targetOverride ?? targets[c.holds.length])),
-    target: c.targetOverride ?? targets[c.holds.length] ?? null,
+      (c.allowEarlyLock === true ||
+        (nearTarget &&
+          (c.freeTarget ||
+            target === (c.targetOverride ?? targets[c.holds.length])))),
+    target: nextTarget,
+    targetIsRegion: acceptsTargetRegion(c, nextTarget),
   }
 }
 function terms(p: Point, model: SceneCalibration["model"]): number[] {
@@ -978,7 +1263,8 @@ export function inspectSceneCalibration(
   holds: CalibrationHold[],
   sweep: CalibrationPair[] = [],
   rig?: BinocularSceneRig,
-  horizontalFov?: number
+  horizontalFov?: number,
+  { fixedDistance = false, reflections }: SceneCalibrationFitOptions = {}
 ): CalibrationFitResult {
   const failure = (reason: string): CalibrationFitResult => ({
     calibration: null,
@@ -992,18 +1278,24 @@ export function inspectSceneCalibration(
     return failure("Invalid camera or gaze coordinates. Reconnect the cameras.")
   }
   const binocular = holds.some((hold) => hold.secondEye)
+  const required = fixedDistance ? FIVE_POINT_CALIBRATION_TARGETS.length : 9
+  const twoPasses = binocular && !fixedDistance && holds.length === 2 * required
+  const targetRegions = new Set(holds.slice(0, required).map((h) => h.region))
   if (
-    (binocular
-      ? holds.length !== 9 && holds.length !== 18
-      : holds.length !== 9) ||
-    new Set(holds.slice(0, 9).map((h) => h.region)).size !== 9 ||
-    (binocular &&
-      holds.length === 18 &&
-      new Set(holds.slice(9).map((h) => h.region)).size !== 9) ||
+    (holds.length !== required && !twoPasses) ||
+    targetRegions.size !== required ||
+    (twoPasses &&
+      new Set(holds.slice(required).map((h) => h.region)).size !== required) ||
+    (fixedDistance &&
+      !FIVE_POINT_CALIBRATION_TARGETS.every((target) =>
+        targetRegions.has(sceneRegion(target))
+      )) ||
     holds.some((h) => h.region !== sceneRegion(h.target))
   ) {
     return failure(
-      "Scene coverage is incomplete. Follow all nine ring positions."
+      fixedDistance
+        ? "Scene coverage is incomplete. Capture the center and all four corners."
+        : "Scene coverage is incomplete. Follow all nine ring positions."
     )
   }
   const min = [0, 1].map((axis) =>
@@ -1021,18 +1313,23 @@ export function inspectSceneCalibration(
     const fit = fitBinocularMapping(
       holds,
       holds.map(({ region }) => String(region)),
-      true,
-      sweep.map(({ feature, secondEye, target }) => ({
-        feature,
-        secondEye,
-        target,
-      })),
-      String(holds[0].region)
+      {
+        fixedDistance,
+        requireDepthVariation: !fixedDistance,
+        extraSamples: fixedDistance ? [] : sweep,
+        centerGroup: String(
+          fixedDistance
+            ? sceneRegion(FIVE_POINT_CALIBRATION_TARGETS[0])
+            : holds[0].region
+        ),
+      }
     )
     const coefficients = fitAffineMapping(holds)
     if (!fit || !coefficients) {
       return failure(
-        "Could not fit both eyes. Check the eye models and repeat at two distinct distances."
+        fixedDistance
+          ? "Could not fit both eyes. Check the eye models and spread the targets across the scene."
+          : "Could not fit both eyes. Check the eye models and repeat at two distinct distances."
       )
     }
     const maximum = Math.max(...fit.training)
@@ -1080,7 +1377,8 @@ export function inspectSceneCalibration(
       const geometric = fitBinocularSceneGeometry(
         [...representative, ...sweep],
         rig,
-        horizontalFov
+        horizontalFov,
+        reflections
       )
       const training =
         geometric &&
@@ -1122,7 +1420,8 @@ export function inspectSceneCalibration(
               ? trainingSamples
               : [...trainingSamples, ...sweep],
             rig,
-            horizontalFov
+            horizontalFov,
+            reflections
           )
           const result =
             folded &&
@@ -1151,15 +1450,28 @@ export function inspectSceneCalibration(
           candidate.maxTrainingError = Math.max(...training)
           candidate.crossValidationRms = rms
           candidate.maxValidationError = Math.max(...heldOut)
+          return {
+            calibration: candidate,
+            reason: "",
+            retryIndex: null,
+            rms,
+            maximum: candidate.maxValidationError,
+            pointErrors: heldOut,
+          }
         }
       }
     }
     if (maximum > MAX_CALIBRATION_POINT_ERROR) {
+      const retryIndex =
+        holds.length === required ? fit.training.indexOf(maximum) : null
+      const reason =
+        retryIndex === null
+          ? "The paired holds were inconsistent. Repeat calibration at two steady viewing distances."
+          : `Refine ${sceneRegionLabel(holds[retryIndex].region).toLowerCase()}. The other ${required - 1} points are saved.`
       return {
-        ...failure(
-          "The paired holds were inconsistent. Repeat calibration at two steady viewing distances."
-        ),
+        ...failure(reason),
         previewCalibration: candidate,
+        retryIndex,
         rms: fit.trainingRms,
         maximum,
         pointErrors: fit.training,
@@ -1241,7 +1553,7 @@ export function inspectSceneCalibration(
   return {
     calibration: null,
     previewCalibration: candidate,
-    reason: `Refine ${retryLabel}. The other eight points are saved.`,
+    reason: `Refine ${retryLabel}. The other ${required - 1} points are saved.`,
     retryIndex,
     rms: training.rms,
     maximum: training.maximum,

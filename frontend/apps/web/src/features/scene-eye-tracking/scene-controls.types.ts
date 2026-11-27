@@ -32,6 +32,7 @@ export type FingerControlsProps = {
   session: SceneSession
   state: SceneSessionSnapshot
   hands: Pick<HandTrackerSnapshot, "status" | "error">
+  eyeCaptureHint?: string
   canCapture: boolean
   retry: () => void
   onLive: () => void

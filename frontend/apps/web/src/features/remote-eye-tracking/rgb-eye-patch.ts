@@ -160,10 +160,9 @@ export function sampleRgbEyePatch(
   frame: RgbPixels | null,
   plan: RgbEyePatchPlan,
   sourceOrigin: Point = [0, 0]
-): RgbPixels {
-  const data = new Uint8ClampedArray(PATCH_WIDTH * PATCH_HEIGHT * 4)
+): RgbPixels | null {
   if (!plan.sourceRect) {
-    return { width: PATCH_WIDTH, height: PATCH_HEIGHT, data }
+    return null
   }
   if (
     !frame ||
@@ -187,6 +186,8 @@ export function sampleRgbEyePatch(
   ) {
     throw new Error("Eye patch readback does not cover the source rectangle")
   }
+  const data = new Uint8ClampedArray(PATCH_WIDTH * PATCH_HEIGHT * 4)
+  let hasSourcePixels = false
   const [[a, b, c], [d, e, f], [g, h, i]] = plan.backward
   for (let y = 0; y < PATCH_HEIGHT; y++) {
     const warpedY =
@@ -207,6 +208,7 @@ export function sampleRgbEyePatch(
       ) {
         continue
       }
+      hasSourcePixels = true
       const inputIndex = ((iy - originY) * frame.width + ix - originX) * 4
       const outputIndex = (y * PATCH_WIDTH + x) * 4
       data[outputIndex] = frame.data[inputIndex]
@@ -215,5 +217,7 @@ export function sampleRgbEyePatch(
       data[outputIndex + 3] = frame.data[inputIndex + 3]
     }
   }
-  return { width: PATCH_WIDTH, height: PATCH_HEIGHT, data }
+  return hasSourcePixels
+    ? { width: PATCH_WIDTH, height: PATCH_HEIGHT, data }
+    : null
 }

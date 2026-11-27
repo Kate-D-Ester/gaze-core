@@ -20,6 +20,16 @@ import {
 } from "../../apps/web/src/features/scene-eye-tracking/calibration"
 import type { Point } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
 import type { SceneProfileSetup } from "../../apps/web/src/features/scene-eye-tracking/calibration-profiles.types"
+import {
+  captureSceneProfileRig,
+  restoreSceneProfileRig,
+} from "../../apps/web/src/features/scene-eye-tracking/scene-profile-rig"
+import type { SceneCamera } from "../../apps/web/src/features/scene-eye-tracking/scene-camera"
+import type {
+  SavedEyeSetup,
+  TrackerController,
+  TrackerSource,
+} from "../../apps/web/src/features/eye-tracking/use-tracker.types"
 
 if (typeof localStorage === "undefined") GlobalRegistrator.register()
 beforeEach(() => localStorage.clear())
@@ -39,6 +49,106 @@ function draft() {
     delayMs: 30,
   }
 }
+
+test("restoring a saved rig resolves the camera roles and reinstates each eye setup", async () => {
+  const size = { width: 640, height: 480 }
+  const transform = DEFAULT_CAMERA_TRANSFORM
+  const settings = {
+    format: "spatial" as const,
+    locked: true,
+    threshold: 0,
+    thresholdMode: "auto" as const,
+    fov: 45,
+    radiusMm: 12,
+    corners: null,
+    roi: { x: 120, y: 80, width: 340, height: 280 },
+  }
+  const model = {
+    center: [285, 220] as Point,
+    radius: 100,
+    residual: 1,
+    samples: 45,
+    coverage: 0.75,
+    ready: true,
+  }
+  const rightModel = { ...model, center: [320, 225] as Point }
+  const devices = ["left", "right", "outward"].map((deviceId) => ({
+    deviceId,
+    kind: "videoinput",
+    label: deviceId,
+  })) as MediaDeviceInfo[]
+  const makeTracker = (id: string, live: boolean) => {
+    const sourceFor = (deviceId: string): TrackerSource => ({
+      kind: "camera",
+      deviceId,
+      name: deviceId,
+      captureSize: size,
+    })
+    let source: TrackerSource | null = live ? sourceFor(id) : null
+    let restored: SavedEyeSetup | undefined
+    const tracker = {
+      devices,
+      settings,
+      dimensions: size,
+      transform,
+      get source() {
+        return source
+      },
+      getSource: () => source,
+      startCamera: async (
+        deviceId: string,
+        excluded: string[],
+        resolution: typeof size
+      ) => {
+        expect(deviceId).toBe(id)
+        expect(excluded).not.toContain(id)
+        expect(resolution).toEqual(size)
+        source = sourceFor(deviceId)
+      },
+      restoreEyeSetup: (saved: SavedEyeSetup) => {
+        restored = saved
+        return true
+      },
+    } as unknown as TrackerController
+    return { tracker, restored: () => restored }
+  }
+  const sceneSource = {
+    kind: "camera" as const,
+    name: "outward",
+    key: "scene",
+    deviceId: "outward",
+    captureSize: size,
+  }
+  let sceneTransform = { rotation: 90, mirrorX: false, mirrorY: true }
+  const scene = {
+    getSnapshot: () => ({
+      source: sceneSource,
+      devices,
+      transform: sceneTransform,
+    }),
+    setTransform: (value: typeof transform) => {
+      sceneTransform = value
+    },
+  } as unknown as SceneCamera
+  const rig = await captureSceneProfileRig(
+    makeTracker("left", true).tracker,
+    model,
+    scene,
+    makeTracker("right", true).tracker,
+    rightModel
+  )
+  expect(rig).toBeDefined()
+  expect(JSON.stringify(rig)).not.toContain("outward")
+  expect(rig?.eye.sourceKey).toMatch(/^[a-f0-9]{64}$/)
+  const left = makeTracker("left", false)
+  const right = makeTracker("right", false)
+  sceneTransform = transform
+  await restoreSceneProfileRig(rig!, left.tracker, scene, right.tracker)
+  expect(left.restored()?.model).toEqual(model)
+  expect(right.restored()?.model).toEqual(rightModel)
+  expect(left.restored()?.settings.roi).toEqual(settings.roi)
+  expect(sceneTransform).toEqual(rig!.scene.transform)
+})
 
 test("a binocular scene profile keeps its paired mapping and requires the same rig", () => {
   const base = draft()

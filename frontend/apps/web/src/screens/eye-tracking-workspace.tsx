@@ -1,3 +1,5 @@
+import { HeatmapHistory } from "@/features/gaze-recording/heatmap-history"
+import { ScreenRecordingControls } from "@/features/gaze-recording/screen-recording-controls"
 import { assessValidation } from "@/features/tracking-calibration/validation-assessment"
 import { cameraGeometryIdentity } from "@/features/tracking-calibration/camera-geometry"
 import { useScreenGeometry } from "@/features/tracking-calibration/use-screen-geometry"
@@ -34,6 +36,7 @@ import {
   SAMPLE_GAZE_ORIENTATION,
 } from "@/features/eye-tracking/calibration-orientation"
 import { CalibrationOverlay } from "@/features/eye-tracking/calibration-overlay"
+import { screenProfileFeatureVersion } from "@/features/eye-tracking/calibration-profile-adapter"
 import type { CalibrationFitResult } from "@/features/eye-tracking/calibration-result.types"
 import type { GazeOrientation } from "@/features/eye-tracking/calibration.types"
 import { EyePreview } from "@/features/eye-tracking/components/eye-preview"
@@ -259,6 +262,9 @@ export function EyeTrackingWorkspace({
     connected: false,
     calibrated: false,
   })
+  const [startupProfiles, setStartupProfiles] = useState<HTMLDivElement | null>(
+    null
+  )
   const [eyeRevision, setEyeRevision] = useState(0)
   const [diagnostics] = useState(() => new CalibrationDiagnostics())
   const [diagnosticsAvailable, setDiagnosticsAvailable] = useState(false)
@@ -477,7 +483,7 @@ export function EyeTrackingWorkspace({
     return {
       version: 1,
       tracker: "screen",
-      featureVersion: dual ? "near-eye-binocular-v1" : "near-eye-v1",
+      featureVersion: screenProfileFeatureVersion(dual, head.enabled),
       cameraIdentity,
       width: tracker.dimensions.width,
       height: tracker.dimensions.height,
@@ -958,6 +964,15 @@ export function EyeTrackingWorkspace({
         <SceneWorkspace
           tracker={tracker}
           secondTracker={secondTracker}
+          availableSecondTracker={secondary}
+          startupProfiles={startupProfiles}
+          onRestoreCameraCount={(binocular) => {
+            if (!binocular && dual) {
+              secondary.stop()
+            }
+            setDual(binocular)
+            setRegionStepComplete(true)
+          }}
           step={step - 3}
           onStepChange={(next) => setStep(next + 3)}
           onStatus={setSceneStatus}
@@ -1058,6 +1073,19 @@ export function EyeTrackingWorkspace({
             error={tracker.error || secondTracker?.error}
             message={notice}
           >
+            {sceneMode && (
+              <div ref={setStartupProfiles} className="empty:hidden" />
+            )}
+            {step === 0 && (
+              <HeatmapHistory
+                kind={sceneMode ? "scene" : "screen"}
+                log={null}
+                background={null}
+                ready={false}
+                fallbackWidth={screenGeometry.width || 640}
+                fallbackHeight={screenGeometry.height || 480}
+              />
+            )}
             {previewCandidate && (
               <button
                 className={`eye-button ${EyeButtonStyles} secondary`}
@@ -1097,26 +1125,28 @@ export function EyeTrackingWorkspace({
               </div>
             )}
             {dual && step === 2 && (
-              <figure
-                aria-label="Left and right eye models"
-                className="relative mx-auto mb-4 grid w-full max-w-64 grid-cols-2 gap-3 px-8 pt-6 pb-8"
-              >
-                <svg
-                  viewBox="0 0 256 160"
-                  preserveAspectRatio="none"
-                  fill="none"
-                  stroke="currentColor"
-                  className="pointer-events-none absolute inset-0 size-full text-[var(--dim)] opacity-60"
-                  aria-hidden="true"
-                >
-                  <path d="M128 6 C60 6 32 28 32 62 C32 104 68 152 128 152 C188 152 224 104 224 62 C224 28 196 6 128 6Z" />
-                  <path d="M128 56 L121 80 Q128 84 135 80 M113 123 Q128 128 143 123" />
-                </svg>
+              <figure className="mx-auto mb-4 grid w-full max-w-64 grid-cols-2 gap-3">
+                <figcaption className="col-span-2 text-center text-xs text-[var(--dim)]">
+                  {sceneStatus.eyeGeometry
+                    ? "Eye directions in scene-camera axes"
+                    : "Individual eye camera views"}
+                </figcaption>
                 {eyeSetups.map(({ tracker: eye }, index) => (
                   <SpherePreview
                     key={EYE_NAMES[index]}
                     eye={EYE_NAMES[index]}
                     frame={eye.frame}
+                    pose={
+                      index === 0
+                        ? sceneStatus.eyeGeometry?.first
+                        : sceneStatus.eyeGeometry?.second
+                    }
+                    eyeReflected={
+                      index === 0
+                        ? sceneStatus.eyeGeometry?.reflections?.first
+                        : sceneStatus.eyeGeometry?.reflections?.second
+                    }
+                    sceneReflected={sceneStatus.eyeGeometry?.reflections?.scene}
                   />
                 ))}
               </figure>
@@ -1295,6 +1325,37 @@ export function EyeTrackingWorkspace({
                 }}
                 onExport={exportResult}
               />
+            )}
+            {!sceneMode && (
+              <div hidden={step !== 5}>
+                <ScreenRecordingControls
+                  name="screen-eye-tracking"
+                  historyKind="screen"
+                  point={screenPoint}
+                  timestamp={gazeReading.timestamp}
+                  usable={gazeReading.status === "tracking" && !!onscreen}
+                  confidence={Math.min(
+                    tracker.frame?.detection.ellipse?.confidence ?? 0,
+                    dual
+                      ? (secondary.frame?.detection.ellipse?.confidence ?? 0)
+                      : 1
+                  )}
+                  enabled={
+                    step === 5 &&
+                    !!calibration &&
+                    camerasConnected &&
+                    modelsLocked &&
+                    !capture &&
+                    !focus
+                  }
+                  width={screenGeometry.width}
+                  height={screenGeometry.height}
+                  calibration={calibration}
+                  alignment={alignment}
+                  offset={offset}
+                  getSource={() => tracker.sourceCanvas.current}
+                />
+              </div>
             )}
           </SetupStepPanel>
         )}

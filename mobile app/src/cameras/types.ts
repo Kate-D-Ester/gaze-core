@@ -73,28 +73,24 @@ export type CameraSourceStatus =
   | "disconnected"
   | "unsupported"
 
+export type EyePupil = {
+  x: number
+  y: number
+  major: number
+  minor: number
+  angle: number
+  confidence: number
+}
+
 export type EyeObservation = {
   frameId: number
   timestampNs: number
   processingMs?: number
   width: number
   height: number
-  pupil: {
-    x: number
-    y: number
-    major: number
-    minor: number
-    angle: number
-    confidence: number
-  } | null
-  candidate?: {
-    x: number
-    y: number
-    major: number
-    minor: number
-    angle: number
-    confidence: number
-  } | null
+  pupil: EyePupil | null
+  previewPupil?: EyePupil
+  candidate?: EyePupil | null
   gazeFeature: { x: number; y: number } | null
   gazeRay?: { origin: [number, number, number]; direction: [number, number, number] } | null
   roi?: { x: number; y: number; width: number; height: number }
@@ -178,6 +174,7 @@ export type CameraRuntimeEvent =
 
 export type CameraRuntime = {
   discoverSources(): Promise<CameraSource[]>
+  acknowledgeEyeFrame?(role: "eye" | "eye2", frameId: number): Promise<void>
   getCameraModes(sourceId: string): Promise<CameraMode[]>
   getCaptureJob(): Promise<CaptureJobState>
   startMjpegBatch(selections: MjpegStreamSelection[]): Promise<MjpegStreamStatus[]>
@@ -201,7 +198,7 @@ export type CameraRuntime = {
   openPair(input: { eye: CameraSource; eye2?: CameraSource; scene: CameraSource }): Promise<void>
   close(reason?: string): Promise<void>
   captureSceneSnapshot(sessionId: string): Promise<string>
-  startRecording(sessionId: string, metadataJson: string): Promise<{ sessionId: string; mimeType: string; startedAtMs?: number; startedAtNs?: number }>
+  startRecording(sessionId: string, metadataJson: string): Promise<{ sessionId: string; mimeType: string; startedAtMs?: number; startedAtNs?: number; startedAtWallMs?: number }>
   stopRecording(reason?: string): Promise<VideoArtifact[]>
   subscribe(listener: (event: CameraRuntimeEvent) => void): () => void
 }

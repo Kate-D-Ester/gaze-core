@@ -1,4 +1,5 @@
 import { Camera, LoaderCircle } from "lucide-react"
+import { EyeReticle } from "@/features/tracking-ui/eye-reticle"
 import {
   RemotePreviewStyles,
   RemotePreviewOverlayStyles,
@@ -107,15 +108,21 @@ export function RemoteCameraPreview({
             />
           )}
           {observation.eyes.map((eye, index) => (
-            <circle
-              key={index}
-              cx={eye.center[0]}
-              cy={eye.center[1]}
-              r={Math.max(eye.radius, 3)}
-              fill="none"
-              stroke="#a7d7c5"
-              strokeWidth="3"
-            />
+            <g key={index}>
+              <circle
+                cx={eye.center[0]}
+                cy={eye.center[1]}
+                r={Math.max(eye.radius, 3)}
+                fill="none"
+                stroke="#a7d7c5"
+                strokeWidth="3"
+              />
+              <EyeReticle
+                x={eye.center[0]}
+                y={eye.center[1]}
+                radius={Math.max(eye.reticleRadius ?? eye.radius, 3)}
+              />
+            </g>
           ))}
           {showVectors && spheres && <RemoteSphereOverlay spheres={spheres} />}
           {showVectors && observation.vectors && (

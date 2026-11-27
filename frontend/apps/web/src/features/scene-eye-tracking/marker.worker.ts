@@ -1,7 +1,8 @@
 import { loadOpenCv } from "../eye-tracking/opencv"
-import { MarkerDetector } from "./marker-detector"
+import { MarkerDetector, ScreenSurfaceDetector } from "./marker-detector"
 import type { MarkerWorkerReply, MarkerWorkerRequest } from "./marker-tracker"
 let detector: MarkerDetector | null = null
+let screenDetector: ScreenSurfaceDetector | null = null
 let canvas: OffscreenCanvas | null = null
 let context: OffscreenCanvasRenderingContext2D | null = null
 let generation = -1
@@ -27,14 +28,17 @@ self.onmessage = async (event: MessageEvent<MarkerWorkerRequest>) => {
       if (message.generation !== generation) {
         return
       }
-      detector = new MarkerDetector(cv)
+      screenDetector?.dispose()
+      screenDetector =
+        message.mode === "screen" ? new ScreenSurfaceDetector(cv) : null
+      detector = message.mode === "screen" ? null : new MarkerDetector(cv)
       send({ type: "ready", generation })
     } else if (message.type === "frame") {
       try {
         if (message.generation !== generation) {
           return
         }
-        if (!detector || !canvas || !context) {
+        if ((!detector && !screenDetector) || !canvas || !context) {
           throw new Error("The marker detector has not loaded yet.")
         }
         const { width, height } = message.bitmap
@@ -46,11 +50,19 @@ self.onmessage = async (event: MessageEvent<MarkerWorkerRequest>) => {
         }
         context.drawImage(message.bitmap, 0, 0)
         const image = context.getImageData(0, 0, width, height)
-        send({
-          type: "result",
-          generation,
-          marker: detector.detect(image, message.scene),
-        })
+        if (screenDetector) {
+          send({
+            type: "surface",
+            generation,
+            surface: screenDetector.detect(image, message.scene),
+          })
+        } else if (detector) {
+          send({
+            type: "result",
+            generation,
+            marker: detector.detect(image, message.scene),
+          })
+        }
       } finally {
         message.bitmap.close()
       }

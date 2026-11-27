@@ -9,6 +9,7 @@ export type EyePreviewDrawingOptions = {
   selection?: Rect | null
   selectRegion?: boolean
   showModel?: boolean
+  showReticle?: boolean
   cornerMode?: ManualCornerMode | null
   view?: "image" | "threshold"
 }

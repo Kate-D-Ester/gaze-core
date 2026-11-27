@@ -1,6 +1,7 @@
 import type { Point } from "../eye-tracking/eye-tracking.types"
 import { isBinocularMapping } from "../eye-tracking/calibration-profile-adapter"
 import { transformRay } from "../eye-tracking/geometry"
+import { parseSavedPreferences } from "../eye-tracking/tracker-preferences"
 import type { RigidTransform3D } from "../eye-tracking/geometry.types"
 import type {
   SceneCalibrationProfile,
@@ -34,7 +35,56 @@ function isTransform(value: unknown) {
   )
 }
 function isOrientation(value: unknown) {
-  return isRecord(value) && isTransform(value.eye) && isTransform(value.scene)
+  return (
+    isRecord(value) &&
+    isTransform(value.eye) &&
+    isTransform(value.scene) &&
+    (value.secondEye === undefined || isTransform(value.secondEye))
+  )
+}
+function isSavedCamera(value: unknown): value is Record<string, unknown> {
+  return (
+    isRecord(value) &&
+    typeof value.sourceKey === "string" &&
+    /^[a-f0-9]{64}$/.test(value.sourceKey) &&
+    isTransform(value.transform) &&
+    isRecord(value.captureSize) &&
+    [value.captureSize.width, value.captureSize.height].every(
+      (n) => isNumber(n) && Number.isInteger(n) && n > 0 && n <= 16384
+    )
+  )
+}
+function isSavedEye(
+  value: unknown,
+  format: SceneProfileSetup["trackerFormat"]
+) {
+  if (!isSavedCamera(value)) {
+    return false
+  }
+  const prefs = parseSavedPreferences(format, value)
+  const model = value.model
+  return (
+    !!prefs &&
+    isRecord(model) &&
+    model.ready === true &&
+    isPoint(model.center) &&
+    model.center[0] >= 0 &&
+    model.center[1] >= 0 &&
+    model.center[0] <= prefs.frameDimensions.width &&
+    model.center[1] <= prefs.frameDimensions.height &&
+    isNumber(model.radius) &&
+    model.radius > 0 &&
+    model.radius <=
+      Math.max(prefs.frameDimensions.width, prefs.frameDimensions.height) &&
+    isNumber(model.residual) &&
+    model.residual >= 0 &&
+    isNumber(model.samples) &&
+    Number.isInteger(model.samples) &&
+    model.samples >= 0 &&
+    isNumber(model.coverage) &&
+    model.coverage >= 0 &&
+    model.coverage <= 1
+  )
 }
 function isSetup(value: unknown): value is SceneProfileSetup {
   return (
@@ -43,6 +93,18 @@ function isSetup(value: unknown): value is SceneProfileSetup {
     (value.binocular === undefined || typeof value.binocular === "boolean") &&
     (!value.binocular || typeof value.fingerprint === "string") &&
     isOrientation(value.orientation) &&
+    (value.rig === undefined ||
+      (isRecord(value.rig) &&
+        typeof value.fingerprint === "string" &&
+        (value.rig.horizontalFov === undefined ||
+          (isNumber(value.rig.horizontalFov) &&
+            value.rig.horizontalFov > 5 &&
+            value.rig.horizontalFov < 150)) &&
+        isSavedCamera(value.rig.scene) &&
+        isSavedEye(value.rig.eye, value.trackerFormat) &&
+        (value.binocular
+          ? isSavedEye(value.rig.secondEye, value.trackerFormat)
+          : value.rig.secondEye === undefined))) &&
     (value.fingerprint === undefined ||
       (typeof value.fingerprint === "string" &&
         value.fingerprint.length > 0 &&
@@ -93,13 +155,18 @@ function isCalibration(value: unknown): value is SceneCalibration {
   }
   const coefficientCount = value.model === "quadratic" ? 6 : 3
   const binocular = value.binocular !== undefined
+  const reanchored =
+    isRecord(value.onePoint) && value.onePoint.basis === "previous"
+  const onePointProjection =
+    isRecord(value.onePoint) && value.onePoint.basis === "projection"
   if (value.geometry !== undefined) {
     if (
       !binocular ||
       !isRecord(value.geometry) ||
       !isNumber(value.geometry.horizontalFov) ||
       value.geometry.horizontalFov <= 5 ||
-      value.geometry.horizontalFov >= 150
+      value.geometry.horizontalFov >= 150 ||
+      onePointProjection
     ) {
       return false
     }
@@ -135,14 +202,21 @@ function isCalibration(value: unknown): value is SceneCalibration {
         pose as RigidTransform3D
       )
     }
+    const reflections = value.geometry.reflections
+    if (
+      reflections !== undefined &&
+      (!isRecord(reflections) ||
+        ![reflections.first, reflections.second, reflections.scene].every(
+          (flag) => typeof flag === "boolean"
+        ))
+    ) {
+      return false
+    }
     if (!validPose(value.geometry.first) || !validPose(value.geometry.second)) {
       return false
     }
   }
-  if (
-    binocular &&
-    (!isBinocularMapping(value.binocular) || value.onePoint !== undefined)
-  ) {
+  if (binocular && !isBinocularMapping(value.binocular)) {
     return false
   }
   if (
@@ -193,7 +267,10 @@ function isCalibration(value: unknown): value is SceneCalibration {
     !Array.isArray(value.holds) ||
     value.holds.length < 1 ||
     (binocular
-      ? value.holds.length !== 9 && value.holds.length !== 18
+      ? (reanchored || onePointProjection
+          ? value.holds.length !== 1
+          : ![5, 9, 18].includes(value.holds.length)) ||
+        (value.holds.length === 5 && value.geometry !== undefined)
       : value.holds.length > 9) ||
     !value.holds.every((hold) => isHold(hold, binocular))
   ) {

@@ -30,8 +30,9 @@ export function EyeTrackingOverlay({
   if (width <= 0 || height <= 0) return null
   const roi = showRegion ? observation?.roi : null
   const model = showModel ? observation?.model : null
-  const ellipse = observation?.pupil ?? observation?.candidate
-  const confidence = observation?.pupil?.confidence ?? observation?.candidate?.confidence
+  const pupil = observation?.pupil
+  const ellipse = pupil ? (observation?.previewPupil ?? pupil) : observation?.candidate
+  const confidence = pupil?.confidence ?? observation?.candidate?.confidence
   const tracking = observation?.status === "tracking" && observation.pupil !== null
 
   return (
@@ -60,7 +61,14 @@ export function EyeTrackingOverlay({
               height: `${(model.radius * 2 / height) * 100}%`,
             },
           ]}
-        />
+        >
+          <View style={styles.reticle}>
+            <Text style={[styles.arrow, styles.arrowTop]}>▽</Text>
+            <Text style={[styles.arrow, styles.arrowRight]}>◁</Text>
+            <Text style={[styles.arrow, styles.arrowBottom]}>△</Text>
+            <Text style={[styles.arrow, styles.arrowLeft]}>▷</Text>
+          </View>
+        </View>
       ) : null}
       {ellipse ? (
         <View
@@ -106,6 +114,37 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 999,
   },
+  reticle: {
+    position: "absolute",
+    left: "-20%",
+    top: "-20%",
+    width: "140%",
+    height: "140%",
+    borderWidth: 1.5,
+    borderColor: "#6deeff",
+    borderRadius: 999,
+    shadowColor: "#00d7ff",
+    shadowOpacity: 0.9,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 0 },
+  },
+  arrow: {
+    position: "absolute",
+    width: 18,
+    height: 20,
+    color: "#6deeff",
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: "700",
+    textAlign: "center",
+    textShadowColor: "#00d7ff",
+    textShadowRadius: 5,
+    textShadowOffset: { width: 0, height: 0 },
+  },
+  arrowTop: { left: "50%", top: "1%", marginLeft: -9 },
+  arrowRight: { right: "1%", top: "50%", marginTop: -10 },
+  arrowBottom: { left: "50%", bottom: "1%", marginLeft: -9 },
+  arrowLeft: { left: "1%", top: "50%", marginTop: -10 },
   pupil: {
     position: "absolute",
     borderColor: "#9ce4c3",

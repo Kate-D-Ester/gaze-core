@@ -11,6 +11,20 @@ const DEFAULT_PREFERENCES: CameraSourcePreferences = {
   url: "",
   deviceId: "",
 }
+export function savedCameraSources(role: CameraSourceRole) {
+  const preferences = readCameraSourcePreferences(
+    `gazecore.${role}-camera.source.v1`,
+    role === "scene-eye" ? "gazecore.eye-camera.source.v1" : undefined
+  )
+  return [
+    ...(preferences.deviceId
+      ? [{ kind: "camera" as const, deviceId: preferences.deviceId }]
+      : []),
+    ...(preferences.url
+      ? [{ kind: "network" as const, url: preferences.url }]
+      : []),
+  ]
+}
 function readCameraSourcePreferences(
   key: string,
   fallbackKey?: string

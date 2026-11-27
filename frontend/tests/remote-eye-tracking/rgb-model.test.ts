@@ -1,17 +1,40 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import {
+  createRgbProcessor,
   loadRgbAppearanceModel,
   runRgbAppearanceModel,
 } from "../../apps/web/src/features/remote-eye-tracking/rgb-processor"
 import { releaseUnusedRgbBackends } from "../../apps/web/src/features/remote-eye-tracking/rgb-backend-resources"
 import * as appearance from "../../apps/web/src/features/remote-eye-tracking/rgb-processor"
 
+import * as faceLandmarker from "../../apps/web/src/features/remote-eye-tracking/face-landmarker"
+import { face } from "./face-fixture"
+
 const assets = new URL(
   "../../apps/web/public/models/remote-eye-tracking/blazegaze/",
   import.meta.url
 )
+
+async function bundledRgbModelSource() {
+  const manifest = JSON.parse(
+    await readFile(new URL("model.json", assets), "utf8")
+  )
+  const weights = await readFile(new URL("group1-shard1of1.bin", assets))
+  return {
+    load: async () => ({
+      modelTopology: manifest.modelTopology,
+      weightSpecs: manifest.weightsManifest.flatMap(
+        (group: { weights: unknown[] }) => group.weights
+      ),
+      weightData: weights.buffer.slice(
+        weights.byteOffset,
+        weights.byteOffset + weights.byteLength
+      ),
+    }),
+  }
+}
 
 describe("bundled pretrained RGB appearance model", () => {
   test("loads actual weights and responds to eye-image appearance without leaking outputs", async () => {
@@ -21,22 +44,7 @@ describe("bundled pretrained RGB appearance model", () => {
     const tf = await import(tfPath)
     await tf.setBackend("cpu")
     await tf.ready()
-    const manifest = JSON.parse(
-      await readFile(new URL("model.json", assets), "utf8")
-    )
-    const weights = await readFile(new URL("group1-shard1of1.bin", assets))
-    const model = await loadRgbAppearanceModel({
-      load: async () => ({
-        modelTopology: manifest.modelTopology,
-        weightSpecs: manifest.weightsManifest.flatMap(
-          (group: { weights: unknown[] }) => group.weights
-        ),
-        weightData: weights.buffer.slice(
-          weights.byteOffset,
-          weights.byteOffset + weights.byteLength
-        ),
-      }),
-    })
+    const model = await loadRgbAppearanceModel(await bundledRgbModelSource())
     const initialTensors = tf.memory().numTensors
     try {
       expect(typeof appearance.createRgbAppearanceReadout).toBe("function")
@@ -142,4 +150,97 @@ describe("bundled pretrained RGB appearance model", () => {
       }
     }
   })
+})
+
+test("the RGB processor abstains when the eye strip has no source pixels", async () => {
+  const tfPath = createRequire(
+    new URL("../../apps/web/package.json", import.meta.url)
+  ).resolve("@tensorflow/tfjs")
+  const tf = await import(tfPath)
+  const setBackend = tf.setBackend
+  await setBackend("cpu")
+  const model = await loadRgbAppearanceModel(await bundledRgbModelSource())
+  const encoder = model.getLayer("cnn_encoder") as typeof model
+  const predict = spyOn(encoder, "predict")
+  const loadModel = spyOn(tf, "loadLayersModel").mockResolvedValue(model)
+  const backend = spyOn(tf, "setBackend").mockImplementation((name: string) =>
+    name === "cpu" ? setBackend(name) : Promise.resolve(false)
+  )
+  let landmarks = face()
+  const createLandmarker = spyOn(
+    faceLandmarker,
+    "createLandmarker"
+  ).mockResolvedValue({
+    canvas: {
+      getContext: () => null,
+      width: 1,
+      height: 1,
+    } as unknown as OffscreenCanvas,
+    delegate: "CPU",
+    landmarker: {
+      detectForVideo: () => landmarks,
+      close: () => {},
+    } as unknown as Awaited<
+      ReturnType<typeof faceLandmarker.createLandmarker>
+    >["landmarker"],
+  })
+  const savedCanvas = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "OffscreenCanvas"
+  )
+  Object.defineProperty(globalThis, "OffscreenCanvas", {
+    configurable: true,
+    value: class {
+      getContext() {
+        return {
+          drawImage: () => {},
+          getImageData(_x: number, _y: number, width: number, height: number) {
+            const data = new Uint8ClampedArray(width * height * 4).fill(180)
+            return { width, height, data }
+          },
+        }
+      }
+    },
+  })
+  let processor: Awaited<ReturnType<typeof createRgbProcessor>> | undefined
+  try {
+    processor = await createRgbProcessor("webcam")
+    const frame = { width: 640, height: 480 } as ImageBitmap
+    const settings = { roi: { x: 0, y: 0, width: 1, height: 1 }, threshold: 0 }
+    const normal = await processor.process(frame, 100, settings)
+    expect(normal.feature).toHaveLength(29)
+    expect(normal.basePoint).not.toBeNull()
+
+    // The padded left edge is outside the image but both eyes are in view.
+    landmarks = face()
+    for (const point of landmarks.faceLandmarks[0]) point.x -= 0.22
+    const partial = await processor.process(frame, 140, settings)
+    expect(partial.feature).toHaveLength(29)
+    expect(partial.basePoint).not.toBeNull()
+
+    // The eye landmarks stay valid as the separate crop quadrilateral moves
+    // offscreen. At 516 px, only the readback margin intersects the frame.
+    for (const [index, shift] of [1280, 516].entries()) {
+      landmarks = face()
+      for (const index of [4, 103, 150, 151, 195, 332, 379]) {
+        landmarks.faceLandmarks[0][index].x -= shift / frame.width
+      }
+      predict.mockClear()
+      const blank = await processor.process(frame, 180 + index * 40, settings)
+      expect(blank.feature).toBeNull()
+      expect(blank.basePoint).toBeNull()
+      expect(blank.appearanceEmbedding).toBeUndefined()
+      expect(blank.quality).toBe(0)
+      expect(predict).not.toHaveBeenCalled()
+    }
+  } finally {
+    processor?.dispose()
+    createLandmarker.mockRestore()
+    backend.mockRestore()
+    loadModel.mockRestore()
+    predict.mockRestore()
+    if (savedCanvas)
+      Object.defineProperty(globalThis, "OffscreenCanvas", savedCanvas)
+    else Reflect.deleteProperty(globalThis, "OffscreenCanvas")
+  }
 })

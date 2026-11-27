@@ -7,6 +7,7 @@ import type {
   Vector3,
 } from "./eye-tracking.types"
 import type {
+  BinocularIntersection,
   EyeCenterFit,
   EyeRayLine,
   Ray3D,
@@ -20,6 +21,15 @@ export function normalize(v: Vector3): Vector3 | null {
   return finite(v) && length > 1e-10
     ? (v.map((x) => x / length) as Vector3)
     : null
+}
+export function reflectRayX(ray: Ray3D, reflected?: boolean): Ray3D {
+  if (!reflected) {
+    return ray
+  }
+  return {
+    origin: [-ray.origin[0], ray.origin[1], ray.origin[2]],
+    direction: [-ray.direction[0], ray.direction[1], ray.direction[2]],
+  }
 }
 /** Apply a calibrated camera-to-scene transform to both the sphere center and direction. */
 export function transformRay(ray: Ray3D, pose: RigidTransform3D): Ray3D | null {
@@ -63,7 +73,7 @@ export function transformRay(ray: Ray3D, pose: RigidTransform3D): Ray3D | null {
 export function intersectBinocularRays(
   first: Ray3D,
   second: Ray3D
-): { point: Vector3; separation: number; angleDegrees: number } | null {
+): BinocularIntersection | null {
   if (!finite([...first.origin, ...second.origin])) {
     return null
   }

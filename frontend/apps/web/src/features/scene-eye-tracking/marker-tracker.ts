@@ -1,21 +1,30 @@
 import type {
   MarkerTrackerSnapshot,
+  MarkerTrackingMode,
   MarkerWorkerReply,
   MarkerWorkerRequest,
 } from "./marker-tracker.types"
 import type { SceneCamera } from "./scene-camera"
 import type { SceneObservation } from "./scene.types"
+import {
+  MIN_SCREEN_MARKERS,
+  SCREEN_SURFACE_HISTORY_MS,
+  SCREEN_SURFACE_MAX_AGE_MS,
+} from "./marker-detector"
 export type {
   MarkerTrackerSnapshot,
   MarkerWorkerReply,
   MarkerWorkerRequest,
 } from "./marker-tracker.types"
-const maxAgeMs = 250
+const maxAgeMs = SCREEN_SURFACE_MAX_AGE_MS
 export class MarkerTracker {
   private snapshot: MarkerTrackerSnapshot = {
     status: "idle",
     error: "",
     marker: null,
+    surface: null,
+    screenHistory: [],
+    screenBrightness: undefined,
   }
   private listeners = new Set<() => void>()
   private worker: Worker | null = null
@@ -26,17 +35,25 @@ export class MarkerTracker {
   private sourceGeneration = -1
   private camera: SceneCamera
   private factory: () => Worker
-  private makeBitmap: (image: HTMLCanvasElement) => Promise<ImageBitmap>
+  private makeBitmap: (
+    image: HTMLCanvasElement,
+    longestEdge: number
+  ) => Promise<ImageBitmap>
+  private longestEdge = 960
   constructor(
     camera: SceneCamera,
     factory = () =>
       new Worker(new URL("./marker.worker.ts", import.meta.url), {
         type: "module",
       }),
-    makeBitmap: (image: HTMLCanvasElement) => Promise<ImageBitmap> = (
-      image
-    ) => {
-      const scale = Math.min(1, 960 / Math.max(image.width, image.height))
+    makeBitmap: (
+      image: HTMLCanvasElement,
+      longestEdge: number
+    ) => Promise<ImageBitmap> = (image, longestEdge) => {
+      const scale = Math.min(
+        1,
+        longestEdge / Math.max(image.width, image.height)
+      )
       return createImageBitmap(image, {
         resizeWidth: Math.max(1, Math.round(image.width * scale)),
         resizeHeight: Math.max(1, Math.round(image.height * scale)),
@@ -63,8 +80,9 @@ export class MarkerTracker {
     this.dispose()
     this.update({ status: "error", error })
   }
-  start() {
+  start(mode: MarkerTrackingMode = "calibration") {
     this.dispose()
+    this.longestEdge = mode === "screen" ? 1280 : 960
     this.update({ status: "loading", error: "", marker: null })
     const epoch = this.generation
     try {
@@ -80,8 +98,11 @@ export class MarkerTracker {
           this.pump()
         } else if (message.type === "error") {
           this.fail(message.error)
-        } else if (message.type === "result") {
-          const scene = message.marker.scene
+        } else {
+          const scene =
+            message.type === "result"
+              ? message.marker.scene
+              : message.surface.scene
           if (
             !this.pending ||
             scene.id !== this.pending.id ||
@@ -91,7 +112,33 @@ export class MarkerTracker {
             return
           }
           this.pending = null
-          this.update({ marker: this.fresh(scene) ? message.marker : null })
+          const fresh = this.fresh(scene)
+          const surface =
+            fresh && message.type === "surface" ? message.surface : null
+          let screenHistory = this.snapshot.screenHistory
+          if (surface && surface.markers.length >= MIN_SCREEN_MARKERS) {
+            screenHistory = [...screenHistory, surface].slice(-60)
+          }
+          if (surface) {
+            const historyAge =
+              surface.markers.length >= MIN_SCREEN_MARKERS
+                ? SCREEN_SURFACE_HISTORY_MS
+                : SCREEN_SURFACE_MAX_AGE_MS
+            screenHistory = screenHistory.filter(
+              (sample) =>
+                sample.scene.generation === scene.generation &&
+                scene.timestamp - sample.scene.timestamp <= historyAge
+            )
+          } else {
+            screenHistory = []
+          }
+          this.update({
+            marker: fresh && message.type === "result" ? message.marker : null,
+            surface,
+            screenHistory,
+            screenBrightness:
+              surface?.brightness ?? this.snapshot.screenBrightness,
+          })
           this.pump()
         }
       }
@@ -113,6 +160,7 @@ export class MarkerTracker {
       worker.postMessage({
         type: "init",
         generation: epoch,
+        mode,
       } satisfies MarkerWorkerRequest)
     } catch (error) {
       this.fail(
@@ -134,8 +182,9 @@ export class MarkerTracker {
   }
   private pump = () => {
     const scene = this.camera.latest
-    if (this.snapshot.marker && !this.fresh(this.snapshot.marker.scene)) {
-      this.update({ marker: null })
+    const markerScene = (this.snapshot.marker ?? this.snapshot.surface)?.scene
+    if (markerScene && !this.fresh(markerScene)) {
+      this.update({ marker: null, surface: null, screenHistory: [] })
     }
     if (!scene) {
       return
@@ -143,8 +192,8 @@ export class MarkerTracker {
     if (scene.generation !== this.sourceGeneration) {
       this.sourceGeneration = scene.generation
       this.lastId = -1
-      if (this.snapshot.marker) {
-        this.update({ marker: null })
+      if (this.snapshot.marker || this.snapshot.surface) {
+        this.update({ marker: null, surface: null, screenHistory: [] })
       }
     }
     if (
@@ -159,7 +208,7 @@ export class MarkerTracker {
     const epoch = this.generation
     this.pending = captured
     this.lastId = scene.id
-    void this.makeBitmap(this.camera.rawCanvas)
+    void this.makeBitmap(this.camera.rawCanvas, this.longestEdge)
       .then((bitmap) => {
         if (epoch !== this.generation || !this.worker) {
           bitmap.close()
@@ -205,6 +254,13 @@ export class MarkerTracker {
     this.pending = null
     this.lastId = -1
     this.sourceGeneration = -1
-    this.update({ status: "idle", error: "", marker: null })
+    this.update({
+      status: "idle",
+      error: "",
+      marker: null,
+      surface: null,
+      screenHistory: [],
+      screenBrightness: undefined,
+    })
   }
 }

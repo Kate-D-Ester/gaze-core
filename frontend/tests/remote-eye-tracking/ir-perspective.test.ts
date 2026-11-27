@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   createAdaptiveCalibration,
+  createHeadCalibration,
   finishAdaptiveCapture,
 } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
 import {
@@ -9,7 +10,10 @@ import {
   predictRemoteGaze,
 } from "../../apps/web/src/features/remote-eye-tracking/calibration"
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
-import { collectRemoteHeadHold } from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
+import {
+  collectRemoteHeadHold,
+  REMOTE_HEAD_TARGETS,
+} from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
 import { fitJointRemoteMotion } from "../../apps/web/src/features/remote-eye-tracking/joint-motion-calibration"
 import {
   IR_PERSPECTIVE_MIN_SCALES,
@@ -292,21 +296,22 @@ function sphereReading(
   return observation
 }
 
-test("the existing head-calibration pass activates and serializes a validated rigid binocular model", () => {
-  const grid = CALIBRATION_TARGETS.flatMap((target, targetId) =>
+function sphereGrid(): CalibrationSample[] {
+  return CALIBRATION_TARGETS.flatMap((target, targetId) =>
     Array.from({ length: 12 }, (_, i) => ({
       target,
       targetId,
       observation: sphereReading(target, targetId * 12 + i),
     }))
   )
-  const baseline = fitPersonalizedCalibration(
-    "ir",
-    grid,
-    "binocular-perspective"
-  )!
-  expect(baseline).not.toBeNull()
-  const head: CalibrationSample[] = Array.from({ length: 120 }, (_, i) => {
+}
+
+function sphereMotion(
+  target: Point,
+  targetId: number,
+  length = 120
+): CalibrationSample[] {
+  return Array.from({ length }, (_, i) => {
     const frame = rigidFrame(
       0.35 * Math.sin(i * 0.37),
       0.25 * Math.cos(i * 0.43),
@@ -317,12 +322,25 @@ test("the existing head-calibration pass activates and serializes a validated ri
       -1 + 2 * Math.sin(i * 0.39),
       -45 + 4 * Math.sin(i * 0.33),
     ]
+    const observation = sphereReading(target, 200 + targetId * 200 + i, frame)
+    observation.timestamp = 20000 + targetId * 24000 + i * 120
     return {
-      target: [0.5, 0.5],
-      targetId: 0,
-      observation: sphereReading([0.5, 0.5], 200 + i, frame),
+      target,
+      targetId,
+      observation,
     }
   })
+}
+
+test("the existing head-calibration pass activates and serializes a validated rigid binocular model", () => {
+  const grid = sphereGrid()
+  const baseline = fitPersonalizedCalibration(
+    "ir",
+    grid,
+    "binocular-perspective"
+  )!
+  expect(baseline).not.toBeNull()
+  const head = sphereMotion([0.5, 0.5], 0)
   let diagnostic: IrSphereCalibrationDiagnostic | null = null
   const fitted = fitJointRemoteMotion(
     baseline,
@@ -397,19 +415,16 @@ test("the existing head-calibration pass activates and serializes a validated ri
       false
     )
   }
-  const oldHead = structuredClone(head)
+  const oldHead = REMOTE_HEAD_TARGETS.flatMap((target, targetId) =>
+    sphereMotion(target, targetId)
+  )
   for (const sample of oldHead) {
     Object.assign(sample.observation.binocularGeometry!, {
       version: "ir-rigid-head-v1",
     })
   }
   const rejected = finishAdaptiveCapture(
-    {
-      ...createAdaptiveCalibration("ir", true),
-      phase: "head",
-      training: grid,
-      candidate: baseline,
-    },
+    createHeadCalibration(baseline, grid),
     oldHead,
     { width: 1600, height: 1000 }
   )
@@ -418,6 +433,123 @@ test("the existing head-calibration pass activates and serializes a validated ri
   expect(rejected.result?.sphereDiagnostic).toMatchObject({
     status: "head-reference-unavailable",
   })
+})
+
+test("a five-target hold can activate spheres and measures motion error across all targets", () => {
+  const grid = sphereGrid()
+  const baseline = fitPersonalizedCalibration(
+    "ir",
+    grid,
+    "binocular-perspective"
+  )!
+  const holds = REMOTE_HEAD_TARGETS.map((target, targetId) =>
+    sphereMotion(target, targetId, 104 + 4 * targetId)
+  )
+  for (const sample of holds.slice(1).flat()) {
+    const [x, y] = sample.target
+    const geometry = sample.observation.binocularGeometry!
+    geometry.pupils = spherePixels([x + 0.01, y], geometry.frame)
+  }
+  const motion = holds.flat()
+  const completed = finishAdaptiveCapture(
+    createHeadCalibration(baseline, grid),
+    motion,
+    { width: 1600, height: 1000 }
+  )
+  const fitted = completed.result?.model
+  expect(fitted?.sphereModel).toBeDefined()
+  expect(completed.result?.sphereDiagnostic).toMatchObject({
+    status: "accepted",
+    stage: "final-fit",
+  })
+  expect(fitted!.motionFit?.sampleCount).toBe(motion.length)
+  expect(fitted!.motionFit!.motionRms).toBeCloseTo(Math.sqrt(4 / 5) * 0.01, 4)
+  const baselineError = holds.reduce((sum, hold) => {
+    const squared = hold.reduce((total, sample) => {
+      const prediction = predictRemoteGaze(baseline, sample.observation)!
+      return (
+        total +
+        (prediction[0] - sample.target[0]) ** 2 +
+        (prediction[1] - sample.target[1]) ** 2
+      )
+    }, 0)
+    return sum + squared / hold.length
+  }, 0)
+  expect(fitted!.motionFit?.baselineMotionRms).toBeCloseTo(
+    Math.sqrt(baselineError / holds.length),
+    9
+  )
+})
+
+test("sphere fitting rejects a peripheral block that harms gaze while the center remains accurate", () => {
+  const grid = sphereGrid()
+  const baseline = fitPersonalizedCalibration(
+    "ir",
+    grid,
+    "binocular-perspective"
+  )!
+  const motion = REMOTE_HEAD_TARGETS.flatMap((target, targetId) => {
+    const hold = sphereMotion(target, targetId)
+    if (targetId !== 1) {
+      return hold
+    }
+    return hold.map((sample, index) => {
+      if (index < 30 || index >= 60) {
+        return sample
+      }
+      // A brief steady pose matches the baseline's training data, while
+      // a biased pupil measurement affects only the sphere prediction.
+      const observation = sphereReading(target, index)
+      observation.timestamp = sample.observation.timestamp
+      const geometry = observation.binocularGeometry!
+      geometry.pupils = spherePixels(
+        [target[0] + 0.015, target[1]],
+        geometry.frame
+      )
+      const prediction = predictRemoteGaze(baseline, observation)!
+      expect(
+        Math.hypot(prediction[0] - target[0], prediction[1] - target[1])
+      ).toBeLessThan(0.002)
+      return { ...sample, observation }
+    })
+  })
+  const diagnostics: IrSphereCalibrationDiagnostic[] = []
+  const fitted = fitJointRemoteMotion(
+    baseline,
+    grid,
+    motion,
+    sphereModel.screenAspect,
+    (diagnostic) => diagnostics.push(diagnostic)
+  )
+  expect(fitted?.sphereModel).toBeUndefined()
+  expect(diagnostics.at(-1)).toMatchObject({
+    status: "motion-validation",
+    stage: "motion-fold",
+  })
+  expect(diagnostics.at(-1)!.motionScreenRms).toBeCloseTo(0.015, 3)
+})
+
+test("a five-target retry retains an existing accurate sphere model", () => {
+  const grid = sphereGrid()
+  const baseline = fitPersonalizedCalibration(
+    "ir",
+    grid,
+    "binocular-perspective"
+  )!
+  const previous = { ...baseline, sphereModel }
+  const motion = REMOTE_HEAD_TARGETS.flatMap((target, targetId) =>
+    sphereMotion(target, targetId)
+  )
+  const completed = finishAdaptiveCapture(
+    createHeadCalibration(previous, grid),
+    motion,
+    { width: 1600, height: 1000 }
+  )
+  expect(completed.result?.sphereDiagnostic).toMatchObject({
+    status: "no-motion-improvement",
+  })
+  expect(completed.result?.model).toBe(previous)
+  expect(completed.result?.headCorrectionUpdated).toBe(false)
 })
 
 test("calibration learns fixed spherical geometry from targets and head motion without manual distances", () => {

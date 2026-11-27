@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import * as adaptiveFlow from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
+import { REMOTE_HEAD_TARGETS } from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
 import { fitBasePointCalibration } from "../../apps/web/src/features/remote-eye-tracking/base-point-calibration"
 import {
   adaptiveCalibrationTargets,
@@ -265,7 +266,7 @@ test("head collection is separate from the spatial fit and a failed hold preserv
   )
   expect(state.phase).toBe("head")
   const spatial = state.candidate
-  expect(adaptiveCalibrationTargets(state)).toEqual([[0.5, 0.5]])
+  expect(adaptiveCalibrationTargets(state)).toEqual(REMOTE_HEAD_TARGETS)
   state = finishAdaptiveCapture(state, capture([[0.5, 0.5]], 100000), viewport)
   expect(state.phase).toBe("complete")
   expect(state.result?.model).toBe(spatial)
@@ -281,7 +282,7 @@ test("a head-only retry reuses the full-screen model and preserves it when motio
   const initial = createHeadCalibration(model, training)
   expect(initial.mode).toBe("mobile")
   expect(initial.phase).toBe("head")
-  expect(adaptiveCalibrationTargets(initial)).toEqual([[0.5, 0.5]])
+  expect(adaptiveCalibrationTargets(initial)).toEqual(REMOTE_HEAD_TARGETS)
   const collected = capture([[0.5, 0.5]], 100000)
   const rejected = structuredClone(collected[0]!)
   rejected.observation.timestamp = 103000
@@ -305,18 +306,48 @@ test("a head-only retry reuses the full-screen model and preserves it when motio
 test("a successful head-only retry changes only motion correction; a later failed retry keeps it", () => {
   const training = capture(personal)
   const model = fitBasePointCalibration("webcam", training)!
-  const neutral = capture([[0.5, 0.5]], 100000)[0]!
-  const motion: CalibrationSample[] = Array.from(
-    { length: 120 },
-    (_, index) => {
-      const sample = structuredClone(neutral)
-      const yaw = 0.15 * Math.sin((index * Math.PI) / 15)
-      sample.observation.timestamp += index * 50
-      sample.observation.pose!.yaw = yaw
-      sample.observation.basePoint![0] -= (0.25 * yaw) / 1.1
-      return sample
-    }
+  const motion: CalibrationSample[] = REMOTE_HEAD_TARGETS.flatMap(
+    (target, targetId) =>
+      Array.from({ length: 121 }, (_, index) => {
+        const sample = structuredClone(
+          capture([target], 100000 + targetId * 20000)[0]!
+        )
+        const phase = (index * Math.PI) / 15
+        const yaw = 0.15 * Math.sin(phase)
+        sample.targetId = targetId
+        sample.observation.timestamp += index * 100
+        sample.observation.pose = {
+          kind: "face",
+          yaw,
+          pitch: 0.1 * Math.cos(phase),
+          roll: 0.08 * Math.sin(phase * 2),
+          x: 0.5 + 0.04 * Math.cos(phase * 2),
+          y: 0.5 + 0.04 * Math.sin(phase * 3),
+          scale: 0.2 * Math.exp(0.08 * Math.cos(phase * 3)),
+        }
+        sample.observation.basePoint![0] -= (0.25 * yaw) / 1.1
+        return sample
+      })
   )
+  for (const incomplete of [
+    motion.filter((sample) => sample.targetId === 0),
+    motion.filter((sample) => sample.targetId !== 4),
+    motion.map((sample) => ({
+      ...sample,
+      observation: {
+        ...sample.observation,
+        pose: { ...sample.observation.pose!, scale: 0.2 },
+      },
+    })),
+  ]) {
+    const rejected = finishAdaptiveCapture(
+      createHeadCalibration(model, training),
+      incomplete,
+      viewport
+    )
+    expect(rejected.result!.headCorrectionUpdated).toBe(false)
+    expect(rejected.result!.model).toBe(model)
+  }
   const completed = finishAdaptiveCapture(
     createHeadCalibration(model, training),
     motion,

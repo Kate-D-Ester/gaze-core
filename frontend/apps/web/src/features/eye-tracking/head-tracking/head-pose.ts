@@ -14,7 +14,16 @@ export function readHeadPose(
   }
   // MediaPipe MatrixData packs columns (not rows). Translation is the fourth column.
   const scale = Math.hypot(matrix[0], matrix[1], matrix[2])
-  if (scale < 0.001 || matrix[14] >= -1) {
+  if (scale < 0.001 || !Number.isFinite(scale)) {
+    return null
+  }
+  // Dividing camera-space points sR X + t by s preserves their image projection.
+  const position: HeadPose["position"] = [
+    matrix[12] / scale,
+    matrix[13] / scale,
+    matrix[14] / scale,
+  ]
+  if (!position.every(Number.isFinite) || position[2] >= -1) {
     return null
   }
   const columns = [0, 4, 8].map((start) =>
@@ -54,7 +63,7 @@ export function readHeadPose(
   return {
     id,
     timestamp,
-    position: [matrix[12], matrix[13], matrix[14]],
+    position,
     rotation: [pitch, yaw, roll],
     measurement: { matrix: [...matrix], scale, timestamp },
   }

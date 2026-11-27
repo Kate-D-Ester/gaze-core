@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   Text,
   TextInput,
@@ -37,8 +38,13 @@ import { matchSavedCamera, savedCameraKey } from "../cameras/camera-preferences"
 import { createStreamSource } from "../cameras/network/stream-url"
 import { CameraModeSelector } from "./CameraModeSelector"
 import { BinocularSceneApp } from "./BinocularSceneApp"
+import { HeatmapRangeControls } from "./HeatmapRangeControls"
+import { SavedHeatmaps } from "./SavedHeatmaps"
+import { heatmapRecordingDuration, recordingElapsedMs, type HeatmapRange } from "../domain/heatmap"
 import { EyeRegionEditor } from "./EyeRegionEditor"
 import { LiveEyeTrackingOverlay } from "./EyeTrackingOverlay"
+import { LatestEyeFrame } from "../vision/latest-eye-frame"
+import { fitEyeRegion } from "../vision/eye-region-fit"
 import { EyeObservationStore } from "./eye-observation-store"
 import { transformCameraPoint } from "../vision/camera-transform"
 import type { CameraTransform } from "../vision/camera-transform"
@@ -50,6 +56,7 @@ import {
   type CalibrationModel,
   type Point,
 } from "../domain/scene/calibration"
+import { calibrationReference, readCalibrationSample, type CalibrationTarget } from "../domain/scene/calibration-capture"
 import { shareHeatmap, shareSession, shareVideo } from "../domain/scene/export"
 import { loadProfiles, saveProfile, type SceneProfile } from "../domain/scene/profile-store"
 import {
@@ -82,6 +89,12 @@ const initialStatuses: Record<CameraRole, CameraSourceStatus> = {
 type ReceivedEye = { value: EyeObservation; receivedAt: number }
 type ReceivedScene = { value: SceneObservation; receivedAt: number }
 type CalibrationMethod = "fingertip" | "marker" | "one-point"
+type PendingCalibrationPoint = {
+  target: CalibrationTarget
+  validation: boolean
+  timeout: ReturnType<typeof setTimeout>
+}
+const calibrationCaptureWaitMs = 2_000
 const initialCameraTransform: CameraTransform = { rotation: 0, mirrorX: false, mirrorY: false }
 const resolutionPreferencesKey = "gazecore.scene-camera.modes.v1"
 const scenePreferencesKey = "gazecore.scene-camera.preferences.v1"
@@ -169,8 +182,17 @@ function DevelopmentBuildNotice({ onBack }: { onBack?: () => void }) {
 function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () => void }) {
   const { width, height } = useWindowDimensions()
   const wide = width >= 760 || width > height
-  const [stageIndex, setStageIndex] = useState(0)
+  const [stageIndex, setStage] = useState(0)
+  const workspaceScroll = useRef<ScrollViewInstance>(null)
   const [previewRole, setPreviewRole] = useState<CameraRole>("eye")
+  const [editingRegion, setEditingRegion] = useState(false)
+  useEffect(() => {
+    workspaceScroll.current?.scrollTo({ y: 0, animated: false })
+  }, [stageIndex])
+  const setStageIndex = useCallback((next: number | ((current: number) => number)) => {
+    setEditingRegion(false)
+    setStage(next)
+  }, [])
   const [cameraPickerRole, setCameraPickerRole] = useState<CameraRole | null>(null)
   const scenePreferencesRef = useRef<ScenePreferences>({})
   const scenePreferenceWritesRef = useRef<Promise<void>>(Promise.resolve())
@@ -208,7 +230,7 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
   const [trackerAssetUri, setTrackerAssetUri] = useState<string | null>(null)
   const trackerViewRef = useRef<DomWebViewRef>(null)
   const trackerReadyRef = useRef(false)
-  const latestEyeFrameRef = useRef<Extract<CameraRuntimeEvent, { type: "eye-frame" }> | null>(null)
+  const eyeFramePump = useRef<LatestEyeFrame<Extract<CameraRuntimeEvent, { type: "eye-frame" }>> | null>(null)
   const modelLockedRef = useRef(false)
   const eyeRegionRef = useRef(eyeRegion)
   const eyeTransformRef = useRef(eyeTransform)
@@ -241,6 +263,18 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
   const calibrationRef = useRef<CalibrationModel | null>(null)
   const offsetRef = useRef<Point>([0, 0])
   const cameraDelayRef = useRef(0)
+  const pendingCalibrationPoint = useRef<PendingCalibrationPoint | null>(null)
+  const tryCalibrationCaptureRef = useRef<() => boolean>(() => false)
+  const cancelPendingCalibrationPoint = useCallback(() => {
+    const pending = pendingCalibrationPoint.current
+    if (pending) clearTimeout(pending.timeout)
+    pendingCalibrationPoint.current = null
+  }, [])
+  useEffect(() => cancelPendingCalibrationPoint, [
+    cancelPendingCalibrationPoint, stageIndex, method, validationMode, modelLocked,
+    eyeSource, sceneSource, eyeRegion, eyeTransform, sceneTransform, cameraDelayMs,
+    threshold, thresholdMode, cameraFov, eyeRadiusMm, isRecording,
+  ])
 
   useEffect(() => { calibrationRef.current = calibration }, [calibration])
   useEffect(() => { offsetRef.current = offset }, [offset])
@@ -256,6 +290,10 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
     trackerViewRef.current?.injectJavaScript(
       `window.gazeCoreTracker?.message(${encoded}); true;`,
     )
+  }
+
+  if (!eyeFramePump.current) {
+    eyeFramePump.current = new LatestEyeFrame((frame) => sendTrackerMessage({ type: "frame", frameId: frame.frameId, timestampNs: frame.timestampNs, jpegBase64: frame.jpegBase64 }))
   }
 
   const configureTracker = () => sendTrackerMessage({
@@ -286,6 +324,7 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
 
   const transformPreview = (change: (current: CameraTransform) => CameraTransform) => {
     if (previewRole === "eye") {
+      setEditingRegion(false)
       const next = change(eyeTransform)
       setEyeRegion((current) => transformEyeRegion(current, eyeTransform, next))
       setEyeTransform(next)
@@ -322,10 +361,20 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
   }
 
   acceptEyeObservationRef.current = (observation) => {
+    if (!recordingRef.current) {
+      const current = eyeRegionRef.current
+      const fitted = fitEyeRegion(current, observation.width, observation.height)
+      if (fitted.x !== current.x || fitted.y !== current.y || fitted.width !== current.width || fitted.height !== current.height) {
+        eyeRegionRef.current = fitted
+        setEyeRegion(fitted)
+        return
+      }
+    }
     const now = Date.now()
     const received = { value: observation, receivedAt: now }
     latestEyeObservationRef.current = received
     eyeObservationStore.publish(observation)
+    tryCalibrationCaptureRef.current()
     const publishToWorkspace = now - lastEyeUiUpdateAtRef.current >= 120 || !eyeObservation
     if (publishToWorkspace) {
       lastEyeUiUpdateAtRef.current = now
@@ -496,15 +545,7 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
         return
       }
       if (event.type === "eye-frame") {
-        latestEyeFrameRef.current = event
-        if (trackerReadyRef.current) {
-          sendTrackerMessage({
-            type: "frame",
-            frameId: event.frameId,
-            timestampNs: event.timestampNs,
-            jpegBase64: event.jpegBase64,
-          })
-        }
+        eyeFramePump.current!.offer(event)
         return
       }
       if (event.type === "eye-observation") {
@@ -515,6 +556,7 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
         const received = { value: event.observation, receivedAt: Date.now() }
         sceneObservationRef.current = received
         setSceneObservation(received)
+        tryCalibrationCaptureRef.current()
         return
       }
       if (event.type === "recording-stopped") {
@@ -618,23 +660,18 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
   const onTrackerMessage = (event: { nativeEvent: { data: string } }) => {
     try {
       const message = JSON.parse(event.nativeEvent.data) as {
-        type: "ready" | "frame" | "error"
+        type: "ready" | "frame" | "frame-complete" | "error"
         message?: string
       } & Partial<EyeObservation>
       if (message.type === "ready") {
         trackerReadyRef.current = true
         setTrackerMessage("")
         configureTracker()
-        const latest = latestEyeFrameRef.current
-        if (latest) {
-          sendTrackerMessage({
-            type: "frame",
-            frameId: latest.frameId,
-            timestampNs: latest.timestampNs,
-            jpegBase64: latest.jpegBase64,
-          })
-        }
+        eyeFramePump.current!.setReady(true)
+      } else if (message.type === "frame-complete") {
+        if (message.frameId !== undefined) { void cameraRuntime.acknowledgeEyeFrame?.("eye", message.frameId).catch(() => undefined); eyeFramePump.current!.complete(message.frameId) }
       } else if (message.type === "frame") {
+        if (message.frameId !== undefined) { void cameraRuntime.acknowledgeEyeFrame?.("eye", message.frameId).catch(() => undefined); eyeFramePump.current!.complete(message.frameId) }
         acceptEyeObservationRef.current(message as EyeObservation)
       } else if (message.type === "error") {
         setTrackerMessage(message.message ?? "Eye tracking failed.")
@@ -793,45 +830,11 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
     }
   }
 
-  const captureCalibrationPoint = (
-    scenePoint: Point,
-    sceneFrame: ReceivedScene | null,
-    validation = false,
-    referenceKind: CalibrationSample["referenceKind"] = "one-point",
-  ) => {
-    const received = latestEyeObservationRef.current
-    const eye = received?.value
-    if (!eye || Date.now() - received.receivedAt > 250 || eye.status !== "tracking" || !eye.gazeFeature) {
-      setNotice("Wait for a fresh, tracked pupil before saving this point.")
-      return
-    }
-    if (!sceneFrame || Date.now() - sceneFrame.receivedAt > 250) {
-      setNotice("Wait for a fresh scene frame before capturing this calibration point.")
-      return
-    }
-    const expectedEyeTimeNs = sceneFrame.value.timestampNs - cameraDelayMs * 1_000_000
-    if (Math.abs(eye.timestampNs - expectedEyeTimeNs) > 100_000_000) {
-      setNotice("The eye and scene frames are out of sync. Adjust camera delay or capture again.")
-      return
-    }
-    if (!validation && !eyeReady) {
-      setNotice("Finish eye-model setup and lock the model before calibrating.")
-      return
-    }
-    const sample: CalibrationSample = {
-      feature: [eye.gazeFeature.x, eye.gazeFeature.y],
-      scene: scenePoint,
-      timestampMs: Date.now(),
-      frameId: eye.frameId,
-      eyeTimestampNs: eye.timestampNs,
-      sceneFrameId: sceneFrame.value.frameId,
-      sceneTimestampNs: sceneFrame.value.timestampNs,
-      cameraDelayMs,
-      referenceKind,
-    }
+  const saveCalibrationPoint = (sample: CalibrationSample, validation: boolean) => {
     if (validation) {
       const next = [...validationSamples, sample]
       setValidationSamples(next)
+      setNotice("Accuracy point saved.")
       if (next.length >= 5 && calibration) {
         const result = validateCalibration(calibration, next.slice(-5), sceneOutputWidth, sceneOutputHeight)
         if (result) {
@@ -854,6 +857,7 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
     }
     const next = [...calibrationSamples, sample]
     setCalibrationSamples(next)
+    setNotice("Calibration point saved.")
     if (next.length >= 9) {
       const fitted = fitCalibration(next.slice(-9), method)
       if (!fitted) {
@@ -867,38 +871,54 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
     }
   }
 
+  tryCalibrationCaptureRef.current = () => {
+    const pending = pendingCalibrationPoint.current
+    if (!pending || !modelLockedRef.current || (pending.validation ? stageIndex !== 5 || !validationMode : stageIndex !== 4)) return false
+    const sample = readCalibrationSample(
+      latestEyeObservationRef.current,
+      sceneObservationRef.current,
+      pending.target,
+      sceneTransform,
+      cameraDelayMs,
+      Date.now()
+    )
+    if (!sample) return false
+    const last = (pending.validation ? validationSamples : calibrationSamples).at(-1)
+    if (last && (sample.eyeTimestampNs <= last.eyeTimestampNs || sample.sceneTimestampNs <= last.sceneTimestampNs)) return false
+    cancelPendingCalibrationPoint()
+    saveCalibrationPoint(sample, pending.validation)
+    return true
+  }
+
   const onScenePreviewPress = (event: { nativeEvent: { locationX: number; locationY: number } }) => {
+    const validation = stageIndex === 5 && validationMode
+    if (stageIndex !== 4 && !validation) return
+    if (!modelLockedRef.current) {
+      setNotice("Finish eye-model setup and lock the model before capturing points.")
+      return
+    }
+    cancelPendingCalibrationPoint()
     const previewPoint: Point = [
       Math.max(0, Math.min(1, event.nativeEvent.locationX / previewSize.width)),
       Math.max(0, Math.min(1, event.nativeEvent.locationY / previewSize.height)),
     ]
     const tapPoint = previewPointToCamera(previewPoint, orientedSceneWidth, orientedSceneHeight, previewSize.width, previewSize.height)
-    const referenceFrame = sceneObservation && Date.now() - sceneObservation.receivedAt <= 250
-      ? sceneObservation
-      : null
-    const reference = referenceFrame?.value ?? null
-    let point = tapPoint
-    let referenceKind: CalibrationSample["referenceKind"] = "one-point"
-    if (method === "fingertip") {
-      const fingertip = reference?.hands[0]?.landmarks[8]
-      if (!fingertip) {
-        setNotice("Keep one hand clearly in view, then capture when the index fingertip appears.")
-        return
-      }
-      const transformed = transformCameraPoint([fingertip.x, fingertip.y], sceneTransform)
-      point = transformed
-      referenceKind = "fingertip"
-    } else if (method === "marker") {
-      if (!reference?.marker) {
-        setNotice("Keep one large printed calibration marker in view, then capture when its center is detected.")
-        return
-      }
-      const transformed = transformCameraPoint([reference.marker.center.x, reference.marker.center.y], sceneTransform)
-      point = transformed
-      referenceKind = "marker"
+    const reference = sceneObservationRef.current
+    if (!reference || Date.now() - reference.receivedAt > 250) {
+      setNotice("Wait for a fresh scene frame before capturing this point.")
+      return
     }
-    if (stageIndex === 4) captureCalibrationPoint(point, referenceFrame, false, referenceKind)
-    if (stageIndex === 5 && validationMode) captureCalibrationPoint(point, referenceFrame, true, referenceKind)
+    const point = calibrationReference(reference.value, { point: tapPoint, kind: method }, sceneTransform)
+    if (!point) {
+      setNotice(method === "marker" ? "Keep the printed marker in view and tap again." : "Keep your index fingertip in view and tap again.")
+      return
+    }
+    const timeout = setTimeout(() => {
+      pendingCalibrationPoint.current = null
+      setNotice("Point timed out. Hold the target in view and tap again.")
+    }, calibrationCaptureWaitMs)
+    pendingCalibrationPoint.current = { target: { point, kind: method }, validation, timeout }
+    if (!tryCalibrationCaptureRef.current()) setNotice("Hold your gaze and target steady. Waiting for synchronized camera frames.")
   }
 
   const startRecording = async () => {
@@ -918,12 +938,13 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
       pendingHandRowsRef.current = []
       pendingCaptureGapsRef.current = []
       recordingWriteQueueRef.current = Promise.resolve()
-      const recording = await cameraRuntime.startRecording(session.id, JSON.stringify(session))
       const sceneSnapshotUri = await cameraRuntime.captureSceneSnapshot(session.id).catch(() => null)
+      const savedMetadata = { ...session, sceneSnapshotUri, sceneDimensions: cameraDimensions.scene, sceneOrientation: sceneTransform }
+      const recording = await cameraRuntime.startRecording(session.id, JSON.stringify(savedMetadata))
       const started = {
-        ...session,
+        ...savedMetadata,
         recordingStartedAtNs: recording.startedAtNs ?? null,
-        sceneSnapshotUri,
+        recordingStartedAtWallMs: recording.startedAtWallMs ?? Date.now(),
       }
       sessionRef.current = started
       recordingRef.current = true
@@ -990,10 +1011,10 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
     setNotice("Saved scene profile loaded. Its accuracy check has not been re-used.")
   }
 
-  const share = async (kind: "json" | "csv" | "heatmap") => {
+  const share = async (kind: "json" | "csv" | "heatmap", range?: HeatmapRange) => {
     if (!activeSession) return
     try {
-      if (kind === "heatmap") await shareHeatmap(activeSession)
+      if (kind === "heatmap") await shareHeatmap(sessionRef.current ?? activeSession, range)
       else await shareSession(activeSession, kind)
     } catch (error) {
       setRuntimeError(error instanceof Error ? error.message : "Could not export session data.")
@@ -1022,6 +1043,8 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
   const roleSource = selectedSource(sourceRole)
   const secondaryRole: CameraRole = previewRole === "eye" ? "scene" : "eye"
   const previewStatus = statuses[previewRole]
+  const editingEyeRegion = editingRegion && stageIndex === 1 && previewRole === "eye" && !isRecording
+  const previewHeight = wide ? Math.max(210, Math.min(480, height - 200)) : Math.max(196, Math.min(320, height * 0.38))
   const secondaryStatus = statuses[secondaryRole]
   const secondaryObservation = secondaryRole === "eye" ? eyeObservation : null
   const eyeSourceWidth = cameraDimensions.eye.width
@@ -1099,10 +1122,16 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
           ))}
         </ScrollView>
 
+        <ScrollView
+          ref={workspaceScroll}
+          style={styles.workspaceScroll}
+          removeClippedSubviews={false}
+          keyboardShouldPersistTaps="handled"
+        >
         <View style={[styles.workspace, wide && styles.workspaceWide]}>
           <View style={[styles.previewColumn, wide && styles.previewColumnWide]}>
             <View
-              style={[styles.scenePreview, wide && styles.scenePreviewWide]}
+              style={[styles.scenePreview, { height: previewHeight }]}
               onLayout={(event) => setPreviewSize({
                 width: Math.max(1, event.nativeEvent.layout.width),
                 height: Math.max(1, event.nativeEvent.layout.height),
@@ -1110,15 +1139,16 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
             >
               {previewRole === "eye" ? (
                 <>
-                  <View style={{ position: "absolute", left: eyeInputLeft, top: eyeInputTop, width: eyeInputWidth, height: eyeInputHeight }}>
+                  <View pointerEvents="none" style={{ position: "absolute", left: eyeInputLeft, top: eyeInputTop, width: eyeInputWidth, height: eyeInputHeight }}>
                     <CameraPreview role="eye" mirror={false} style={[StyleSheet.absoluteFill, eyePreviewStyle]} />
                   </View>
-                  <View style={{ position: "absolute", left: eyeOutputLeft, top: eyeOutputTop, width: eyeOutputWidth, height: eyeOutputHeight }}>
+                  <View pointerEvents="box-none" style={{ position: "absolute", left: eyeOutputLeft, top: eyeOutputTop, width: eyeOutputWidth, height: eyeOutputHeight }}>
                     {eyeObservation ? <LiveEyeTrackingOverlay
                       store={eyeObservationStore}
                       width={eyeFrameWidth}
                       height={eyeFrameHeight}
                       showRegion={stageIndex !== 1}
+                      showStatus={!editingEyeRegion}
                     /> : null}
                     {stageIndex === 1 ? <EyeRegionEditor
                       region={eyeRegion}
@@ -1126,13 +1156,13 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
                       frameHeight={eyeFrameHeight}
                       previewWidth={eyeOutputWidth}
                       previewHeight={eyeOutputHeight}
-                      observation={eyeObservation?.value ?? null}
+                      editing={editingEyeRegion}
                       onCommit={setEyeRegion}
                     /> : null}
                   </View>
                 </>
               ) : (
-                <View style={{ position: "absolute", left: sceneInputLeft, top: sceneInputTop, width: sceneInputWidth, height: sceneInputHeight }}>
+                <View pointerEvents="none" style={{ position: "absolute", left: sceneInputLeft, top: sceneInputTop, width: sceneInputWidth, height: sceneInputHeight }}>
                   <CameraPreview role="scene" mirror={false} style={[StyleSheet.absoluteFill, scenePreviewStyle]} />
                 </View>
               )}
@@ -1169,7 +1199,7 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
                 onPress={onScenePreviewPress}
                 style={StyleSheet.absoluteFill}
               /> : null}
-              <View style={styles.previewToolbar} pointerEvents="box-none">
+              {!editingEyeRegion ? <View style={styles.previewToolbar} pointerEvents="box-none">
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`Change ${previewRole === "eye" ? "eye" : "scene"} camera source`}
@@ -1183,28 +1213,40 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
                   </View>
                   <Text style={styles.previewSourceChevron}>⌄</Text>
                 </Pressable>
-                <IconButton glyph="⇄" label="Switch preview camera" onPress={() => setPreviewRole((current) => current === "eye" ? "scene" : "eye")} />
+                <IconButton glyph="⇄" label="Switch preview camera" onPress={() => {
+                  setEditingRegion(false)
+                  setPreviewRole((current) => current === "eye" ? "scene" : "eye")
+                }} />
                 <IconButton glyph="⟳" label="Refresh camera list" onPress={() => void cameraRuntime.discoverSources().then((found) => {
                   setSources((current) => [...found, ...current.filter((item) => item.kind === "stream")])
                 }).catch((error) => setRuntimeError(error instanceof Error ? error.message : "Could not refresh cameras."))} />
-              </View>
-              <View style={styles.previewTransformToolbar} pointerEvents="box-none">
+              </View> : null}
+              {!editingEyeRegion ? <View style={styles.previewTransformToolbar} pointerEvents="box-none">
                 <IconButton glyph="↺" label="Rotate camera counterclockwise 90 degrees" disabled={isRecording} onPress={() => transformPreview((current) => ({ ...current, rotation: (current.rotation + 270) % 360 }))} />
                 <IconButton glyph="↻" label="Rotate camera clockwise 90 degrees" disabled={isRecording} onPress={() => transformPreview((current) => ({ ...current, rotation: (current.rotation + 90) % 360 }))} />
                 <IconButton glyph="⇋" label="Mirror camera horizontally" disabled={isRecording} onPress={() => transformPreview((current) => ({ ...current, mirrorX: !current.mirrorX }))} />
                 <IconButton glyph="↕" label="Flip camera vertically" disabled={isRecording} onPress={() => transformPreview((current) => ({ ...current, mirrorY: !current.mirrorY }))} />
                 <IconButton glyph="⟲" label="Reset camera orientation" disabled={isRecording} onPress={resetPreviewTransform} />
-              </View>
+              </View> : null}
             </View>
+            {previewRole === "eye" && stageIndex === 1 && !isRecording ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: editingEyeRegion }}
+                onPress={() => setEditingRegion((editing) => !editing)}
+                style={styles.editRegionButton}
+              >
+                <Text style={styles.linkText}>{editingEyeRegion ? "Done" : "Edit ROI"}</Text>
+              </Pressable>
+            ) : null}
             {stageIndex >= 3 ? <View style={styles.eyeTile}>
-              <View style={styles.eyePreview}>
+              <View pointerEvents="none" style={styles.eyePreview}>
                 <CameraPreview role={secondaryRole} mirror={false} style={[StyleSheet.absoluteFill, secondaryRole === "eye" ? eyePreviewStyle : undefined]} />
                 {secondaryRole === "eye" && secondaryObservation ? <LiveEyeTrackingOverlay
                   store={eyeObservationStore}
                   width={secondaryObservation.value.width}
                   height={secondaryObservation.value.height}
                   showRegion={false}
-                  showModel={false}
                   showStatus={false}
                 /> : null}
               </View>
@@ -1220,14 +1262,17 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
             </View> : null}
           </View>
 
-          <ScrollView style={styles.controlsColumn} contentContainerStyle={styles.controlsContent} keyboardShouldPersistTaps="handled">
+          <View style={[styles.controlsContent, wide && styles.controlsColumnWide]}>
             <Text style={styles.title}>{stage.title}</Text>
             {stageIndex !== 0 && stageIndex !== 3 ? <Text style={styles.help}>{stage.help}</Text> : null}
+            {stageIndex === 0 ? <SavedHeatmaps kind="single" activeId={isRecording ? activeSession?.id : null} /> : null}
 
             {stageIndex === 1 ? (
               <View style={styles.sourceCard}>
                 <Text style={styles.sectionLabel}>EYE REGION</Text>
-                <Text style={styles.bodyText}>Drag inside the box to move it. Drag a handle to resize, or drag outside to draw a new region.</Text>
+                <Text style={styles.bodyText}>{editingEyeRegion
+                  ? "Drag inside to move, drag a handle to resize, or drag outside to draw a new region."
+                  : "Tap Edit ROI on the eye preview to adjust the region."}</Text>
                 <View style={styles.buttonRow}>
                   <ActionButton label="Full frame" subtle onPress={() => setEyeRegion({ x: 0, y: 0, width: eyeFrameWidth, height: eyeFrameHeight })} />
                   <ActionButton label="Reset" subtle onPress={() => setEyeRegion({
@@ -1274,6 +1319,7 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
                     modelLockedRef.current = false
                     setModelLocked(false)
                     setEyeObservation(null)
+                    eyeFramePump.current!.reset()
                     sendTrackerMessage({ type: "reset" })
                     setNotice("Model cleared. Move your pupil across the eye region to rebuild it.")
                   }} />
@@ -1351,8 +1397,9 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
                   {activeSession && !isRecording ? <View style={styles.chipRow}>
                     <MethodChip label="JSON" onPress={() => void share("json")} />
                     <MethodChip label="CSV" onPress={() => void share("csv")} />
-                    <MethodChip label="Heatmap" onPress={() => void share("heatmap")} />
                   </View> : null}
+                  {activeSession ? <HeatmapRangeControls sessionId={activeSession.id} durationMs={heatmapRecordingDuration(activeSession)} onExport={(range) => void share("heatmap", range)} /> : null}
+                  <SavedHeatmaps kind="single" activeId={isRecording ? activeSession?.id : null} />
                   {activeSession?.videos.map((video) => <Pressable key={video.uri} onPress={() => void shareRecordedVideo(video)} style={styles.profileRow}><Text style={styles.profileName}>{video.role === "eye" ? "Eye camera video" : "Scene camera video"}</Text><Text style={styles.profileMeta}>{(video.sizeBytes / (1024 * 1024)).toFixed(1)} MB · Share</Text></Pressable>)}
                   <Text style={styles.finePrint}>{activeSession ? `${activeSession.handObservations.length} hand observations · ${activeSession.videos.length} video files` : "Eye and scene videos are encoded locally when recording starts."}</Text>
                 </View>
@@ -1361,8 +1408,9 @@ function SceneAppContent({ onBack, onDual }: { onBack?: () => void; onDual: () =
 
             {runtimeError ? <View style={styles.errorCard}><Text style={styles.errorText}>{runtimeError}</Text></View> : null}
             {notice && stageIndex !== 4 ? <Text style={styles.noticeText}>{notice}</Text> : null}
-          </ScrollView>
+          </View>
         </View>
+        </ScrollView>
 
         <Modal
           visible={cameraPickerRole !== null}
@@ -1738,15 +1786,17 @@ function appendObservedFrame(
 ): LocalSession {
   const eye = receivedEye.value
   if (session.records.at(-1)?.eyeFrameId === eye.frameId) return session
+  const startedAtNs = typeof session.recordingStartedAtNs === "number" ? session.recordingStartedAtNs : null
+  if (startedAtNs !== null && eye.timestampNs < startedAtNs) return session
   const now = Date.now()
-  const scene = receivedScene && now - receivedScene.receivedAt <= 250 ? receivedScene.value : null
+  const scene = receivedScene && now - receivedScene.receivedAt <= 250 && (startedAtNs === null || receivedScene.value.timestampNs >= startedAtNs) ? receivedScene.value : null
   const feature = eye.gazeFeature ? [eye.gazeFeature.x, eye.gazeFeature.y] as Point : null
   const mapped = calibration && feature ? mapGaze(calibration, feature) : null
   const gaze = mapped ? [mapped[0] + offset[0], mapped[1] + offset[1]] as Point : null
   const eyeFresh = now - receivedEye.receivedAt <= 250
   const inFrame = !!gaze && gaze.every((value) => value >= 0 && value <= 1)
   const record = {
-    elapsedMs: now - session.startedAt,
+    elapsedMs: recordingElapsedMs(scene?.timestampNs ?? eye.timestampNs, startedAtNs, now, session.recordingStartedAtWallMs ?? session.startedAt),
     eyeFrameId: eye.frameId,
     eyeTimestampNs: eye.timestampNs,
     sceneFrameId: scene?.frameId ?? null,
@@ -1811,16 +1861,17 @@ const styles = StyleSheet.create({
   stageNavigationLabel: { color: colors.text, fontSize: 11, fontWeight: "500" },
   stageNavigationDisabled: { color: colors.muted, opacity: 0.55 },
   stageNavigationDivider: { color: colors.border, fontSize: 16, marginLeft: 3 },
-  workspace: { flex: 1, gap: spacing.sm },
-  workspaceWide: { flexDirection: "row", gap: spacing.lg },
-  previewColumn: { flex: 1, minHeight: 150 },
+  workspaceScroll: { flex: 1 },
+  workspace: { gap: spacing.sm },
+  workspaceWide: { flexDirection: "row", alignItems: "flex-start", gap: spacing.lg },
+  previewColumn: { minWidth: 0 },
   previewColumnWide: { flex: 1.5 },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.muted },
   liveDotOn: { backgroundColor: colors.accentStrong },
-  scenePreview: { flex: 1, minHeight: 120, borderRadius: 11, borderColor: colors.border, borderWidth: 1, backgroundColor: colors.preview, alignItems: "center", justifyContent: "center", overflow: "hidden" },
-  scenePreviewWide: { minHeight: 210 },
+  scenePreview: { borderRadius: 11, borderColor: colors.border, borderWidth: 1, backgroundColor: colors.preview, alignItems: "center", justifyContent: "center", overflow: "hidden" },
   previewToolbar: { position: "absolute", top: 8, left: 8, right: 8, zIndex: 20, flexDirection: "row", alignItems: "center", gap: 5 },
   previewTransformToolbar: { position: "absolute", left: 8, right: 8, bottom: 8, zIndex: 20, flexDirection: "row", justifyContent: "flex-end", gap: 5 },
+  editRegionButton: { alignSelf: "flex-start", minHeight: 44, paddingHorizontal: 12, marginTop: 6, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border },
   previewSourceChip: { flex: 1, minWidth: 95, minHeight: 38, flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 9, borderWidth: 1, borderColor: "rgba(255,255,255,0.18)", borderRadius: 8, backgroundColor: "rgba(8,11,14,0.82)" },
   previewSourceCopy: { flex: 1, minWidth: 0, gap: 1 },
   previewSourceRole: { color: "#D7E2DE", fontSize: 9, fontWeight: "700", letterSpacing: 0.5, textTransform: "uppercase" },
@@ -1848,7 +1899,7 @@ const styles = StyleSheet.create({
   statusPillOn: { backgroundColor: "#17352C" },
   statusPillText: { color: colors.muted, fontSize: 9, fontWeight: "700", letterSpacing: 0.5 },
   statusPillTextOn: { color: colors.accentStrong },
-  controlsColumn: { flexGrow: 0, maxHeight: "52%" },
+  controlsColumnWide: { flex: 1, minWidth: 0 },
   controlsContent: { paddingTop: 6, paddingBottom: spacing.md },
   stageEyebrow: { color: colors.accentStrong, fontSize: 11, fontWeight: "600", letterSpacing: 0.8 },
   title: { marginTop: 5, color: colors.text, fontSize: 18, fontWeight: "500", letterSpacing: -0.2 },

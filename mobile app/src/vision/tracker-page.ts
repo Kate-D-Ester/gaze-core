@@ -35,11 +35,9 @@ type WorkerRequest = {
 
 type WorkerMessage =
   | { type: "ready" }
-  | { type: "error"; message: string; generation?: number }
+  | { type: "error"; message: string; generation?: number; frameId?: number }
   | (Record<string, unknown> & { type: "frame"; frameId: number; generation: number })
 
-const MAX_TRACKING_FPS = 24
-const FRAME_INTERVAL_MS = 1000 / MAX_TRACKING_FPS
 const settings: FrameSettings = {
   format: "spatial",
   roi: { x: 48, y: 36, width: 544, height: 408 },
@@ -55,8 +53,6 @@ let worker: Worker | null = null
 let workerReady = false
 let workerBusy = false
 let latestFrame: FrameRequest | null = null
-let lastSubmittedAt = -Infinity
-let pendingTimer: number | null = null
 let workerSourceUrl: string | null = null
 let engineConfiguration = ""
 let previousFrameId = 0
@@ -90,6 +86,7 @@ function startWorker() {
     }
     if (message.type === "error") {
       workerBusy = false
+      if (message.frameId !== undefined) post({ type: "frame-complete", frameId: message.frameId })
       if (message.generation === undefined || message.generation === generation) {
         post({ type: "error", message: message.message })
       }
@@ -100,6 +97,8 @@ function startWorker() {
     if (message.generation === generation) {
       processedFrameId = message.frameId
       post(message)
+    } else {
+      post({ type: "frame-complete", frameId: message.frameId })
     }
     scheduleLatestFrame()
   }
@@ -113,12 +112,8 @@ function startWorker() {
 }
 
 function scheduleLatestFrame() {
-  if (!workerReady || workerBusy || !latestFrame || pendingTimer !== null) return
-  const waitMs = Math.max(0, FRAME_INTERVAL_MS - (performance.now() - lastSubmittedAt))
-  pendingTimer = window.setTimeout(() => {
-    pendingTimer = null
-    void processLatestFrame()
-  }, waitMs)
+  if (!workerReady || workerBusy || !latestFrame) return
+  processLatestFrame()
 }
 
 function processLatestFrame() {
@@ -127,6 +122,7 @@ function processLatestFrame() {
   if (!activeWorker || !workerReady || workerBusy || !request) return
   latestFrame = null
   if (request.frameId <= processedFrameId) {
+    post({ type: "frame-complete", frameId: request.frameId })
     scheduleLatestFrame()
     return
   }
@@ -138,12 +134,12 @@ function processLatestFrame() {
   const activeTransform = { ...transform }
   const activeGeneration = generation
   workerBusy = true
-  lastSubmittedAt = performance.now()
 
   const image = new Image()
   image.onload = () => {
     if (activeGeneration !== generation) {
       workerBusy = false
+      post({ type: "frame-complete", frameId: request.frameId })
       scheduleLatestFrame()
       return
     }
@@ -188,6 +184,7 @@ function processLatestFrame() {
       activeWorker.postMessage(workerRequest, [pixels.buffer])
     } catch (error) {
       workerBusy = false
+      post({ type: "frame-complete", frameId: request.frameId })
       post({
         type: "error",
         message: error instanceof Error ? error.message : "Eye tracking failed.",
@@ -197,6 +194,7 @@ function processLatestFrame() {
   }
   image.onerror = () => {
     workerBusy = false
+    post({ type: "frame-complete", frameId: request.frameId })
     if (activeGeneration === generation) {
       post({ type: "error", message: "Could not decode an eye camera frame." })
     }
@@ -207,13 +205,9 @@ function processLatestFrame() {
 
 function resetTracking() {
   generation++
+  if (latestFrame) post({ type: "frame-complete", frameId: latestFrame.frameId })
   latestFrame = null
   previousFrameId = processedFrameId = 0
-  lastSubmittedAt = -Infinity
-  if (pendingTimer !== null) {
-    window.clearTimeout(pendingTimer)
-    pendingTimer = null
-  }
   // Keep the in-flight slot occupied until the old decode/result finishes.
   // Its generation prevents it from entering the new model or publishing gaze.
   worker?.postMessage({ type: "reset" })
@@ -224,14 +218,19 @@ window.gazeCoreTracker = {
     if (request.type === "reset") {
       resetTracking()
     } else if (request.type === "configure") {
+      // Mobile exposes a cutoff only in Manual. Auto uses the shared neutral bias.
+      const nextSettings = {
+        ...request.settings,
+        threshold: request.settings.thresholdMode === "auto" ? 0 : request.settings.threshold,
+      }
       const nextConfiguration = JSON.stringify([
-        request.settings.format,
-        request.settings.roi,
-        request.settings.threshold,
-        request.settings.thresholdMode,
-        request.settings.fov,
-        request.settings.radiusMm,
-        request.settings.corners,
+        nextSettings.format,
+        nextSettings.roi,
+        nextSettings.threshold,
+        nextSettings.thresholdMode,
+        nextSettings.fov,
+        nextSettings.radiusMm,
+        nextSettings.corners,
         request.transform,
       ])
       if (engineConfiguration && engineConfiguration !== nextConfiguration) {
@@ -242,7 +241,7 @@ window.gazeCoreTracker = {
         generation++
       }
       engineConfiguration = nextConfiguration
-      Object.assign(settings, request.settings)
+      Object.assign(settings, nextSettings)
       transform = request.transform
     } else {
       if (request.frameId <= previousFrameId) return

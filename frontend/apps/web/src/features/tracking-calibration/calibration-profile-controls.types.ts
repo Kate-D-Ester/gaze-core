@@ -3,6 +3,7 @@ import type { ProfileControlsController } from "./use-calibration-profiles.types
 export type SharedProfileControlsProps = {
   controller: ProfileControlsController
   sceneLabels?: boolean
+  restoreSetupOnly?: boolean
 }
 
 export type ProfileNameDraft = {

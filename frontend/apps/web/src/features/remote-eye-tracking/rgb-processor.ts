@@ -275,6 +275,10 @@ export async function createRgbProcessor(
         const patch = sampleRgbEyePatch(pixels, plan, origin)
         timing.eyePatchMs =
           performance.now() - patchStart + (readbackStart - patchPlanStart)
+        if (!patch) {
+          physicalHistory = null
+          return empty("invalid-appearance-prediction")
+        }
         const irisStart = performance.now()
         const irisRefinement = refineRgbIrisOffsets(pixels, origin, geometry)
         timing.irisRefinementMs = performance.now() - irisStart

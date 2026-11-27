@@ -13,14 +13,19 @@ import { createStreamSource } from "../cameras/network/stream-url"
 import { orderCameraModes, preferredCameraMode, resolveCameraMode } from "../cameras/modes"
 import { matchSavedCamera, savedCameraKey } from "../cameras/camera-preferences"
 import { MobileBinocularSession } from "../domain/binocular/session"
-import { canUseSceneCalibration, isSceneCalibrationProfile, type SceneProfile } from "../domain/binocular/web-scene-core"
+import { canUseSceneCalibration, compactSceneCalibration, FIVE_POINT_CALIBRATION_TARGETS, isSceneCalibrationProfile, type SceneProfile } from "../domain/binocular/web-scene-core"
 import { BinocularRecorder } from "../domain/binocular/recorder"
 import { binocularEyeCsv, binocularGazeCsv, binocularHeatmapSvg } from "../domain/binocular/export"
 import { shareVideo } from "../domain/scene/export"
 import { CameraModeSelector } from "./CameraModeSelector"
+import { HeatmapRangeControls } from "./HeatmapRangeControls"
+import { SavedHeatmaps } from "./SavedHeatmaps"
+import type { HeatmapRange } from "../domain/heatmap"
 import { EyeRegionEditor } from "./EyeRegionEditor"
 import { EyeTrackingOverlay } from "./EyeTrackingOverlay"
 import type { CameraTransform } from "../vision/camera-transform"
+import { LatestEyeFrame } from "../vision/latest-eye-frame"
+import { fitEyeRegion } from "../vision/eye-region-fit"
 import { colors } from "../theme/tokens"
 
 type EyeRole = "eye" | "eye2"
@@ -49,9 +54,10 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
   const configsRef = useRef(configs); configsRef.current = configs
   const [settings, setSettings] = useState<Record<EyeRole, EyeSettings>>({ eye: defaultEye(), eye2: defaultEye() })
   const settingsRef = useRef(settings); settingsRef.current = settings
+  const [editingEye, setEditingEye] = useState<EyeRole | null>(null)
   const [statuses, setStatuses] = useState(emptyStatus)
   const [observations, setObservations] = useState<Record<EyeRole, EyeObservation | null>>({ eye: null, eye2: null })
-  const latestFrame = useRef<Partial<Record<EyeRole, EyeFrameEvent>>>({})
+  const framePumps = useRef<Record<EyeRole, LatestEyeFrame<EyeFrameEvent>> | null>(null)
   const workerReady = useRef<Record<EyeRole, boolean>>({ eye: false, eye2: false })
   const firstWorker = useRef<DomWebViewRef>(null)
   const secondWorker = useRef<DomWebViewRef>(null)
@@ -61,6 +67,14 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [recording, setRecording] = useState(false)
+  const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null)
+  const [recordingSessionId, setRecordingSessionId] = useState<string | null>(null)
+  const [recordingNow, setRecordingNow] = useState(0)
+  useEffect(() => {
+    if (!recording) return
+    const timer = setInterval(() => setRecordingNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [recording])
   const recordingRef = useRef(false)
   const openGap = useRef<{ id: string; mode: "eye-tracking"; startedAt: number; resumedAt: number | null; durationMs: number | null } | null>(null)
   const stopRecordingRef = useRef<(reason?: string) => Promise<void>>(async () => undefined)
@@ -96,6 +110,10 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
   const send = (role: EyeRole, value: Record<string, unknown>) => {
     const target = role === "eye" ? firstWorker : secondWorker
     target.current?.injectJavaScript(`window.gazeCoreTracker?.message(${JSON.stringify(value)}); true;`)
+  }
+  if (!framePumps.current) {
+    const createPump = (role: EyeRole) => new LatestEyeFrame<EyeFrameEvent>((frame) => send(role, { type: "frame", frameId: frame.frameId, timestampNs: frame.timestampNs, jpegBase64: frame.jpegBase64 }))
+    framePumps.current = { eye: createPump("eye"), eye2: createPump("eye2") }
   }
   const configure = (role: EyeRole) => {
     const value = settingsRef.current[role]
@@ -147,6 +165,7 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
           const metadata = JSON.parse(metadataJson) as { id: string; startedAt: number; trackingMode?: string; records?: unknown[]; [key: string]: unknown }
           if (metadata.trackingMode === "binocular") {
             recorder.attach(metadata, Array.isArray(metadata.records) ? metadata.records.length : 0)
+            setRecordingStartedAt(typeof metadata.recordingStartedAtWallMs === "number" ? metadata.recordingStartedAtWallMs : metadata.startedAt); setRecordingSessionId(metadata.id)
             recordingRef.current = true; setRecording(true)
             setError("Recording resumed. Video continues; recalibrate after stopping to resume gaze measurements.")
           }
@@ -177,10 +196,9 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
       }
       if (event.type === "eye-frame") {
         const role = event.role === "eye2" ? "eye2" : "eye"
-        latestFrame.current[role] = event
+        framePumps.current![role].offer(event)
         setStatuses((current) => current[role] === "live" ? current : { ...current, [role]: "live" })
         advanceClock(event.timestampNs)
-        if (workerReady.current[role]) send(role, { type: "frame", frameId: event.frameId, timestampNs: event.timestampNs, jpegBase64: event.jpegBase64 })
         return
       }
       if (event.type === "scene-observation") {
@@ -237,13 +255,24 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
 
   const onWorkerMessage = (role: EyeRole, event: { nativeEvent: { data: string } }) => {
     try {
-      const message = JSON.parse(event.nativeEvent.data) as { type: "ready" | "frame" | "error"; message?: string } & Partial<EyeObservation>
+      const message = JSON.parse(event.nativeEvent.data) as { type: "ready" | "frame" | "frame-complete" | "error"; message?: string } & Partial<EyeObservation>
       if (message.type === "ready") {
         workerReady.current[role] = true; configure(role)
-        const frame = latestFrame.current[role]
-        if (frame) send(role, { type: "frame", frameId: frame.frameId, timestampNs: frame.timestampNs, jpegBase64: frame.jpegBase64 })
+        framePumps.current![role].setReady(true)
+      } else if (message.type === "frame-complete") {
+        if (message.frameId !== undefined) { void cameraRuntime.acknowledgeEyeFrame?.(role, message.frameId).catch(() => undefined); framePumps.current![role].complete(message.frameId) }
       } else if (message.type === "frame") {
+        if (message.frameId !== undefined) { void cameraRuntime.acknowledgeEyeFrame?.(role, message.frameId).catch(() => undefined); framePumps.current![role].complete(message.frameId) }
         const eye = message as EyeObservation
+        if (!recordingRef.current) {
+          const current = settingsRef.current[role].roi
+          const fitted = fitEyeRegion(current, eye.width, eye.height)
+          if (fitted.x !== current.x || fitted.y !== current.y || fitted.width !== current.width || fitted.height !== current.height) {
+            settingsRef.current[role] = { ...settingsRef.current[role], roi: fitted }
+            changeEye(role, { roi: fitted })
+            return
+          }
+        }
         if (recordingRef.current) recorder.appendEye(role, eye)
         const clock = latestClock.current
         const now = Math.max(eye.timestampNs / 1_000_000, clock.timestamp + Math.max(0, Date.now() - clock.receivedAt))
@@ -264,7 +293,7 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
     setConfigs((current) => ({ ...current, [role]: { ...current[role], ...patch } }))
   }
   const resetEyeModels = (which: EyeRole[]) => {
-    for (const role of which) { send(role, { type: "reset" }); delete latestFrame.current[role] }
+    for (const role of which) { framePumps.current![role].reset(); send(role, { type: "reset" }) }
     const next = { ...settingsRef.current }
     for (const role of which) next[role] = { ...next[role], locked: false }
     settingsRef.current = next
@@ -345,16 +374,20 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
       const id = `binocular-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const selected = Object.fromEntries(roles.map((role) => [role, configsRef.current[role].kind === "stream" ? createStreamSource(configsRef.current[role].url) : configsRef.current[role].source]))
       const sceneSnapshotUri = await cameraRuntime.captureSceneSnapshot(id).catch(() => null)
-      await recorder.start({ id, startedAt: Date.now(), trackingMode: "binocular", cameraSources: selected, sceneSnapshotUri, sceneDimensions, sceneOrientation,
+      const startedAt = Date.now()
+      const nativeStart = await recorder.start({ id, startedAt, trackingMode: "binocular", cameraSources: selected, sceneSnapshotUri, sceneDimensions, sceneOrientation,
         eyeSettings: settingsRef.current, sceneFov, cameraDelayMs: snapshot.delayMs, gazeOffset: snapshot.offset,
         videoOrientationApplied: false, calibration: snapshot.calibration, validation: snapshot.validation })
-      setFinished(null); recordingRef.current = true; setRecording(true)
+      setRecordingStartedAt(nativeStart.startedAtWallMs); setRecordingNow(Date.now()); setRecordingSessionId(id); setFinished(null); recordingRef.current = true; setRecording(true)
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not start recording.") }
     finally { setBusy(false) }
   }
-  const shareData = async (format: "json" | "gaze-csv" | "eye-csv" | "heatmap") => {
-    if (!finished || !FileSystem.documentDirectory) return
+  const finishedSession = () => finished
+  const shareData = async (format: "json" | "gaze-csv" | "eye-csv" | "heatmap", range?: HeatmapRange) => {
+    if (!FileSystem.documentDirectory) return
     try {
+      const finished = recordingRef.current && format === "heatmap" ? await recorder.snapshot() : finishedSession()
+      if (!finished || typeof finished.id !== "string") return
       const records = Array.isArray(finished.records) ? finished.records : []
       const eyes = Array.isArray(finished.eyeObservations) ? finished.eyeObservations : []
       const extension = format === "json" ? "json" : format === "heatmap" ? "svg" : "csv"
@@ -368,7 +401,7 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
         const image = snapshotUri ? await FileSystem.readAsStringAsync(snapshotUri, { encoding: FileSystem.EncodingType.Base64 }).catch(() => "") : ""
         const size = finished.sceneDimensions && typeof finished.sceneDimensions === "object" ? finished.sceneDimensions as { width: number; height: number } : { width: 640, height: 480 }
         const orientation = finished.sceneOrientation && typeof finished.sceneOrientation === "object" ? finished.sceneOrientation as CameraTransform : { rotation: 0, mirrorX: false, mirrorY: false }
-        contents = binocularHeatmapSvg(records, size, orientation, image)
+        contents = binocularHeatmapSvg(records, size, orientation, image, range)
       }
       await FileSystem.writeAsStringAsync(uri, contents, { encoding: FileSystem.EncodingType.UTF8 })
       if (!(await Sharing.isAvailableAsync())) throw new Error("File sharing is unavailable on this device.")
@@ -383,7 +416,7 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
   const modelFingerprint = () => JSON.stringify((["eye", "eye2"] as EyeRole[]).map((role) => { const model = observations[role]?.model; return model && [model.x, model.y, model.radius] }))
   const saveProfile = async () => {
     if (!snapshot.calibration || !eyesReady) return
-    const profile: SceneProfile = { id: `dual-${Date.now()}`, name: profileName.trim().slice(0, 60) || "Dual-eye calibration", updatedAt: new Date().toISOString(), method: snapshot.method, calibration: snapshot.calibration, offset: snapshot.offset, delayMs: snapshot.delayMs, unverified: !canUseSceneCalibration(snapshot), modelFingerprint: modelFingerprint(), setup: { trackerFormat: "spatial", binocular: true, fingerprint: fingerprint(), orientation: { eye: settings.eye.transform, scene: sceneOrientation } } }
+    const profile: SceneProfile = { id: `dual-${Date.now()}`, name: profileName.trim().slice(0, 60) || "Dual-eye calibration", updatedAt: new Date().toISOString(), method: snapshot.method, calibration: compactSceneCalibration(snapshot.calibration), offset: snapshot.offset, delayMs: snapshot.delayMs, unverified: !canUseSceneCalibration(snapshot), modelFingerprint: modelFingerprint(), setup: { trackerFormat: "spatial", binocular: true, fingerprint: fingerprint(), orientation: { eye: settings.eye.transform, scene: sceneOrientation } } }
     if (!isSceneCalibrationProfile(profile)) { setError("This calibration could not be saved safely."); return }
     const next = [profile, ...profiles].slice(0, 50)
     try { await AsyncStorage.setItem(profilesKey, JSON.stringify(next)); setProfiles(next) } catch { setError("Could not save the calibration profile.") }
@@ -405,24 +438,40 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
   const chosen = picker ? configs[picker] : null
   const modeConfig = modePicker ? configs[modePicker] : null
   const collection = snapshot.collection
+  const automaticHandCapture = snapshot.fixedDistance && snapshot.capture === "calibration"
+  const pointIndex = snapshot.fitFailure?.retryIndex ?? collection?.holds.length ?? 0
+  let distanceHint = ""
+  if (snapshot.fixedDistance) {
+    distanceHint = automaticHandCapture
+      ? "Look at your fingertip in each ring. Hold it at your working distance."
+      : "Check at the same distance as calibration."
+  } else if (snapshot.depthSweep) {
+    distanceHint = "Look at your fingertip as you move it slowly closer and farther."
+  } else if (snapshot.capture === "calibration" && method === "hand") {
+    distanceHint = pointIndex % 2 === 0 ? "Closer distance." : "Farther distance."
+    if (pointIndex === 0) distanceHint = "Start at your usual working distance."
+  }
   const sceneWidth = sceneOrientation.rotation % 180 ? sceneDimensions.height : sceneDimensions.width
   const sceneHeight = sceneOrientation.rotation % 180 ? sceneDimensions.width : sceneDimensions.height
-  const sceneOutputWidth = Math.max(1, sceneSize.width, sceneSize.height * sceneWidth / sceneHeight)
+  const widthAtSceneHeight = sceneSize.height * sceneWidth / sceneHeight
+  const sceneOutputWidth = Math.max(1, snapshot.capture && snapshot.fixedDistance
+    ? Math.min(sceneSize.width, widthAtSceneHeight)
+    : Math.max(sceneSize.width, widthAtSceneHeight))
   const sceneOutputHeight = sceneOutputWidth * sceneHeight / sceneWidth
   const sceneInputWidth = sceneOrientation.rotation % 180 ? sceneOutputHeight : sceneOutputWidth
   const sceneInputHeight = sceneOrientation.rotation % 180 ? sceneOutputWidth : sceneOutputHeight
   const sceneInputStyle = { position: "absolute" as const, left: (sceneSize.width - sceneInputWidth) / 2, top: (sceneSize.height - sceneInputHeight) / 2, width: sceneInputWidth, height: sceneInputHeight }
   const previewPoint = (point: [number, number]) => [(point[0] * sceneOutputWidth + (sceneSize.width - sceneOutputWidth) / 2) / sceneSize.width, (point[1] * sceneOutputHeight + (sceneSize.height - sceneOutputHeight) / 2) / sceneSize.height]
   const gaze = snapshot.measurement?.position ? previewPoint(snapshot.measurement.position) : null
-  const target = collection?.target ? previewPoint(collection.target) : null
+  const target = snapshot.capture && collection?.target ? previewPoint(collection.target) : null
   const changeSceneOrientation = (value: CameraTransform) => { setSceneOrientation(value); session.reset() }
   return <SafeAreaView style={styles.safe}><View style={styles.header}>
     <Pressable onPress={onBack} accessibilityLabel="Back to home"><Text style={styles.headerButton}>‹</Text></Pressable>
     <Text style={styles.title}>Dual-eye tracking</Text>
     <Pressable disabled={recording} onPress={onSingle}><Text style={{ color: colors.accent }} numberOfLines={1}>Single eye</Text></Pressable>
-  </View><ScrollView removeClippedSubviews={false} stickyHeaderIndices={[0]} contentContainerStyle={styles.content}>
+  </View><ScrollView removeClippedSubviews={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
     <View style={styles.scene} onLayout={(event) => setSceneSize(event.nativeEvent.layout)}>
-      <View style={sceneInputStyle}><CameraPreview role="scene" style={[StyleSheet.absoluteFill, { transform: [{ scaleX: sceneOrientation.mirrorX ? -1 : 1 }, { scaleY: sceneOrientation.mirrorY ? -1 : 1 }, { rotate: `${sceneOrientation.rotation}deg` }] }]} /></View>
+      <View pointerEvents="none" style={sceneInputStyle}><CameraPreview role="scene" style={[StyleSheet.absoluteFill, { transform: [{ scaleX: sceneOrientation.mirrorX ? -1 : 1 }, { scaleY: sceneOrientation.mirrorY ? -1 : 1 }, { rotate: `${sceneOrientation.rotation}deg` }] }]} /></View>
       <Pressable accessibilityRole="button" accessibilityLabel="Choose scene camera" disabled={busy || live || recording} onPress={() => setPicker("scene")} style={styles.sourceChip}><Text numberOfLines={1} style={styles.sourceChipText}>Scene · {configs.scene.source?.label ?? (configs.scene.url ? "MJPEG" : "Choose")}</Text></Pressable>
       {target && target.every((value) => value >= 0 && value <= 1) ? <View pointerEvents="none" style={[styles.target, { left: target[0]! * sceneSize.width - 12, top: target[1]! * sceneSize.height - 12 }]} /> : null}
       {gaze && gaze.every((value) => value >= 0 && value <= 1) ? <View pointerEvents="none" style={[styles.dot, { left: gaze[0]! * sceneSize.width - 7, top: gaze[1]! * sceneSize.height - 7 }]} /> : null}
@@ -437,6 +486,8 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
       const observed = observations[role]
       const size = eyeSizes[role]
       const orientation = settings[role].transform
+      const canEdit = !recording && !busy && !settings[role].locked
+      const editing = canEdit && editingEye === role
       const width = observed?.width ?? (orientation.rotation % 180 ? 480 : 640)
       const height = observed?.height ?? (orientation.rotation % 180 ? 640 : 480)
       const outputWidth = Math.min(size.width, size.height * width / height)
@@ -446,19 +497,35 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
       return <View key={role} style={styles.eyeColumn}>
         <Text style={styles.caption}>{labels[role]} · {statuses[role]}</Text>
         <View style={styles.eyePreview} onLayout={(event) => setEyeSizes((current) => ({ ...current, [role]: event.nativeEvent.layout }))}>
-          <View style={{ position: "absolute", width: inputWidth, height: inputHeight, left: (size.width - inputWidth) / 2, top: (size.height - inputHeight) / 2 }}><CameraPreview role={role} style={[StyleSheet.absoluteFill, { transform: [{ scaleX: orientation.mirrorX ? -1 : 1 }, { scaleY: orientation.mirrorY ? -1 : 1 }, { rotate: `${orientation.rotation}deg` }] }]} /></View>
-          <View pointerEvents={recording || settings[role].locked ? "none" : "auto"} style={{ position: "absolute", width: outputWidth, height: outputHeight, left: (size.width - outputWidth) / 2, top: (size.height - outputHeight) / 2 }}>
+          <View pointerEvents="none" style={{ position: "absolute", width: inputWidth, height: inputHeight, left: (size.width - inputWidth) / 2, top: (size.height - inputHeight) / 2 }}><CameraPreview role={role} style={[StyleSheet.absoluteFill, { transform: [{ scaleX: orientation.mirrorX ? -1 : 1 }, { scaleY: orientation.mirrorY ? -1 : 1 }, { rotate: `${orientation.rotation}deg` }] }]} /></View>
+          <View pointerEvents="box-none" style={{ position: "absolute", width: outputWidth, height: outputHeight, left: (size.width - outputWidth) / 2, top: (size.height - outputHeight) / 2 }}>
             <EyeTrackingOverlay observation={observed} width={width} height={height} showRegion={false} showStatus={false} />
-            {!settings[role].locked ? <EyeRegionEditor compact region={settings[role].roi} frameWidth={width} frameHeight={height} previewWidth={outputWidth} previewHeight={outputHeight} observation={observed} onCommit={(roi) => changeEye(role, { roi })} /> : null}
+            {!settings[role].locked ? <EyeRegionEditor region={settings[role].roi} editing={editing} frameWidth={width} frameHeight={height} previewWidth={outputWidth} previewHeight={outputHeight} onCommit={(roi) => changeEye(role, { roi })} /> : null}
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel={`Choose ${labels[role]} camera`} disabled={busy || live || recording} onPress={() => setPicker(role)} style={styles.sourceChip}><Text numberOfLines={1} style={styles.sourceChipText}>{configs[role].source?.label ?? (configs[role].url ? "MJPEG" : "Choose camera")}</Text></Pressable>
+          {!editing ? <Pressable accessibilityRole="button" accessibilityLabel={`Choose ${labels[role]} camera`} disabled={busy || live || recording} onPress={() => setPicker(role)} style={styles.sourceChip}><Text numberOfLines={1} style={styles.sourceChipText}>{configs[role].source?.label ?? (configs[role].url ? "MJPEG" : "Choose camera")}</Text></Pressable> : null}
         </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${editing ? "Finish editing" : "Edit"} ${labels[role].toLowerCase()} ROI`}
+          accessibilityState={{ selected: editing, disabled: !canEdit }}
+          disabled={!canEdit}
+          onPress={() => setEditingEye(editing ? null : role)}
+          style={[styles.action, editing && styles.selected, !canEdit && styles.disabled]}
+        >
+          <Text style={styles.actionText}>{editing ? "Done" : "Edit ROI"}</Text>
+        </Pressable>
         <View style={styles.inline}>{(["ccw", "cw", "horizontal", "vertical"] as const).map((action) => <Pressable key={action} disabled={recording} style={styles.action} onPress={() => {
+          setEditingEye(null)
           const next = { ...orientation, rotation: action === "ccw" ? (orientation.rotation + 270) % 360 : action === "cw" ? (orientation.rotation + 90) % 360 : orientation.rotation, mirrorX: action === "horizontal" ? !orientation.mirrorX : orientation.mirrorX, mirrorY: action === "vertical" ? !orientation.mirrorY : orientation.mirrorY }
           const nextWidth = next.rotation % 180 ? 480 : 640; const nextHeight = next.rotation % 180 ? 640 : 480
           changeEye(role, { transform: next, roi: { x: Math.round(nextWidth * 0.075), y: Math.round(nextHeight * 0.075), width: Math.round(nextWidth * 0.85), height: Math.round(nextHeight * 0.85) } })
-        }}><Text style={styles.actionText}>{action === "ccw" ? "↶" : action === "cw" ? "↷" : action === "horizontal" ? "↔" : "↕"}</Text></Pressable>)}</View>
-        <Pressable disabled={recording || (!settings[role].locked && (!observed?.model?.ready || observed?.status !== "tracking"))} onPress={() => changeEye(role, { locked: !settings[role].locked }, settings[role].locked)} style={[styles.action, (recording || (!settings[role].locked && (!observed?.model?.ready || observed?.status !== "tracking"))) && styles.disabled]}><Text style={styles.actionText}>{settings[role].locked ? "Unlock model" : "Lock model"}</Text></Pressable>
+        }}><Text style={styles.actionText}>{action === "ccw" ? "↶" : action === "cw" ? "↷" : action === "horizontal" ? "↔" : "↕"}</Text></Pressable>)}
+          <Pressable accessibilityRole="button" accessibilityLabel={`Reset ${labels[role]} eye region`} disabled={recording || settings[role].locked} style={styles.action} onPress={() => changeEye(role, { roi: { x: 0, y: 0, width, height } })}><Text style={styles.actionText}>⛶</Text></Pressable>
+        </View>
+        <Pressable disabled={recording || (!settings[role].locked && (!observed?.model?.ready || observed?.status !== "tracking"))} onPress={() => {
+          setEditingEye(null)
+          changeEye(role, { locked: !settings[role].locked }, settings[role].locked)
+        }} style={[styles.action, (recording || (!settings[role].locked && (!observed?.model?.ready || observed?.status !== "tracking"))) && styles.disabled]}><Text style={styles.actionText}>{settings[role].locked ? "Unlock model" : "Lock model"}</Text></Pressable>
         <Text style={styles.caption}>{observed?.model?.ready ? "Model ready" : `Model ${Math.round(observed?.model?.progress ?? 0)}%`}</Text>
         <View style={styles.inline}><Pressable disabled={recording} style={styles.action} onPress={() => changeEye(role, { thresholdMode: settings[role].thresholdMode === "auto" ? "manual" : "auto" })}><Text style={styles.actionText}>{settings[role].thresholdMode === "auto" ? "Threshold · Auto" : "Threshold · Manual"}</Text></Pressable>
         {settings[role].thresholdMode === "manual" ? <><Pressable disabled={recording} style={styles.action} onPress={() => changeEye(role, { threshold: Math.max(0, settings[role].threshold - 5) })}><Text style={styles.actionText}>−</Text></Pressable><Text style={styles.caption}>{settings[role].threshold}</Text><Pressable disabled={recording} style={styles.action} onPress={() => changeEye(role, { threshold: Math.min(255, settings[role].threshold + 5) })}><Text style={styles.actionText}>+</Text></Pressable></> : null}</View>
@@ -472,14 +539,15 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
     <View style={styles.card}><Text style={styles.section}>CALIBRATION</Text>
       <View style={styles.inline}><Text style={styles.caption}>Camera delay {snapshot.delayMs} ms</Text><Pressable disabled={recording || !!snapshot.capture} style={styles.action} onPress={() => session.engine.setDelay(snapshot.delayMs - 25)}><Text style={styles.actionText}>−</Text></Pressable><Pressable disabled={recording || !!snapshot.capture} style={styles.action} onPress={() => session.engine.setDelay(snapshot.delayMs + 25)}><Text style={styles.actionText}>+</Text></Pressable></View>
       <View style={styles.inline}><Text style={styles.caption}>Scene FOV (optional)</Text><TextInput editable={!recording && !snapshot.capture} value={sceneFov} keyboardType="decimal-pad" placeholder="Auto" placeholderTextColor={colors.muted} style={styles.shortInput} onChangeText={setSceneFov} onEndEditing={() => { const value = Number(sceneFov); if (!sceneFov.trim()) session.engine.setHorizontalFov(undefined); else if (value > 5 && value < 150) session.engine.setHorizontalFov(value); else setError("Enter a scene field of view between 5° and 150°.") }} /></View><View style={styles.inline}>{(["hand", "marker"] as const).map((item) => <Pressable key={item} disabled={!!snapshot.capture || recording} style={[styles.action, method === item && styles.selected]} onPress={() => { setMethod(item); session.engine.setMethod(item) }}><Text style={styles.actionText}>{item === "hand" ? "Fingertip" : "Marker"}</Text></Pressable>)}</View>
-      {!snapshot.capture ? <Pressable disabled={!live || !eyesReady || recording} style={[styles.primary, (!live || !eyesReady || recording) && styles.disabled]} onPress={() => session.engine.startCapture("calibration")}><Text style={styles.primaryText}>Start calibration</Text></Pressable> : <>
+      {!snapshot.capture ? <Pressable disabled={!live || !eyesReady || recording} style={[styles.primary, (!live || !eyesReady || recording) && styles.disabled]} onPress={() => session.engine.startCapture("calibration", { fixedDistance: true })}><Text style={styles.primaryText}>Start calibration</Text></Pressable> : <>
         <Text style={styles.body}>{collection?.hint || snapshot.notice || "Wait for synchronized eyes and a steady reference."}</Text>
-        {snapshot.capture === "calibration" && method === "hand" ? <Text style={styles.body}>Alternate your fingertip closer and farther for each target.</Text> : null}
-        {collection?.target ? <Text style={styles.body}>Target: {Math.round(collection.target[0] * 100)}%, {Math.round(collection.target[1] * 100)}% · {Math.round((collection.progress ?? 0) * 100)}%</Text> : null}
+        {distanceHint ? <Text style={styles.body}>{distanceHint}</Text> : null}
+        {collection?.target ? <Text style={styles.body}>{automaticHandCapture ? `${collection.holds.length}/${FIVE_POINT_CALIBRATION_TARGETS.length} saved` : `Target ${Math.round(collection.target[0] * 100)}%, ${Math.round(collection.target[1] * 100)}%`} · {Math.round(collection.progress * 100)}%</Text> : null}
         {snapshot.depthSweep === "ready" ? <Pressable style={styles.action} onPress={() => session.engine.startDepthSweep()}><Text style={styles.actionText}>Start depth sweep</Text></Pressable> : null}
         {snapshot.depthSweep === "recording" ? <Pressable style={styles.action} onPress={() => session.engine.finishDepthSweep()}><Text style={styles.actionText}>Finish depth sweep · {snapshot.depthSweepSamples ?? 0}</Text></Pressable> : null}
+        {snapshot.depthSweep ? <Pressable style={styles.action} onPress={() => session.engine.continueAtWorkingDistance()}><Text style={styles.actionText}>Continue at one distance</Text></Pressable> : null}
         {snapshot.distancePass === "move-farther" ? <Pressable style={styles.action} onPress={() => session.engine.continueAtFartherDistance()}><Text style={styles.actionText}>Continue farther away</Text></Pressable> : null}
-        {!snapshot.depthSweep && snapshot.distancePass !== "move-farther" ? <Pressable disabled={!collection?.canLock} style={styles.action} onPress={() => session.engine.lockPoint()}><Text style={styles.actionText}>Lock point</Text></Pressable> : null}
+        {!automaticHandCapture && !snapshot.depthSweep && snapshot.distancePass !== "move-farther" ? <Pressable disabled={!collection?.canLock} style={styles.action} onPress={() => session.engine.lockPoint()}><Text style={styles.actionText}>Lock point</Text></Pressable> : null}
         <Pressable style={styles.action} onPress={() => session.engine.cancelCapture()}><Text style={styles.actionText}>Cancel</Text></Pressable>
       </>}
       {snapshot.notice ? <Text style={styles.body}>{snapshot.notice}</Text> : null}
@@ -493,7 +561,9 @@ export function BinocularSceneApp({ onBack, onSingle }: { onBack?: () => void; o
     <View style={styles.card}><Text style={styles.section}>RECORDING</Text>
       {!recording && !snapshot.calibration ? <Text style={styles.caption}>Complete calibration before recording gaze.</Text> : null}
       <Pressable disabled={busy || (!recording && (!live || !snapshot.calibration || !!snapshot.capture))} style={[styles.action, (busy || (!recording && (!live || !snapshot.calibration || !!snapshot.capture))) && styles.disabled]} onPress={() => void (recording ? stopRecording() : startRecording())}><Text style={styles.actionText}>{recording ? "■ Stop recording" : "● Record session"}</Text></Pressable>
-      {finished ? <><View style={styles.inline}>{(["json", "gaze-csv", "eye-csv", "heatmap"] as const).map((format) => <Pressable key={format} style={styles.action} onPress={() => void shareData(format)}><Text style={styles.actionText}>{format === "json" ? "JSON" : format === "gaze-csv" ? "Gaze CSV" : format === "eye-csv" ? "Eye CSV" : "Heatmap"}</Text></Pressable>)}</View>{finished.videos.map((video) => <Pressable key={video.uri} style={styles.row} onPress={() => void shareVideo(video).catch((reason) => setError(reason instanceof Error ? reason.message : "Could not share video."))}><Text style={styles.body}>{labels[video.role]} video</Text><Text style={styles.link}>Share</Text></Pressable>)}</> : null}
+      {recordingStartedAt !== null && (recording || finished) ? <HeatmapRangeControls sessionId={String(recordingStartedAt)} durationMs={Math.max(0, (finished && typeof finished.stoppedAt === "number" ? finished.stoppedAt : Math.max(recordingNow, recordingStartedAt)) - recordingStartedAt)} onExport={(range) => void shareData("heatmap", range)} /> : null}
+      <SavedHeatmaps kind="binocular" activeId={recording ? recordingSessionId : null} />
+      {finished ? <><View style={styles.inline}>{(["json", "gaze-csv", "eye-csv"] as const).map((format) => <Pressable key={format} style={styles.action} onPress={() => void shareData(format)}><Text style={styles.actionText}>{format === "json" ? "JSON" : format === "gaze-csv" ? "Gaze CSV" : "Eye CSV"}</Text></Pressable>)}</View>{finished.videos.map((video) => <Pressable key={video.uri} style={styles.row} onPress={() => void shareVideo(video).catch((reason) => setError(reason instanceof Error ? reason.message : "Could not share video."))}><Text style={styles.body}>{labels[video.role]} video</Text><Text style={styles.link}>Share</Text></Pressable>)}</> : null}
     </View>
     {error ? <Text style={styles.error}>{error}</Text> : null}
   </ScrollView>

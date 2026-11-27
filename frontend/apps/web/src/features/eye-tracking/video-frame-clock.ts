@@ -16,6 +16,7 @@ export class VideoFrameClock {
   private video: HTMLVideoElement | null = null
   private handle: number | null = null
   private timing: VideoFrameTiming | null = null
+  private lastFrame = -Infinity
   watch(video: HTMLVideoElement): void {
     if (this.video === video) {
       return
@@ -33,9 +34,14 @@ export class VideoFrameClock {
         return
       }
       const timestamp = videoFrameTimestamp(metadata, now)
-      if (timestamp !== null) {
-        this.timing = { timestamp, mediaTime: metadata.mediaTime }
-      }
+      this.timing =
+        timestamp === null
+          ? null
+          : {
+              timestamp,
+              mediaTime: metadata.mediaTime,
+              presentedFrames: metadata.presentedFrames,
+            }
       this.handle = video.requestVideoFrameCallback(update)
     }
     this.handle = video.requestVideoFrameCallback(update)
@@ -50,6 +56,28 @@ export class VideoFrameClock {
     }
     return this.timing.timestamp
   }
+  /** Consume the latest presented camera frame once. */
+  takeFrameTimestamp(now: number): number | null {
+    const video = this.video
+    if (!video) {
+      return null
+    }
+    let frame = video.currentTime
+    let timestamp = now
+    if (typeof video.requestVideoFrameCallback === "function") {
+      const timing = this.timing
+      if (!timing) {
+        return null
+      }
+      frame = timing.presentedFrames
+      timestamp = timing.timestamp
+    }
+    if (!Number.isFinite(frame) || frame <= this.lastFrame || timestamp > now) {
+      return null
+    }
+    this.lastFrame = frame
+    return timestamp
+  }
   stop(): void {
     if (this.video && this.handle !== null) {
       this.video.cancelVideoFrameCallback(this.handle)
@@ -57,5 +85,6 @@ export class VideoFrameClock {
     this.video = null
     this.handle = null
     this.timing = null
+    this.lastFrame = -Infinity
   }
 }

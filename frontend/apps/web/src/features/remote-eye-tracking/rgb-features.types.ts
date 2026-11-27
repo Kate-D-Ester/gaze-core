@@ -14,7 +14,7 @@ export type RgbFaceGeometry = {
   valid: true
   landmarks: Point[]
   normalizedLandmarks: Point[]
-  eyes: { center: Point; radius: number }[]
+  eyes: { center: Point; radius: number; reticleRadius?: number }[]
   irisOffsets: [number, number, number, number]
   faceBox: Rect
   pose: HeadPose & { kind: "face"; yaw: number; pitch: number; roll: number }

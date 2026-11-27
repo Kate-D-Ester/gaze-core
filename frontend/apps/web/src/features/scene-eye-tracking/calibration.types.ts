@@ -1,5 +1,10 @@
-import type { Point } from "../eye-tracking/eye-tracking.types"
-import type { CalibrationPair, SceneCalibration } from "./scene.types"
+import type { Point, Vector3 } from "../eye-tracking/eye-tracking.types"
+import type { CalibrationPair, SceneCalibration, SceneCameraReflections } from "./scene.types"
+
+export type SceneCalibrationFitOptions = {
+  fixedDistance?: boolean
+  reflections?: SceneCameraReflections
+}
 
 export type EvidenceIssue = { hint: string; canPause: boolean }
 
@@ -19,3 +24,11 @@ export type PairInspectionResult = {
 }
 
 export type ValidationResidual = { delta: Point; weight: number }
+
+export type BinocularSceneProjection = {
+  position: Point
+  point: Vector3
+  separation: number
+  vergenceDegrees: number
+  eyeDistance: number
+}

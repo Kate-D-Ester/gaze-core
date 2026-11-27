@@ -1,3 +1,5 @@
+import type { Point } from "./remote-eye-tracking.types"
+
 /** Turn detector status codes into setup guidance without changing the raw exported observation. */
 export function observationStatus(
   reason: string | null | undefined
@@ -22,4 +24,30 @@ export function observationStatus(
     "invalid-model-geometry": "Improve your framing and front lighting",
   }
   return messages[reason] ?? reason
+}
+/** Describe the first failing stage without altering recording eligibility. */
+export function remoteRecordingReason(
+  detectorReason: string | null | undefined,
+  validSignal: boolean,
+  point: Point | null,
+  supported: boolean
+): string | undefined {
+  if (detectorReason) {
+    return detectorReason
+  }
+  if (!validSignal) {
+    return "eye-signal-unavailable"
+  }
+  if (!point) {
+    return "mapping-unavailable"
+  }
+  if (!supported) {
+    return "outside-calibrated-head-range"
+  }
+  if (
+    point.some((value) => !Number.isFinite(value) || value < 0 || value > 1)
+  ) {
+    return "outside-screen"
+  }
+  return undefined
 }

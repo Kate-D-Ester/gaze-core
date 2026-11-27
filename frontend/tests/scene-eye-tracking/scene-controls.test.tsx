@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { GlobalRegistrator } from "../../apps/web/node_modules/@happy-dom/global-registrator"
 import type { Root } from "../../apps/web/node_modules/react-dom/client"
 import { SceneSession } from "../../apps/web/src/features/scene-eye-tracking/scene-session"
+import { calibrationGuidance } from "../../apps/web/src/features/scene-eye-tracking/use-calibration-feedback"
 import { calibrate, collectValidation } from "./fixtures"
 import type { HandTrackerSnapshot } from "../../apps/web/src/features/scene-eye-tracking/hand-tracker"
 import {
@@ -28,10 +29,97 @@ import type { TrackerController } from "../../apps/web/src/features/eye-tracking
 import type { RecordingOverlayFrame } from "../../apps/web/src/features/scene-eye-tracking/recording-controls.types"
 let root: Root | null = null,
   host: HTMLDivElement
+test("spoken guidance explains fingertip depth movement and the next target without a screen fixation", () => {
+  const session = new SceneSession("hand")
+  session.setBinocular(true)
+  session.startCapture("calibration")
+  const state = session.getSnapshot()
+  expect(calibrationGuidance(state)).toContain("Center")
+  expect(calibrationGuidance({ ...state, depthSweep: "ready" })).toContain(
+    "Press Space"
+  )
+  expect(calibrationGuidance({ ...state, depthSweep: "recording" })).toContain(
+    "Press Space"
+  )
+  expect(
+    calibrationGuidance({
+      ...state,
+      depthSweep: "recording",
+      depthSweepReady: true,
+    })
+  ).toContain("Ready")
+  expect(calibrationGuidance({ ...state, method: "marker" })).toBeNull()
+  expect(calibrationGuidance({ ...state, capture: null })).toBeNull()
+})
 afterEach(async () => {
   if (root) await act(async () => root!.unmount())
   root = null
   host?.remove()
+})
+
+test("the five-point hand action is labeled and can replace a nine-point capture", async () => {
+  const session = new SceneSession("hand")
+  session.setBinocular(true)
+  let eyeCaptureHint: string | undefined
+  function Controls() {
+    const state = useSyncExternalStore(session.subscribe, session.getSnapshot)
+    return createElement(FingerControls, {
+      session,
+      state,
+      hands: { status: "ready", error: "" },
+      eyeCaptureHint,
+      canCapture: true,
+      retry() {},
+      onCorrect() {},
+      onLive() {},
+    })
+  }
+  host = document.createElement("div")
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => root!.render(createElement(Controls)))
+  expect(host.querySelector("button.primary")?.textContent).toContain("5 points")
+  await act(async () => host.querySelector<HTMLButtonElement>("button.primary")!.click())
+  expect(host.textContent).toContain("0/5")
+  expect(host.textContent).toContain("Hold still in each ring")
+  expect(host.textContent).not.toContain("Lock point")
+  expect(session.getSnapshot().collection?.target).toEqual([0.5, 0.5])
+  eyeCaptureHint = "Left eye · Pupil unavailable"
+  await act(async () => root!.render(createElement(Controls)))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain(
+    "Left eye · Pupil unavailable"
+  )
+  eyeCaptureHint = undefined
+
+  await act(async () => {
+    session.cancelCapture()
+  })
+  const depthButton = [...host.querySelectorAll("button")].find(
+    (button) => button.textContent?.includes("Calibrate across distances")
+  )
+  expect(depthButton).toBeDefined()
+  await act(async () => depthButton!.click())
+  expect(host.textContent).toContain("0/9")
+  const switchButton = Array.from(host.querySelectorAll("button")).find(
+    (button) => button.textContent?.trim() === "Restart with 5 points"
+  )
+  expect(switchButton).toBeDefined()
+  await act(async () => switchButton!.click())
+  expect(host.textContent).toContain("0/5")
+  expect(host.textContent).not.toContain("Lock point")
+  await act(async () => session.cancelCapture())
+  const card = host.querySelector<HTMLButtonElement>(
+    "[aria-label='Card calibration']"
+  )!
+  await act(async () => card.click())
+  expect(host.querySelector("button.primary")?.textContent).toContain(
+    "5 points"
+  )
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>("button.primary")!.click()
+  )
+  expect(host.textContent).toContain("0/5")
+  expect(host.textContent).toContain("red center")
 })
 
 test("the primary recovery action retries only the named point and survives cancelling the retry", async () => {
@@ -87,6 +175,125 @@ test("the primary recovery action retries only the named point and survives canc
   expect(session.getSnapshot().validation).toBeNull()
 })
 
+test.each(["Space", "button", "single distance"])(
+  "%s can finish or leave a depth sweep when capture is temporarily unavailable",
+  async (finishMethod) => {
+    const session = new SceneSession("hand", 2000, { allowEarlyHandLock: true })
+    session.setBinocular(true)
+    session.startCapture("calibration")
+    session.lockPoint()
+    let id = 0
+    const feed = (disparity = 0.08) => {
+      const timestamp = ++id * 50
+      session.addEye(
+        {
+          id,
+          timestamp,
+          feature: [disparity / 2, 0],
+          secondEye: [-disparity / 2, 0],
+          confidence: 0.95,
+          valid: true,
+        },
+        timestamp
+      )
+      session.observeHand(
+        {
+          scene: { id, timestamp, width: 640, height: 480, generation: 1 },
+          landmarks: [
+            Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 })),
+          ],
+          worldLandmarks: [],
+          handedness: ["Right"],
+        },
+        timestamp
+      )
+    }
+    for (let i = 0; i < 40; i++) feed()
+    function Controls() {
+      const state = useSyncExternalStore(session.subscribe, session.getSnapshot)
+      return createElement(FingerControls, {
+        session,
+        state,
+        hands: { status: "ready", error: "" },
+        canCapture: true,
+        retry() {},
+        onCorrect() {},
+        onLive() {},
+      })
+    }
+    host = document.createElement("div")
+    document.body.append(host)
+    root = createRoot(host)
+    await act(async () => root!.render(createElement(Controls)))
+    const pressSpace = async () => {
+      const button = Array.from(host.querySelectorAll("button")).find((b) =>
+        /(?:Start|Finish) depth sweep/.test(b.textContent ?? "")
+      )!
+      button.focus()
+      await act(async () =>
+        button.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            code: "Space",
+            bubbles: true,
+            cancelable: true,
+          })
+        )
+      )
+    }
+    await pressSpace()
+    expect(session.getSnapshot().depthSweep).toBe("recording")
+    const finish = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Finish depth sweep")
+    )!
+    expect(finish.disabled).toBe(false)
+    await act(async () =>
+      root!.render(
+        createElement(function ControlsUnavailable() {
+          const state = useSyncExternalStore(
+            session.subscribe,
+            session.getSnapshot
+          )
+          return createElement(FingerControls, {
+            session,
+            state,
+            hands: { status: "ready", error: "" },
+            canCapture: false,
+            retry() {},
+            onCorrect() {},
+            onLive() {},
+          })
+        })
+      )
+    )
+    if (finishMethod === "single distance") {
+      const center = session.getSnapshot().collection?.holds[0]
+      const singleDistance = Array.from(host.querySelectorAll("button")).find(
+        (button) => button.textContent?.includes("Continue at one distance")
+      )
+      expect(singleDistance).toBeDefined()
+      await act(async () => singleDistance!.click())
+      expect(session.getSnapshot().depthSweep).toBeNull()
+      expect(session.getSnapshot().collection?.holds).toEqual([center])
+      expect(host.textContent).toContain("Same distance as the center point")
+      return
+    }
+    if (finishMethod === "Space") await pressSpace()
+    else
+      await act(async () =>
+        Array.from(host.querySelectorAll("button"))
+          .find((button) => button.textContent?.includes("Finish depth sweep"))!
+          .click()
+      )
+    expect(session.getSnapshot().depthSweep).toBe("recording")
+    expect(session.getSnapshot().depthSweepFinishRequested).toBe(true)
+    expect(host.textContent).toContain("Finish requested")
+    await act(async () => {
+      for (let i = 0; i < 30; i++) feed(0.08 + i * 0.001)
+    })
+    expect(session.getSnapshot().depthSweep).toBeNull()
+    expect(session.getSnapshot().notice).toContain("Depth movement saved")
+  }
+)
 test("Space starts one-point capture once and automatically opens live gaze without an accuracy claim", async () => {
   const session = new SceneSession("one-point")
   let live = 0
@@ -322,6 +529,7 @@ test("a failed accuracy check exposes pixel errors, offset controls and a correc
     )
   )
   expect(host.textContent).toContain("Unverified preview")
+  expect(host.textContent).toContain("Single eye")
   expect(host.textContent).toContain("42.9 px RMS")
   expect(
     host.querySelector("[aria-label='Correct gaze with a click']")

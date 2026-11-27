@@ -3,6 +3,7 @@ import type { CameraTransform } from "./camera-transform"
 import type {
   FrameDimensions,
   FrameSettings,
+  EyeModel,
   Point,
   TrackingFrame,
 } from "./eye-tracking.types"
@@ -11,6 +12,7 @@ import type {
   NetworkCameraFrame,
   NetworkConnectionState,
 } from "./network-camera"
+import type { SavedTrackerPreferences } from "./tracker-preferences.types"
 
 export type TrackerSource = {
   kind: "camera" | "network" | "video" | "sample"
@@ -22,8 +24,15 @@ export type TrackerSource = {
 }
 export type ExcludedDeviceIds = string | readonly string[]
 
+export type SavedEyeSetup = SavedTrackerPreferences & {
+  model: EyeModel
+  transform: CameraTransform
+  captureSize: FrameDimensions
+}
+
 export type TrackerRuntimeState = {
   settings: FrameSettings
+  restoredModel?: EyeModel
   source: TrackerSource | null
   video: HTMLVideoElement | null
   network: NetworkCamera | null
@@ -60,6 +69,8 @@ export type TrackerController = {
   dimensions: FrameDimensions
   settings: FrameSettings
   configure: (next: Partial<FrameSettings>, invalidate?: boolean) => void
+  restoreEyeSetup: (setup: SavedEyeSetup) => boolean
+  getSource: () => TrackerSource | null
   frame: TrackingFrame | null
   latest: MutableRefObject<TrackingFrame | null>
   source: TrackerSource | null
@@ -72,7 +83,8 @@ export type TrackerController = {
   devices: MediaDeviceInfo[]
   startCamera: (
     deviceId: string,
-    excludedDeviceId?: ExcludedDeviceIds
+    excludedDeviceId?: ExcludedDeviceIds,
+    captureSize?: FrameDimensions
   ) => Promise<void>
   startNetworkStream: (input: string) => Promise<void>
   startVideo: (file: File) => Promise<void>

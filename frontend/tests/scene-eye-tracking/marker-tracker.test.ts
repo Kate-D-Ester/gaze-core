@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { MarkerTracker } from "../../apps/web/src/features/scene-eye-tracking/marker-tracker"
+import { screenMarkerLayout } from "../../apps/web/src/features/scene-eye-tracking/marker-detector"
 import type { SceneCamera } from "../../apps/web/src/features/scene-eye-tracking/scene-camera"
 import type { SceneObservation } from "../../apps/web/src/features/scene-eye-tracking/scene.types"
 
@@ -138,6 +139,62 @@ test("fresh results supply raw marker coordinates with original scene metadata",
     marker: { position: [0.3, 0.4], scene: h.camera.latest },
   })
   expect(h.captures()).toBe(1)
+})
+
+test("screen tracking clears position on scene loss and holds card brightness", async () => {
+  const h = harness()
+  h.tracker.start("screen")
+  expect(h.workers[1].messages[0]).toMatchObject({
+    type: "init",
+    mode: "screen",
+  })
+  h.reply(1, { type: "ready" })
+  await flush()
+  const surface = {
+    scene: h.camera.latest,
+    markers: [],
+    brightness: [174, 222, 222, 222],
+  }
+  h.reply(1, { type: "surface", surface })
+  expect(h.tracker.getSnapshot().surface).toEqual(surface)
+  expect(h.tracker.getSnapshot().screenBrightness).toEqual(surface.brightness)
+  expect(h.tracker.getSnapshot().marker).toBeNull()
+  h.camera.latest = null
+  h.tick()
+  expect(h.tracker.getSnapshot().surface).toBeNull()
+  expect(h.tracker.getSnapshot().screenBrightness).toEqual(surface.brightness)
+  h.tracker.dispose()
+  expect(h.tracker.getSnapshot().screenBrightness).toBeUndefined()
+})
+
+test("a brief marker miss preserves the last matched screen frame only while fresh", async () => {
+  const h = harness()
+  const first = h.camera.latest!
+  const markers = screenMarkerLayout({ width: 1280, height: 720 }).slice(0, 3)
+  h.tracker.start("screen")
+  h.reply(1, { type: "ready" })
+  await flush()
+  const surface = { scene: first, markers }
+  h.reply(1, { type: "surface", surface })
+  expect(h.tracker.getSnapshot().screenHistory).toEqual([surface])
+
+  h.camera.latest = { ...first, id: 2, timestamp: first.timestamp + 30 }
+  h.tick()
+  await flush()
+  h.reply(1, {
+    type: "surface",
+    surface: { scene: h.camera.latest, markers: markers.slice(1) },
+  })
+  expect(h.tracker.getSnapshot().screenHistory).toEqual([surface])
+
+  h.camera.latest = { ...first, id: 3, timestamp: first.timestamp + 260 }
+  h.tick()
+  await flush()
+  h.reply(1, {
+    type: "surface",
+    surface: { scene: h.camera.latest, markers: [] },
+  })
+  expect(h.tracker.getSnapshot().screenHistory).toEqual([])
 })
 test("one frame is in flight and completion processes only the newest waiting frame", async () => {
   const h = harness()
@@ -284,30 +341,37 @@ test("unreadable worker messages report a recoverable error", () => {
   expect(h.tracker.getSnapshot().status).toBe("error")
   expect(h.tracker.getSnapshot().error).toMatch(/unreadable|retry/i)
 })
-test("large raw canvas is downscaled without changing original scene dimensions", async () => {
-  const original = globalThis.createImageBitmap
-  let received: ImageBitmapOptions | undefined
-  globalThis.createImageBitmap = (async (
-    _image: ImageBitmapSource,
-    options: ImageBitmapOptions
-  ) => {
-    received = options
-    return { close() {} } as ImageBitmap
-  }) as typeof createImageBitmap
-  try {
-    const h = harness(false, true)
-    h.reply(0, { type: "ready" })
-    await flush()
-    expect(received?.resizeWidth).toBe(960)
-    expect(received?.resizeHeight).toBe(540)
-    expect(h.workers[0].messages.at(-1)?.scene).toMatchObject({
-      width: 1920,
-      height: 1080,
-    })
-  } finally {
-    globalThis.createImageBitmap = original
+test.each([
+  { mode: "calibration", workerIndex: 0, width: 960, height: 540 },
+  { mode: "screen", workerIndex: 1, width: 1280, height: 720 },
+] as const)(
+  "$mode mode keeps the expected frame detail without changing scene dimensions",
+  async ({ mode, workerIndex, width, height }) => {
+    const original = globalThis.createImageBitmap
+    let received: ImageBitmapOptions | undefined
+    globalThis.createImageBitmap = (async (
+      _image: ImageBitmapSource,
+      options: ImageBitmapOptions
+    ) => {
+      received = options
+      return { close() {} } as ImageBitmap
+    }) as typeof createImageBitmap
+    try {
+      const h = harness(false, true)
+      if (mode === "screen") h.tracker.start(mode)
+      h.reply(workerIndex, { type: "ready" })
+      await flush()
+      expect(received?.resizeWidth).toBe(width)
+      expect(received?.resizeHeight).toBe(height)
+      expect(h.workers[workerIndex].messages.at(-1)?.scene).toMatchObject({
+        width: 1920,
+        height: 1080,
+      })
+    } finally {
+      globalThis.createImageBitmap = original
+    }
   }
-})
+)
 
 test("a stalled camera cannot make an old worker result look fresh", async () => {
   const h = harness()

@@ -15,10 +15,12 @@ import {
   sphereFromProjection,
 } from "./geometry"
 import type { CV } from "./opencv.types"
+import { PupilPreview } from "./pupil-preview"
 import { PupilTracker } from "./pupil-tracker"
 export class TrackingEngine {
   private readonly model = new EyeModelEstimator()
   private readonly slippage = new EyeSlippageTracker()
+  private readonly preview = new PupilPreview()
   private configKey = ""
   private readonly pupils: PupilTracker
   private gray = new Uint8Array(0)
@@ -28,6 +30,7 @@ export class TrackingEngine {
   reset() {
     this.model.reset()
     this.slippage.reset()
+    this.preview.reset()
     this.configKey = ""
     this.pupils.reset()
   }
@@ -38,7 +41,8 @@ export class TrackingEngine {
     settings: FrameSettings,
     id: number,
     timestamp: number,
-    includePreviewMasks = true
+    includePreviewMasks = true,
+    restoredModel?: EyeModel
   ): TrackingFrame {
     const start = performance.now()
     const roi = settings.roi
@@ -89,7 +93,7 @@ export class TrackingEngine {
       }
     }
     let detection: Detection
-    let model: EyeModel | null = null
+    let model: EyeModel | null
     let gaze: Gaze | null = null
     if (settings.format === "spatial") {
       detection = this.pupils.accept(
@@ -99,14 +103,23 @@ export class TrackingEngine {
           roi.height,
           settings.threshold,
           timestamp,
-          { thresholdMode: settings.thresholdMode, includePreviewMasks }
+          {
+            thresholdMode: settings.thresholdMode,
+            lowLightTracking: true,
+            includePreviewMasks,
+            frameShortSide: Math.min(width, height),
+            sampleRed: (x, y) => rgba[((y + roi.y) * width + x + roi.x) * 4],
+          }
         ),
         timestamp,
         roi.width,
         roi.height
       )
       const e = detection.ellipse
-      model = this.model.getLatest()
+      model =
+        settings.locked && restoredModel
+          ? restoredModel
+          : this.model.getLatest()
       if (e && !settings.locked && detection.shapeObserved !== false) {
         model = this.model.observe(
           { ...e, center: [e.center[0] + roi.x, e.center[1] + roi.y] },
@@ -151,7 +164,7 @@ export class TrackingEngine {
     const ellipse = detection.ellipse
     if (ellipse && detection.tracking === "tracking" && model?.ready) {
       // Return the pupil to the image coordinates used by the locked model.
-      // Detection and preview remain the fresh, unmodified image evidence.
+      // Use the measured center for the model and gaze.
       const pupil: Point = [
         ellipse.center[0] + roi.x - slippage.offset[0],
         ellipse.center[1] + roi.y - slippage.offset[1],
@@ -173,6 +186,10 @@ export class TrackingEngine {
         }
       }
     }
+    const previewEllipse =
+      settings.format === "spatial" && settings.thresholdMode !== "manual"
+        ? this.preview.update(ellipse, timestamp)
+        : undefined
     return {
       id,
       timestamp,
@@ -180,6 +197,7 @@ export class TrackingEngine {
       height,
       roi,
       detection,
+      ...(previewEllipse && { previewEllipse }),
       model,
       gaze,
       slippage,

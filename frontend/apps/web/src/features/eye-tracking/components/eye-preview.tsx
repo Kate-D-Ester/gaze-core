@@ -43,6 +43,7 @@ import {
   EyeRoiToolbarStyles,
 } from "../../tracking-ui/camera-styles"
 import { StatusLightStyles } from "../../tracking-ui/layout-styles"
+import { drawEyeReticle } from "../../tracking-ui/eye-reticle"
 import { setCanvasDimensions } from "../canvas-sizing"
 import type { Ellipse, Point, Rect } from "../eye-tracking.types"
 import { fitPreviewCard, fitSquarePreview } from "../preview-layout"
@@ -150,6 +151,7 @@ export function drawEyePreviewFrame(
     selection = null,
     selectRegion = false,
     showModel = true,
+    showReticle = false,
     cornerMode = null,
     view = "image",
   }: EyePreviewDrawingOptions
@@ -189,7 +191,10 @@ export function drawEyePreviewFrame(
   ctx.strokeRect(rect.x, rect.y, rect.width, rect.height)
   ctx.setLineDash([])
   const candidate = frame?.detection.candidate
-  if (!frame?.detection.ellipse && candidate) {
+  const measured = frame?.detection.ellipse
+  const pupil =
+    measured && view === "image" ? (frame.previewEllipse ?? measured) : measured
+  if (!pupil && candidate) {
     ctx.setLineDash([4, 4])
     drawEllipse(
       ctx,
@@ -199,14 +204,14 @@ export function drawEyePreviewFrame(
     )
     ctx.setLineDash([])
   }
-  if (frame?.detection.ellipse) {
+  if (pupil) {
     drawEllipse(
       ctx,
-      frame.detection.ellipse,
+      pupil,
       [roi.x, roi.y],
       colors.getPropertyValue("--eye-pupil").trim() || "#a7d7c5"
     )
-    const p = frame.detection.ellipse.center
+    const p = pupil.center
     ctx.fillStyle = "#fafafa"
     ctx.beginPath()
     ctx.arc(p[0] + roi.x, p[1] + roi.y, 2.5, 0, Math.PI * 2)
@@ -220,20 +225,20 @@ export function drawEyePreviewFrame(
     ctx.beginPath()
     ctx.arc(...m.center, m.radius, 0, Math.PI * 2)
     ctx.stroke()
+    if (showReticle) {
+      drawEyeReticle(ctx, m.center[0], m.center[1], m.radius)
+    }
     ctx.beginPath()
     ctx.moveTo(m.center[0] - 6, m.center[1])
     ctx.lineTo(m.center[0] + 6, m.center[1])
     ctx.moveTo(m.center[0], m.center[1] - 6)
     ctx.lineTo(m.center[0], m.center[1] + 6)
     ctx.stroke()
-    if (frame.detection.ellipse) {
+    if (pupil) {
       ctx.strokeStyle = colors.getPropertyValue("--eye-ray").trim() || "#edd7a4"
       ctx.beginPath()
       ctx.moveTo(...m.center)
-      ctx.lineTo(
-        frame.detection.ellipse.center[0] + roi.x,
-        frame.detection.ellipse.center[1] + roi.y
-      )
+      ctx.lineTo(pupil.center[0] + roi.x, pupil.center[1] + roi.y)
       ctx.stroke()
     }
   }
@@ -476,6 +481,7 @@ export function EyePreview({
       selection,
       selectRegion,
       showModel,
+      showReticle: true,
       cornerMode,
       view,
     })

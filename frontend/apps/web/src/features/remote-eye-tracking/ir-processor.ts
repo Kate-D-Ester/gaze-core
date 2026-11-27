@@ -380,9 +380,17 @@ export async function createIrProcessor(
               pupilRefiner.reset()
             }
             const pupils = observed.map((result) => result?.pupil ?? null)
-            const eyes = pupils
-              .filter((p): p is Ellipse => p !== null)
-              .map((p) => ({ center: p.center, radius: p.major }))
+            const eyes = pupils.flatMap((pupil, index) =>
+              pupil
+                ? [
+                    {
+                      center: pupil.center,
+                      radius: pupil.major,
+                      reticleRadius: geometry.eyes[index]?.reticleRadius,
+                    },
+                  ]
+                : []
+            )
             const glints = observed.flatMap((result) =>
               result?.glint ? [result.glint] : []
             )

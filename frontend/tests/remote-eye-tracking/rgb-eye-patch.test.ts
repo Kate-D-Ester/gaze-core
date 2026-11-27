@@ -47,6 +47,7 @@ describe("RGB eye crop readback", () => {
       plan,
       [rect.x, rect.y]
     )
+    if (!patch) throw new Error("Expected a visible eye strip")
     // Original padded corner (122.6,96), band start 142: floor y=167.
     expect([...patch.data.subarray(0, 4)]).toEqual([122, 0, 167, 0])
     // At output (511,127), original warp y=272: floor (515.23,233.7).
@@ -125,13 +126,11 @@ describe("RGB eye crop readback", () => {
     }
   }
 
-  test("keeps fully out-of-frame strips transparent black without requiring readback", () => {
+  test("rejects fully out-of-frame strips without requiring readback", () => {
     const points = landmarks(640, 480).map(([x, y]) => [x - 2000, y] as Point)
     const plan = crop.createRgbEyePatchPlan(640, 480, points)
     expect(plan.sourceRect).toBeNull()
-    expect(crop.sampleRgbEyePatch(null, plan).data).toEqual(
-      new Uint8ClampedArray(512 * 128 * 4)
-    )
+    expect(crop.sampleRgbEyePatch(null, plan)).toBeNull()
   })
 
   test("rejects invalid dimensions, nonfinite landmarks, singular crops, and invalid eye bands", () => {

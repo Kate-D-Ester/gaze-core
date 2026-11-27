@@ -1,3 +1,5 @@
+import { HeatmapHistory } from "@/features/gaze-recording/heatmap-history"
+import { ScreenRecordingControls } from "@/features/gaze-recording/screen-recording-controls"
 import { assessValidation } from "@/features/tracking-calibration/validation-assessment"
 import { useScreenGeometry } from "@/features/tracking-calibration/use-screen-geometry"
 import { useSessionAlignment } from "@/features/tracking-calibration/use-session-alignment"
@@ -51,7 +53,10 @@ import type {
   AdaptiveHeadCalibration,
 } from "@/features/remote-eye-tracking/adaptive-calibration.types"
 import { hasRgbBasePoint } from "@/features/remote-eye-tracking/base-point-input"
-import { observationStatus } from "@/features/remote-eye-tracking/observation-status"
+import {
+  observationStatus,
+  remoteRecordingReason,
+} from "@/features/remote-eye-tracking/observation-status"
 import {
   Hint,
   IconButton,
@@ -665,11 +670,6 @@ export function RemoteEyeTrackingPage() {
     setStep(5)
     setCapture("validate")
     setNotice("")
-    if (headMovementEnabled && !result.headMovementLearned) {
-      setNotice(
-        "Calibration saved for this session. No additional head correction was learned."
-      )
-    }
     if (
       mode === "ir" &&
       result.sphereDiagnostic &&
@@ -888,7 +888,19 @@ export function RemoteEyeTrackingPage() {
             onStepChange={goToStep}
           />
         </div>
-        {step === 0 && <RemoteModePicker onChoose={choose} />}
+        {step === 0 && (
+          <>
+            <RemoteModePicker onChoose={choose} />
+            <HeatmapHistory
+              kind="remote"
+              log={null}
+              background={null}
+              ready={false}
+              fallbackWidth={screenGeometry.width || 640}
+              fallbackHeight={screenGeometry.height || 480}
+            />
+          </>
+        )}
         {step > 0 && selected && (
           <div className={`remote-setup-heading ${RemoteSetupHeadingStyles}`}>
             <span>
@@ -1343,7 +1355,7 @@ export function RemoteEyeTrackingPage() {
                 )}
                 <label
                   className={`remote-checkbox ${RemoteCheckboxStyles}`}
-                  title="After 9 dots, one center hold learns head-motion error while you keep looking at the same point."
+                  title="After 9 dots, five fixed-target holds learn head-motion error while you keep looking at each dot."
                 >
                   <input
                     type="checkbox"
@@ -1456,6 +1468,14 @@ export function RemoteEyeTrackingPage() {
                   outsideCheckedPose={!withinCheckedPose}
                   assessment={assessment}
                 />
+                {activeCalibration &&
+                  headSamples.length > 0 &&
+                  !hasRemoteHeadCompensation(activeCalibration) && (
+                    <p className={`remote-muted ${RemoteMutedStyles}`}>
+                      Head compensation was not learned. Gaze may shift when
+                      your head moves.
+                    </p>
+                  )}
                 {!supported && (
                   <div
                     className={`remote-alert ${RemoteAlertStyles}`}
@@ -1519,6 +1539,37 @@ export function RemoteEyeTrackingPage() {
                 )}
               </>
             )}
+            <div hidden={step !== 5}>
+              <ScreenRecordingControls
+                name="remote-eye-tracking"
+                historyKind="remote"
+                point={point}
+                timestamp={observation?.timestamp}
+                usable={valid && supported && !!point}
+                invalidReason={remoteRecordingReason(
+                  observation?.reason,
+                  valid,
+                  point,
+                  supported
+                )}
+                confidence={observation?.quality ?? 0}
+                enabled={
+                  step === 5 &&
+                  ready &&
+                  !!activeCalibration &&
+                  !capture &&
+                  !replaying &&
+                  recording.status !== "recording" &&
+                  recording.status !== "finalizing"
+                }
+                width={viewport.width || screenGeometry.width}
+                height={viewport.height || screenGeometry.height}
+                calibration={activeCalibration}
+                alignment={alignment}
+                offset={offset}
+                getSource={() => videoRef.current}
+              />
+            </div>
             {step > 1 && (
               <div
                 className={`remote-bottom-actions ${RemoteBottomActionsStyles}`}

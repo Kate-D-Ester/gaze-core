@@ -1,4 +1,11 @@
-import type { Point, TrackerFormat } from "../eye-tracking/eye-tracking.types"
+import type { CameraTransform } from "../eye-tracking/camera-transform"
+import type {
+  EyeModel,
+  FrameDimensions,
+  Point,
+  TrackerFormat,
+} from "../eye-tracking/eye-tracking.types"
+import type { SavedTrackerPreferences } from "../eye-tracking/tracker-preferences.types"
 import type {
   CalibrationMethod,
   CameraOrientation,
@@ -10,6 +17,32 @@ export type SceneProfileSetup = {
   fingerprint?: string
   trackerFormat: TrackerFormat
   orientation: CameraOrientation
+  rig?: SceneProfileRig
+}
+
+export type SceneProfileCamera = {
+  sourceKey: string
+  captureSize: FrameDimensions
+  transform: CameraTransform
+}
+
+export type SceneProfileEye = SceneProfileCamera &
+  SavedTrackerPreferences & {
+    model: EyeModel
+  }
+
+export type SceneProfileRig = {
+  eye: SceneProfileEye
+  secondEye?: SceneProfileEye
+  scene: SceneProfileCamera
+  horizontalFov?: number
+}
+
+export type SceneProfileSource = {
+  kind: string
+  deviceId?: string
+  url?: string
+  captureSize?: FrameDimensions
 }
 
 export type SceneProfileCalibration = {
@@ -17,6 +50,7 @@ export type SceneProfileCalibration = {
   method: CalibrationMethod
   offset: Point
   delayMs: number
+  setup?: SceneProfileSetup
   /** Save unfinished accuracy checks without promoting them to reusable estimates. */
   unverified?: boolean
 }

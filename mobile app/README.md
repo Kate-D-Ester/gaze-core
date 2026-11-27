@@ -112,13 +112,35 @@ camera resources are released when it enters the background.
   AVAssetWriter MP4 encoding. Xcode 27.2 and the iOS 27.2 SDK are installed on
   the current host. `xcode-select` points to Command Line Tools, so use
   `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for local builds.
-- Pupil detection is a native dark-ellipse heuristic; it is not the web app's
-  OpenCV eye-model implementation. Marker detection is an on-device contrast
-  detector for the printed nested-circle marker. Validate accuracy with the
-  independent check on the intended camera mount before using recorded gaze as
-  valid data.
+- Pupil detection uses the shared OpenCV tracker bundled in the mobile app.
+  Marker detection is an on-device contrast detector for the printed nested-circle
+  marker. Validate accuracy with the independent check on the intended camera
+  mount before using recorded gaze as valid data.
 - Physical USB cameras, hubs, and simultaneous-camera combinations must be
   verified on the target hardware; simulator builds cannot confirm them.
 
 See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for native USB and vision
 licenses.
+
+## Local pupil benchmark
+
+`bun run scripts/benchmark-eye-tracker.ts /path/to/manifest.json` replays each
+video locally through the shared tracker and reports missed, incorrect, and
+correct pupil positions, plus processing-time percentiles. It requires `ffmpeg`.
+Coordinates and tolerances are pixels in the benchmark's output dimensions;
+label only frames whose pupil visibility can be judged. An absent label
+(`"visible": false`) measures false positives. For example:
+
+```json
+{
+  "width": 640, "height": 360, "fps": 5,
+  "videos": [{
+    "path": "/path/to/eye-video.mov",
+    "roi": { "x": 48, "y": 27, "width": 544, "height": 306 },
+    "labels": [{ "timeMs": 2000, "visible": true, "x": 160, "y": 250, "tolerancePx": 16 }]
+  }]
+}
+```
+
+Results describe the machine running the benchmark, not phone performance.
+Keep private videos and labels outside the repository.

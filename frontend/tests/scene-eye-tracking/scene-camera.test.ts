@@ -688,3 +688,79 @@ test("scene orientation changes reach the session when the camera instance stays
     host.remove()
   }
 })
+
+test("a binocular dropout uses its camera timestamp so later eye frames can recover", async () => {
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const base = performance.now() - 100
+  const frameAt = (id: number, offset: number): TrackingFrame => ({
+    id,
+    timestamp: base + offset,
+    width: 640,
+    height: 480,
+    roi: { x: 0, y: 0, width: 640, height: 480 },
+    detection: {
+      ellipse: {
+        center: [320, 240],
+        major: 30,
+        minor: 20,
+        angle: 0,
+        confidence: 0.9,
+      },
+      tracking: "tracking",
+      seed: null,
+      contour: [],
+      refined: [],
+      previews: [],
+      selected: 0,
+      reason: "",
+    },
+    model: null,
+    gaze: { origin: [0, 0, 0], pupil: [0, 0, -1], direction: [0, 0, -1] },
+    processingMs: 5,
+  })
+  const left = {
+    frame: frameAt(1, 0),
+    settings: { locked: true },
+    transform: DEFAULT_CAMERA_TRANSFORM,
+  } as TrackerController
+  const right = { ...left, frame: frameAt(1, 0) }
+  const camera = {
+    getSnapshot: () => ({ transform: DEFAULT_CAMERA_TRANSFORM }),
+    subscribe: () => () => {},
+    latest: null,
+  } as unknown as SceneCamera
+  let session: SceneSession | undefined
+  function Session() {
+    session = useSceneSession(left, camera, "binocular", right).session
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(Session)))
+    const observed: Parameters<SceneSession["addEye"]>[0][] = []
+    const addEye = session!.addEye.bind(session)
+    session!.addEye = (eye, now) => {
+      observed.push(eye)
+      addEye(eye, now)
+    }
+    left.frame = frameAt(2, 35)
+    right.frame = frameAt(2, 30)
+    right.frame.detection.tracking = "reacquiring"
+    await act(async () => root.render(createElement(Session)))
+    left.frame = frameAt(3, 45)
+    right.frame = frameAt(3, 50)
+    await act(async () => root.render(createElement(Session)))
+    expect(observed).toMatchObject([
+      {
+        valid: false,
+        timestamp: base + 30,
+        reason: "Right eye · Reacquiring pupil",
+      },
+      { valid: true, timestamp: base + 45 },
+    ])
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+  }
+})

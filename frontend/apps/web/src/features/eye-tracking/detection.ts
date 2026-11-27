@@ -3,6 +3,7 @@ import type { PupilArcEvidence, RefinedPupilContour } from "./detection.types"
 import type {
   CvOwnedObject,
   DarkestPatch,
+  LocalPupilRecoveryOptions,
   PupilBoundaryEvidence,
   PupilCandidate,
   PupilContourRegion,
@@ -13,11 +14,16 @@ import type {
 } from "./detection.types"
 import type { Detection, Ellipse, Point } from "./eye-tracking.types"
 import { finite, pointInPolygon } from "./geometry"
+import { prepareIrLocalEye } from "./ir-local-contrast"
 import type { CV } from "./opencv.types"
 const maxContourCandidates = 24
 const maxContourPoints = 256
 const recoveryTrials = 24
 const maxPartialConfidence = 0.8
+const dimPupilIntensityLimit = 80
+const glareRecoveryIntensityFloor = 70
+const darkChannelRecoveryLimit = 28
+const softRimIntensityLimit = 115
 const inwardDepths = [0.4, 0.6, 0.8]
 const rimDirections: Point[] = Array.from({ length: 64 }, (_, i) => [
   Math.cos((i * Math.PI) / 32),
@@ -245,11 +251,14 @@ function boundaryEvidence(
   width: number,
   height: number,
   e: Ellipse,
-  reflectionLimit = Infinity
+  reflectionLimit = Infinity,
+  probeScale = 1,
+  minimumContrast = 6,
+  points?: Point[]
 ): PupilBoundaryEvidence {
   const c = Math.cos(e.angle)
   const s = Math.sin(e.angle)
-  const step = Math.max(1.5, Math.min(5, e.minor * 0.12))
+  const step = Math.max(1.5, Math.min(5, e.minor * 0.12)) * probeScale
   const differences: number[] = []
   for (const [ca, sa] of rimDirections) {
     const x = e.center[0] + c * e.major * ca - s * e.minor * sa
@@ -266,9 +275,10 @@ function boundaryEvidence(
       outside !== null &&
       inside < reflectionLimit &&
       outside < reflectionLimit &&
-      outside - inside >= 6
+      outside - inside >= minimumContrast
     ) {
       differences.push(outside - inside)
+      points?.push([x, y])
     }
   }
   differences.sort((a, b) => a - b)
@@ -287,7 +297,8 @@ function trackPartialRim(
   height: number,
   previous: Ellipse,
   samples: PupilRimSample[],
-  band: number
+  band: number,
+  probeScale: number
 ): PupilCandidate | null {
   const solve = (inliers: PupilRimSample[]): Point | null => {
     let xx = 0
@@ -367,7 +378,14 @@ function trackPartialRim(
   if (!validEllipse(ellipse, width, height)) {
     return null
   }
-  const boundary = boundaryEvidence(gray, width, height, ellipse)
+  const boundary = boundaryEvidence(
+    gray,
+    width,
+    height,
+    ellipse,
+    Infinity,
+    probeScale
+  )
   if (boundary.support < 0.4 || boundary.contrast < 10) {
     return null
   }
@@ -766,7 +784,8 @@ function trackPupilRim(
   anchor: Ellipse,
   reacquiring = false,
   shapeReference: Ellipse | null = null,
-  identity: PupilRimIdentity | null = null
+  identity: PupilRimIdentity | null = null,
+  probeScale = 1
 ): PupilCandidate | null {
   if (!validEllipse(previous, width, height)) {
     return null
@@ -778,7 +797,7 @@ function trackPupilRim(
       Math.round(previous.minor * (reacquiring || identity ? 0.4 : 0.22))
     )
   )
-  const probe = Math.max(1, Math.min(2.5, previous.minor * 0.07))
+  const probe = Math.max(1, Math.min(2.5, previous.minor * 0.07)) * probeScale
   const c = Math.cos(previous.angle)
   const s = Math.sin(previous.angle)
   const samples: PupilRimSample[] = []
@@ -925,7 +944,15 @@ function trackPupilRim(
           band,
           identity
         )
-      : trackPartialRim(gray, width, height, previous, samples, band)
+      : trackPartialRim(
+          gray,
+          width,
+          height,
+          previous,
+          samples,
+          band,
+          reacquiring ? 1 : probeScale
+        )
   if (points.length < 36) {
     return partial()
   }
@@ -990,7 +1017,8 @@ function trackPupilRim(
     width,
     height,
     ellipse,
-    reflectionLimit
+    reflectionLimit,
+    probeScale
   )
   if (!reacquiring && boundary.support < 0.8) {
     const translated = partial()
@@ -1554,6 +1582,1694 @@ function pupilOutlineSeed(
     ? coreSeed
     : scaleSeed
 }
+/** Estimate a tighter cutoff for a dim pupil with weak contrast against the iris. */
+function lowContrastCutoff(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  patch: DarkestPatch,
+  radius: number
+): number | null {
+  const surroundings: number[] = []
+  for (let index = 0; index < rimDirections.length; index += 4) {
+    const [x, y] = rimDirections[index]
+    const value = sampleGray(
+      gray,
+      width,
+      height,
+      patch.point[0] + x * radius,
+      patch.point[1] + y * radius
+    )
+    if (value !== null) {
+      surroundings.push(value)
+    }
+  }
+  if (surroundings.length < 8) {
+    return null
+  }
+  surroundings.sort((a, b) => a - b)
+  const irisLevel = surroundings[Math.floor(surroundings.length / 2)]
+  const separation = irisLevel - patch.value
+  // Brighter eyelid shadows can have similar contrast when the eye is closed.
+  if (irisLevel > 96 || separation < 8 || separation >= 30) {
+    return null
+  }
+  return patch.value + separation / 2
+}
+/** Shortlist compact dark regions by their local surround at pupil-sized scales. */
+function localPupilSeeds(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  anchor: Ellipse | null | undefined,
+  maxSeedRadius: number
+): Ellipse[] {
+  const size = Math.min(width, height)
+  const stride = Math.max(4, Math.round(size / 65))
+  const radii = anchor
+    ? [0.65, 0.85, 1.05, 1.3].map((scale) => scale * anchor.major)
+    : [0.026, 0.037, 0.052, 0.073].map((scale) => scale * size)
+  const seeds: Pick<PupilCandidate, "ellipse" | "score">[] = []
+  for (const radius of radii) {
+    if (radius < 4 || radius > maxSeedRadius) {
+      continue
+    }
+    const insideOffsets = new Int32Array(8)
+    const outsideOffsets = new Int32Array(8)
+    for (let index = 0; index < 8; index++) {
+      const [dx, dy] = rimDirections[index * 8]
+      insideOffsets[index] =
+        Math.round(dx * radius * 0.48) + width * Math.round(dy * radius * 0.48)
+      outsideOffsets[index] =
+        Math.round(dx * radius * 1.28) + width * Math.round(dy * radius * 1.28)
+    }
+    const margin = Math.ceil(radius * 1.28)
+    const near = Math.max(1, Math.round(radius * 0.24))
+    for (let y = margin; y < height - margin; y += stride) {
+      for (let x = margin; x < width - margin; x += stride) {
+        const pixel = y * width + x
+        const left = gray[pixel - near]
+        const right = gray[pixel + near]
+        const above = gray[pixel - near * width]
+        const below = gray[pixel + near * width]
+        const core =
+          (left + right + above + below - Math.max(left, right, above, below)) /
+          3
+        let support = 0
+        let contrast = 0
+        for (let index = 0; index < 8 && support + 8 - index >= 6; index++) {
+          const difference =
+            gray[pixel + outsideOffsets[index]] -
+            Math.max(core, gray[pixel + insideOffsets[index]])
+          if (difference >= 5) {
+            support++
+            contrast += Math.min(26, difference)
+          }
+        }
+        if (support < 6 || contrast < 55) {
+          continue
+        }
+        const score = contrast * support
+        if (seeds.length === 6 && score <= seeds[5].score) {
+          continue
+        }
+        const overlap = seeds.findIndex(
+          ({ ellipse: { center, major } }) =>
+            Math.hypot(center[0] - x, center[1] - y) < Math.min(major, radius)
+        )
+        if (overlap >= 0) {
+          if (seeds[overlap].score >= score) {
+            continue
+          }
+          seeds.splice(overlap, 1)
+        }
+        seeds.push({
+          ellipse: {
+            center: [x, y],
+            major: radius,
+            minor: radius,
+            angle: 0,
+            confidence: 0,
+          },
+          score,
+        })
+        seeds.sort((a, b) => b.score - a.score)
+        if (seeds.length > 6) {
+          seeds.pop()
+        }
+      }
+    }
+  }
+  return seeds.map(({ ellipse }) => ellipse)
+}
+/** Recover a low-contrast pupil near the upper lid or its recent position. */
+function recoverSoftPupilRim(
+  cv: CV,
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  anchor: Ellipse,
+  pupilIntensity: number,
+  recent: Ellipse | null
+): PupilCandidate | null {
+  // Limit recovery away from the upper lid to the recent track's neighborhood.
+  // The seed still has to pass the current frame's brightness and rim checks.
+  const seeds = localPupilSeeds(gray, width, height, anchor, anchor.major * 1.3)
+    .filter(
+      ({ center: [x, y] }) =>
+        y <= anchor.major * 2.65 ||
+        (recent &&
+          Math.hypot(x - recent.center[0], y - recent.center[1]) <=
+            anchor.major * 1.1)
+    )
+    .slice(0, 3)
+  const shift = anchor.major * 0.18
+  const offsets = [-shift, 0, shift]
+  const shapes = [0.82, 0.97, 1.13].flatMap((scale) => {
+    const major = anchor.major * scale
+    return [0.4, 0.55, 0.7].flatMap((aspect) =>
+      [0, 0.35, -0.35].map((angle) => ({
+        major,
+        minor: major * aspect,
+        angle,
+      }))
+    )
+  })
+  let pose: Ellipse | null = null
+  let bestScore = 0
+  for (const seed of seeds) {
+    for (const dy of offsets) {
+      for (const dx of offsets) {
+        const center: Point = [seed.center[0] + dx, seed.center[1] + dy]
+        for (const shape of shapes) {
+          const ellipse = { ...shape, center, confidence: 0 }
+          const wide = boundaryEvidence(
+            gray,
+            width,
+            height,
+            ellipse,
+            Infinity,
+            2.5
+          )
+          if (wide.support < 0.52 || wide.contrast < 8) {
+            continue
+          }
+          // A broad probe crosses a blurred transition. Rank its location with
+          // the narrower probe so a diffuse iris or lid shadow cannot set the size.
+          const narrow = boundaryEvidence(
+            gray,
+            width,
+            height,
+            ellipse,
+            Infinity,
+            1.2,
+            3
+          )
+          if (narrow.support < 0.45 || narrow.contrast < 3.75) {
+            continue
+          }
+          const score =
+            narrow.support * Math.min(9, narrow.contrast) + wide.support * 0.75
+          if (score > bestScore) {
+            bestScore = score
+            pose = ellipse
+          }
+        }
+      }
+    }
+  }
+  if (!pose) {
+    return null
+  }
+
+  const fitted = trackPupilRim(
+    cv,
+    gray,
+    width,
+    height,
+    pose,
+    anchor,
+    true,
+    null,
+    null,
+    1.7
+  )
+  const measuredShape = fitted && fitted.shapeObserved !== false
+  const ellipse = measuredShape ? fitted.ellipse : pose
+  if (
+    ellipse.major < anchor.major * 0.76 ||
+    ellipse.major > anchor.major * 1.24
+  ) {
+    return null
+  }
+  const appearance = pupilContrast(gray, width, height, ellipse)
+  if (
+    appearance.contrast < 9 ||
+    appearance.homogeneity < 0.7 ||
+    appearance.coreCutoff !== null ||
+    Math.abs(appearance.interior - pupilIntensity) > 22
+  ) {
+    return null
+  }
+  const points: Point[] = []
+  const rim = boundaryEvidence(
+    gray,
+    width,
+    height,
+    ellipse,
+    appearance.reflectionLimit,
+    2.5,
+    6,
+    points
+  )
+  if (rim.support < 0.64 || rim.contrast < 8) {
+    return null
+  }
+  ellipse.confidence = Math.min(0.93, 0.68 + 0.25 * rim.support)
+  // Only the independent rim fit can refresh the learned shape and exposure.
+  return {
+    ellipse,
+    points,
+    refined: points,
+    index: 0,
+    score: ellipse.confidence,
+    shapeObserved: Boolean(measuredShape),
+  }
+}
+/** Widen the normal probe when a recent pupil still has a faint, distributed rim. */
+function trackSoftPupilRim(
+  cv: CV,
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  previous: Ellipse,
+  anchor: Ellipse,
+  pupilIntensity: number,
+  competing: Ellipse | null
+): PupilCandidate | null {
+  const plausibleCore = (appearance: ReturnType<typeof pupilContrast>) =>
+    appearance.coreCutoff === null &&
+    appearance.homogeneity >= 0.68 &&
+    Math.abs(appearance.interior - pupilIntensity) <= 14
+
+  const previousAppearance = pupilContrast(gray, width, height, previous)
+  if (previousAppearance.contrast < 8 || !plausibleCore(previousAppearance)) {
+    return null
+  }
+  const previousRim = boundaryEvidence(
+    gray,
+    width,
+    height,
+    previous,
+    previousAppearance.reflectionLimit
+  )
+  if (previousRim.support < 0.52 || previousRim.contrast >= 13) {
+    return null
+  }
+  const probeScale = 2.5
+  const fit = trackPupilRim(
+    cv,
+    gray,
+    width,
+    height,
+    previous,
+    anchor,
+    false,
+    null,
+    null,
+    probeScale
+  )
+  if (!fit || fit.ellipse.confidence < 0.72) {
+    return null
+  }
+  const appearance = pupilContrast(gray, width, height, fit.ellipse)
+  if (!plausibleCore(appearance)) {
+    return null
+  }
+  const reflectionLimit = appearance.reflectionLimit
+  const rim = boundaryEvidence(
+    gray,
+    width,
+    height,
+    fit.ellipse,
+    reflectionLimit
+  )
+  if (rim.support < 0.6) {
+    return null
+  }
+  if (
+    competing &&
+    rim.support <
+      boundaryEvidence(gray, width, height, competing, reflectionLimit)
+        .support +
+        0.08
+  ) {
+    return null
+  }
+  const wideRim = boundaryEvidence(
+    gray,
+    width,
+    height,
+    fit.ellipse,
+    reflectionLimit,
+    probeScale
+  )
+  return wideRim.support >= 0.72 && wideRim.contrast >= 10 ? fit : null
+}
+/** Measure a diffuse rim in a small contrast-expanded patch, then verify raw pixels. */
+function recoverLowLightPupilRim(
+  cv: CV,
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  previous: Ellipse,
+  anchor: Ellipse,
+  intensity: number
+): PupilCandidate | null {
+  const plausibleCore = (appearance: ReturnType<typeof pupilContrast>) =>
+    appearance.contrast >= 7 &&
+    appearance.homogeneity >= 0.7 &&
+    appearance.coreCutoff === null &&
+    Math.abs(appearance.interior - intensity) <= 12
+  const appearance = pupilContrast(gray, width, height, previous)
+  if (!plausibleCore(appearance) || appearance.contrast > 24) {
+    return null
+  }
+  const oldRim = boundaryEvidence(
+    gray,
+    width,
+    height,
+    previous,
+    appearance.reflectionLimit,
+    2.5,
+    3
+  )
+  if (oldRim.support < 0.7 || oldRim.contrast > 16) {
+    return null
+  }
+  const { crop, cropWidth, cropHeight, left, top } = copyPupilPatch(
+    gray,
+    width,
+    height,
+    previous.center,
+    Math.ceil(previous.major * 1.6)
+  )
+  // Bounded linear gain preserves edge locations. Do not normalize the full
+  // ROI or alter the brightness history used by the regular detector.
+  for (let i = 0; i < crop.length; i++) {
+    crop[i] = Math.max(0, Math.min(255, (crop[i] - intensity) * 2 + intensity))
+  }
+  const local: Ellipse = {
+    ...previous,
+    center: [previous.center[0] - left, previous.center[1] - top],
+  }
+  const fit = trackPupilRim(
+    cv,
+    crop,
+    cropWidth,
+    cropHeight,
+    local,
+    anchor,
+    false,
+    null,
+    null,
+    2.5
+  )
+  if (!fit || fit.shapeObserved === false) {
+    return null
+  }
+  const toFrame = ([x, y]: Point): Point => [x + left, y + top]
+  const ellipse = { ...fit.ellipse, center: toFrame(fit.ellipse.center) }
+  if (
+    ellipse.major / previous.major < 0.85 ||
+    ellipse.major / previous.major > 1.15 ||
+    ellipse.minor / previous.minor < 0.8 ||
+    ellipse.minor / previous.minor > 1.2
+  ) {
+    return null
+  }
+  const observed = pupilContrast(gray, width, height, ellipse)
+  if (!plausibleCore(observed)) {
+    return null
+  }
+  const rim = boundaryEvidence(
+    gray,
+    width,
+    height,
+    ellipse,
+    observed.reflectionLimit,
+    2.5,
+    3
+  )
+  // Low amplitude alone is insufficient: require a distributed boundary on
+  // the original image, not a single sharpened eyelid arc or an inferred size.
+  if (rim.support < 0.8 || rim.contrast < 5) {
+    return null
+  }
+  return {
+    ...fit,
+    ellipse,
+    points: fit.points.map(toFrame),
+    refined: fit.refined.map(toFrame),
+  }
+}
+/** Compact corneal highlights support a location, but are never required or a rim. */
+function nearbyReflectionSupport(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  ellipse: Ellipse,
+  reflectionLimit: number
+): number {
+  if (reflectionLimit > 255) {
+    return 0
+  }
+  const radius = Math.ceil(ellipse.major * 2.5)
+  const left = Math.max(0, Math.floor(ellipse.center[0] - radius))
+  const top = Math.max(0, Math.floor(ellipse.center[1] - radius))
+  const right = Math.min(width, Math.ceil(ellipse.center[0] + radius))
+  const bottom = Math.min(height, Math.ceil(ellipse.center[1] + radius))
+  const patchWidth = right - left
+  const patchHeight = bottom - top
+  if (patchWidth <= 0 || patchHeight <= 0) {
+    return 0
+  }
+  const visited = new Uint8Array(patchWidth * patchHeight)
+  const queue = new Int32Array(visited.length)
+  let support = 0
+  for (let index = 0; index < visited.length; index++) {
+    if (visited[index]) {
+      continue
+    }
+    const x = index % patchWidth
+    const y = Math.floor(index / patchWidth)
+    visited[index] = 1
+    if (gray[(y + top) * width + x + left] < reflectionLimit) {
+      continue
+    }
+    let count = 1
+    let sumX = 0
+    let sumY = 0
+    let minX = x
+    let maxX = x
+    let minY = y
+    let maxY = y
+    queue[0] = index
+    for (let cursor = 0; cursor < count; cursor++) {
+      const pixel = queue[cursor]
+      const px = pixel % patchWidth
+      const py = Math.floor(pixel / patchWidth)
+      sumX += px
+      sumY += py
+      minX = Math.min(minX, px)
+      maxX = Math.max(maxX, px)
+      minY = Math.min(minY, py)
+      maxY = Math.max(maxY, py)
+      for (const neighbor of [
+        pixel - 1,
+        pixel + 1,
+        pixel - patchWidth,
+        pixel + patchWidth,
+        pixel - patchWidth - 1,
+        pixel - patchWidth + 1,
+        pixel + patchWidth - 1,
+        pixel + patchWidth + 1,
+      ]) {
+        if (neighbor < 0 || neighbor >= visited.length || visited[neighbor]) {
+          continue
+        }
+        const nx = neighbor % patchWidth
+        const ny = Math.floor(neighbor / patchWidth)
+        if (Math.abs(nx - px) > 1 || Math.abs(ny - py) > 1) {
+          continue
+        }
+        visited[neighbor] = 1
+        if (gray[(ny + top) * width + nx + left] >= reflectionLimit) {
+          queue[count++] = neighbor
+        }
+      }
+    }
+    // Reject broad glare, crop-truncated highlights, and thin recorded reticles.
+    if (
+      count < 2 ||
+      count > Math.PI * (ellipse.major * 0.35) ** 2 ||
+      minX === 0 ||
+      minY === 0 ||
+      maxX === patchWidth - 1 ||
+      maxY === patchHeight - 1 ||
+      Math.max(maxX - minX + 1, maxY - minY + 1) > ellipse.major * 0.9 ||
+      count / ((maxX - minX + 1) * (maxY - minY + 1)) < 0.35
+    ) {
+      continue
+    }
+    const distance = Math.hypot(
+      sumX / count + left - ellipse.center[0],
+      sumY / count + top - ellipse.center[1]
+    )
+    support = Math.max(
+      support,
+      Math.exp(-0.5 * (distance / ellipse.major) ** 2)
+    )
+  }
+  return support
+}
+/** Recenter a recent full shape when glare fragments its dark interior. */
+function recoverGlareOccludedPupil(
+  cv: CV,
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  options: PupilDetectionOptions
+): PupilCandidate | null {
+  const {
+    previous,
+    trackingAnchor: anchor,
+    pupilIntensity: intensity,
+  } = options
+  if (
+    !previous ||
+    !anchor ||
+    !options.trackingAnchorConfirmed ||
+    intensity === undefined ||
+    intensity > 80 ||
+    (options.previousAgeMs ?? 0) > 150 ||
+    (options.previousShapeAgeMs ?? 0) > 200
+  ) {
+    return null
+  }
+  // Ordinary faint pupils already have a recovery path. Reserve this shape
+  // prior for a fragmented interior, so it cannot override an observable core.
+  const previousAppearance = pupilContrast(gray, width, height, previous)
+  if (
+    (previousAppearance.contrast >= 5 &&
+      previousAppearance.homogeneity >= 0.6) ||
+    nearbyReflectionSupport(
+      gray,
+      width,
+      height,
+      previous,
+      Math.max(options.pupilReflectionLimit ?? 255, intensity + 40)
+    ) < 0.1
+  ) {
+    return null
+  }
+  const reflectionLimit = options.pupilReflectionLimit ?? 255
+  const step = Math.max(3, Math.round(previous.minor * 0.35))
+  const seeds: { ellipse: Ellipse; score: number }[] = []
+  // Rank a bounded set of translations on raw pixels. Do not refit axes from
+  // a half pupil, or search the entire frame for another dark object.
+  for (let dy = -3; dy <= 3; dy++) {
+    for (let dx = -4; dx <= 4; dx++) {
+      const ellipse: Ellipse = {
+        ...previous,
+        center: [
+          previous.center[0] + dx * step,
+          previous.center[1] + dy * step,
+        ],
+      }
+      const wide = boundaryEvidence(
+        gray,
+        width,
+        height,
+        ellipse,
+        reflectionLimit,
+        2.5,
+        3
+      )
+      const narrow = boundaryEvidence(
+        gray,
+        width,
+        height,
+        ellipse,
+        reflectionLimit,
+        1,
+        2
+      )
+      if (wide.support >= 0.45 && narrow.support >= 0.4) {
+        seeds.push({
+          ellipse,
+          score: wide.support * narrow.support * Math.min(16, wide.contrast),
+        })
+      }
+    }
+  }
+  seeds.sort((a, b) => b.score - a.score)
+  if (!seeds.length) {
+    return null
+  }
+  const { crop, cropWidth, cropHeight, left, top } = copyPupilPatch(
+    gray,
+    width,
+    height,
+    previous.center,
+    Math.ceil(previous.major * 3)
+  )
+  const source = new cv.Mat(cropHeight, cropWidth, cv.CV_8UC1)
+  const filtered = new cv.Mat()
+  let prepared: Uint8Array
+  try {
+    source.data.set(crop)
+    cv.GaussianBlur(source, filtered, new cv.Size(5, 5), 0)
+    prepared = Uint8Array.from(filtered.data, (value) =>
+      Math.max(0, Math.min(255, 128 + (value - intensity) * 4))
+    )
+  } finally {
+    source.delete()
+    filtered.delete()
+  }
+  const identity: PupilRimIdentity = {
+    minimumIntensity: Math.max(0, (options.pupilIntensityLow ?? intensity) - 8),
+    maximumIntensity: Math.min(255, intensity + 16),
+    reflectionLimit,
+    reference: previous,
+  }
+  for (const { ellipse: seed } of seeds.slice(0, 3)) {
+    const fit = trackPupilRim(
+      cv,
+      prepared,
+      cropWidth,
+      cropHeight,
+      { ...seed, center: [seed.center[0] - left, seed.center[1] - top] },
+      anchor,
+      true,
+      null,
+      null,
+      1.7
+    )
+    if (!fit || fit.shapeObserved !== false) {
+      continue
+    }
+    const toFrame = ([x, y]: Point): Point => [x + left, y + top]
+    const ellipse = { ...fit.ellipse, center: toFrame(fit.ellipse.center) }
+    const appearance = pupilContrast(gray, width, height, ellipse)
+    const visible = darkPupilBoundary(
+      gray,
+      width,
+      height,
+      ellipse,
+      identity,
+      true
+    )
+    const wide = boundaryEvidence(
+      gray,
+      width,
+      height,
+      ellipse,
+      reflectionLimit,
+      2.5,
+      3
+    )
+    const narrow = boundaryEvidence(
+      gray,
+      width,
+      height,
+      ellipse,
+      reflectionLimit,
+      1,
+      2
+    )
+    if (
+      appearance.contrast < 5 ||
+      appearance.homogeneity < 0.6 ||
+      appearance.coreCutoff !== null ||
+      Math.abs(appearance.interior - intensity) > 16 ||
+      wide.support < 0.45 ||
+      narrow.support < 0.4 ||
+      visible.support < 0.125 ||
+      visible.arcCondition < 0.2 ||
+      visible.persistentFraction < 0.95
+    ) {
+      continue
+    }
+    return {
+      ...fit,
+      ellipse,
+      points: fit.points.map(toFrame),
+      refined: fit.refined.map(toFrame),
+    }
+  }
+  return null
+}
+/** Measure a noise-limited pupil locally, then validate its rim on untouched pixels. */
+function recoverDenoisedPupil(
+  cv: CV,
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  options: PupilDetectionOptions,
+  recentOnly = false
+): PupilCandidate | null {
+  const {
+    previous,
+    trackingAnchor: anchor,
+    pupilIntensity: intensity,
+  } = options
+  if (
+    !anchor ||
+    !options.trackingAnchorConfirmed ||
+    intensity === undefined ||
+    (recentOnly && intensity > 60)
+  ) {
+    return null
+  }
+  const seeds = recentOnly
+    ? []
+    : localPupilSeeds(gray, width, height, anchor, anchor.major * 1.4).slice(
+        0,
+        3
+      )
+  const candidates = [...(previous ? [previous] : []), ...seeds]
+  let best: PupilCandidate | null = null
+  let previousCandidate: PupilCandidate | null = null
+  for (const [index, seed] of candidates.entries()) {
+    const isPrevious = index === 0 && !!previous
+    const shape = isPrevious
+      ? seed
+      : (localPupilShape(gray, width, height, seed) ?? seed)
+    // A circular search seed can include iris around an oblique pupil. Check
+    // the estimated pupil interior, then validate the final fit on raw pixels.
+    const appearance = pupilContrast(gray, width, height, shape)
+    if (
+      appearance.contrast < 5 ||
+      // Glare can raise contrast around an occluded but recently observed
+      // pupil. Let late recovery try its full shape before abandoning it.
+      ((recentOnly || !isPrevious) &&
+        appearance.contrast > (recentOnly ? 10 : 20)) ||
+      appearance.homogeneity < 0.7 ||
+      appearance.coreCutoff !== null
+    ) {
+      continue
+    }
+    const reflection = recentOnly
+      ? 0
+      : nearbyReflectionSupport(
+          gray,
+          width,
+          height,
+          shape,
+          Math.max(appearance.reflectionLimit, appearance.interior + 40)
+        )
+    if (isPrevious && appearance.contrast > 20 && reflection < 0.25) {
+      continue
+    }
+    const changedExposure =
+      !recentOnly &&
+      appearance.interior < intensity - 12 &&
+      appearance.homogeneity >= 0.8 &&
+      boundaryEvidence(
+        gray,
+        width,
+        height,
+        shape,
+        appearance.reflectionLimit,
+        2.5,
+        3
+      ).support >= 0.9
+    if (Math.abs(appearance.interior - intensity) > 12 && !changedExposure) {
+      continue
+    }
+    const { crop, cropWidth, cropHeight, left, top } = copyPupilPatch(
+      gray,
+      width,
+      height,
+      seed.center,
+      Math.ceil(Math.max(seed.major, anchor.major) * 1.8)
+    )
+    const source = new cv.Mat(cropHeight, cropWidth, cv.CV_8UC1)
+    const denoised = new cv.Mat()
+    let prepared: Uint8Array
+    try {
+      source.data.set(crop)
+      // Suppress sensor noise before bounded gain; do not sharpen noise or
+      // change the raw image used for appearance and corneal reflections.
+      cv.GaussianBlur(source, denoised, new cv.Size(7, 7), 0)
+      prepared = Uint8Array.from(denoised.data, (value) =>
+        Math.max(0, Math.min(255, 128 + (value - appearance.interior) * 4))
+      )
+    } finally {
+      source.delete()
+      denoised.delete()
+    }
+    const local: Ellipse = {
+      ...shape,
+      center: [shape.center[0] - left, shape.center[1] - top],
+    }
+    let fit = trackPupilRim(
+      cv,
+      prepared,
+      cropWidth,
+      cropHeight,
+      local,
+      anchor,
+      true,
+      null,
+      null,
+      1.7
+    )
+    if (fit?.shapeObserved === false) {
+      // The first pass may only recenter the old shape. Measure the current
+      // axes once more from that observed pose, using the same small patch.
+      const refined = trackPupilRim(
+        cv,
+        prepared,
+        cropWidth,
+        cropHeight,
+        fit.ellipse,
+        anchor,
+        true,
+        null,
+        null,
+        1.7
+      )
+      if (refined && refined.shapeObserved !== false) {
+        fit = refined
+      }
+    }
+    if (
+      recentOnly &&
+      (!fit || fit.shapeObserved === false || fit.ellipse.confidence < 0.82)
+    ) {
+      continue
+    }
+    // A partial fit may translate a recently observed shape, but cannot seed
+    // a new track or refresh size/brightness from a single eyelid arc.
+    if (
+      !fit ||
+      (fit.shapeObserved === false &&
+        !(isPrevious && (options.previousAgeMs ?? 0) <= 150))
+    ) {
+      const measured = detectSpatialPupil(
+        cv,
+        prepared,
+        cropWidth,
+        cropHeight,
+        0,
+        {
+          thresholdMode: "auto",
+          expectedCenter: [seed.center[0] - left, seed.center[1] - top],
+          centerRadius: seed.major * 0.7,
+          minRadius: anchor.major * 0.75,
+          maxRadius: anchor.major * 1.3,
+          includePreviewMasks: false,
+        }
+      )
+      fit = measured.ellipse
+        ? {
+            ellipse: measured.ellipse,
+            points: measured.contour,
+            refined: measured.refined,
+            index: 0,
+            score: 0,
+          }
+        : null
+    }
+    if (!fit) {
+      continue
+    }
+    // The contrast exception exists to preserve a partly hidden known shape;
+    // it must not turn a reflection fragment into a newly measured ellipse.
+    if (isPrevious && appearance.contrast > 20 && fit.shapeObserved !== false) {
+      continue
+    }
+    const toFrame = ([x, y]: Point): Point => [x + left, y + top]
+    const ellipse = { ...fit.ellipse, center: toFrame(fit.ellipse.center) }
+    if (
+      ellipse.major < anchor.major * 0.75 ||
+      ellipse.major > anchor.major * 1.3 ||
+      ellipse.minor < anchor.minor * 0.4 ||
+      // A distant faint patch needs a compact reflection or a strongly
+      // measured darker rim that can supersede stale brightness memory.
+      (previous &&
+        reflection < 0.25 &&
+        !changedExposure &&
+        Math.hypot(
+          ellipse.center[0] - previous.center[0],
+          ellipse.center[1] - previous.center[1]
+        ) >
+          Math.max(anchor.major, previous.major) * 3)
+    ) {
+      continue
+    }
+    const observed = pupilContrast(gray, width, height, ellipse)
+    const rim = boundaryEvidence(
+      gray,
+      width,
+      height,
+      ellipse,
+      observed.reflectionLimit,
+      2.5,
+      3
+    )
+    const narrow = boundaryEvidence(
+      gray,
+      width,
+      height,
+      ellipse,
+      observed.reflectionLimit,
+      1,
+      2
+    )
+    const brightnessTolerance = Math.max(
+      4,
+      2 * (intensity - (options.pupilIntensityLow ?? intensity)),
+      // A measured low-contrast pupil can brighten slightly as the eye moves.
+      // Scale the extra allowance by its separation from the surrounding iris.
+      observed.contrast * 0.5
+    )
+    const fullRim = fit.shapeObserved !== false && ellipse.confidence >= 0.85
+    // Overriding brightness memory requires agreement at both sampling widths;
+    // a broad dark corner can have an apparent rim only at the wider spacing.
+    const exposureObserved =
+      changedExposure && fullRim && rim.support >= 0.85 && narrow.support >= 0.8
+    // A jump that also enlarges the rim can be a merged eyelid corner. Normal
+    // translations and constriction still use the established faint-rim test.
+    const expandedBeyondDiameter =
+      previous &&
+      (options.previousAgeMs ?? 0) <= 50 &&
+      ellipse.major > previous.major * 1.1 &&
+      Math.hypot(
+        ellipse.center[0] - previous.center[0],
+        ellipse.center[1] - previous.center[1]
+      ) >
+        previous.major * 2
+    const distantUnverifiedFit =
+      !isPrevious &&
+      intensity >= glareRecoveryIntensityFloor &&
+      (!previous ||
+        Math.hypot(
+          ellipse.center[0] - previous.center[0],
+          ellipse.center[1] - previous.center[1]
+        ) >
+          previous.major * 1.5) &&
+      (!fullRim ||
+        narrow.support < 0.75 ||
+        rim.support < 0.85 ||
+        ellipse.minor < anchor.minor * 0.6) &&
+      nearbyReflectionSupport(
+        gray,
+        width,
+        height,
+        ellipse,
+        Math.max(observed.reflectionLimit, observed.interior + 35)
+      ) < 0.42
+    if (
+      observed.contrast < 5 ||
+      observed.homogeneity < 0.7 ||
+      observed.coreCutoff !== null ||
+      (Math.abs(observed.interior - intensity) > 12 && !exposureObserved) ||
+      (observed.pupilIntensity ?? Infinity) > intensity + brightnessTolerance ||
+      rim.support < (fullRim ? 0.7 : 0.8) ||
+      rim.contrast < 5 ||
+      narrow.support < (fullRim ? 0.5 : 0.55) ||
+      distantUnverifiedFit ||
+      (expandedBeyondDiameter &&
+        reflection < 0.25 &&
+        !(fullRim && rim.support >= 0.85 && narrow.support >= 0.8))
+    ) {
+      continue
+    }
+    const candidate: PupilCandidate = {
+      ...fit,
+      ellipse,
+      points: fit.points.map(toFrame),
+      refined: fit.refined.map(toFrame),
+      score:
+        reflection >= 0.25 || changedExposure
+          ? rim.support *
+            narrow.support *
+            Math.min(20, rim.contrast) *
+            observed.homogeneity *
+            (fullRim ? 1 : 0.75) *
+            (1 + reflection * 0.5)
+          : rim.support * narrow.support * Math.min(10, rim.contrast),
+    }
+    if (isPrevious) {
+      previousCandidate = candidate
+    }
+    // Without an independent cue, keep the existing local continuation. A
+    // different faint blob alone is not evidence that the eye changed targets.
+    if (
+      previousCandidate &&
+      previousCandidate.ellipse.confidence >= 0.82 &&
+      !isPrevious &&
+      reflection < 0.25 &&
+      !changedExposure
+    ) {
+      continue
+    }
+    if (!best || candidate.score > best.score) {
+      best = candidate
+    }
+    if (recentOnly && index === 0 && ellipse.confidence >= 0.82) {
+      return best
+    }
+  }
+  return best
+}
+/** Refit a recently observed pupil when its edge softens under the lid or glare. */
+function recoverFaintTrackedRim(
+  cv: CV,
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  previous: Ellipse,
+  anchor: Ellipse,
+  pupilIntensity: number
+): PupilCandidate | null {
+  let pose = previous
+  let bestScore = 0
+  const step = Math.max(3, Math.round(previous.minor * 0.35))
+  // Use the measured axes to shortlist a center before fitting a wider profile.
+  for (const dy of [-step, 0, step]) {
+    for (const dx of [-2 * step, -step, 0, step, 2 * step]) {
+      const center: Point = [previous.center[0] + dx, previous.center[1] + dy]
+      const shifted = { ...previous, center }
+      const rim = boundaryEvidence(gray, width, height, shifted, Infinity, 2.5)
+      const score = rim.support * Math.min(14, rim.contrast)
+      if (rim.support >= 0.63 && score > bestScore) {
+        bestScore = score
+        pose = shifted
+      }
+    }
+  }
+  let fitted = trackPupilRim(
+    cv,
+    gray,
+    width,
+    height,
+    pose,
+    anchor,
+    true,
+    null,
+    null,
+    3.5
+  )
+  if (!fitted && bestScore > 0) {
+    const { crop, cropWidth, cropHeight, left, top } = copyPupilPatch(
+      gray,
+      width,
+      height,
+      pose.center,
+      Math.ceil(pose.major * 1.65)
+    )
+    const prepared = prepareIrLocalEye(
+      cv,
+      crop,
+      cropWidth,
+      cropHeight,
+      0.85,
+      true
+    )
+    if (prepared) {
+      const localPose: Ellipse = {
+        ...pose,
+        center: [pose.center[0] - left, pose.center[1] - top],
+      }
+      const patchFit = trackPupilRim(
+        cv,
+        prepared,
+        cropWidth,
+        cropHeight,
+        localPose,
+        anchor,
+        true,
+        null,
+        null,
+        1.7
+      )
+      if (patchFit) {
+        const toFrame = ([x, y]: Point): Point => [x + left, y + top]
+        fitted = {
+          ...patchFit,
+          ellipse: {
+            ...patchFit.ellipse,
+            center: toFrame(patchFit.ellipse.center),
+          },
+          points: patchFit.points.map(toFrame),
+          refined: patchFit.refined.map(toFrame),
+        }
+      }
+    }
+  }
+  if (!fitted) {
+    return null
+  }
+  const ellipse = fitted.ellipse
+  if (
+    Math.hypot(
+      ellipse.center[0] - previous.center[0],
+      ellipse.center[1] - previous.center[1]
+    ) >
+      previous.major * 0.9 ||
+    ellipse.major < previous.major * 0.8 ||
+    ellipse.major > previous.major * 1.2 ||
+    ellipse.minor < previous.minor * 0.72 ||
+    ellipse.minor > previous.minor * 1.22 ||
+    !compatiblePupilScale(ellipse, anchor, true)
+  ) {
+    return null
+  }
+  // Verify contrast and rim coverage on the unfiltered pixels.
+  const appearance = pupilContrast(gray, width, height, ellipse)
+  if (
+    appearance.contrast < 9 ||
+    appearance.homogeneity < 0.72 ||
+    appearance.coreCutoff !== null ||
+    Math.abs(appearance.interior - pupilIntensity) > 14
+  ) {
+    return null
+  }
+  const rim = boundaryEvidence(
+    gray,
+    width,
+    height,
+    ellipse,
+    appearance.reflectionLimit,
+    2.5
+  )
+  return rim.support >= 0.7 && rim.contrast >= 8 ? fitted : null
+}
+/** Estimate the orientation of a foreshortened pupil before measuring its rim. */
+function localPupilShape(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  seed: Ellipse
+): Ellipse | null {
+  const [cx, cy] = seed.center
+  const radius = seed.major
+  const inside: number[] = []
+  const outside: number[] = []
+  for (let i = 0; i < rimDirections.length; i += 8) {
+    const [x, y] = rimDirections[i]
+    const inner = sampleGray(
+      gray,
+      width,
+      height,
+      cx + x * radius * 0.28,
+      cy + y * radius * 0.28
+    )
+    const outer = sampleGray(
+      gray,
+      width,
+      height,
+      cx + x * radius * 1.2,
+      cy + y * radius * 1.2
+    )
+    if (inner !== null && outer !== null) {
+      inside.push(inner)
+      outside.push(outer)
+    }
+  }
+  if (inside.length < 6) {
+    return null
+  }
+  inside.sort((a, b) => a - b)
+  outside.sort((a, b) => a - b)
+  const core = inside[2]
+  const surround = outside[Math.floor(outside.length / 2)]
+  if (surround - core < 8) {
+    return null
+  }
+  const cutoff = (core + surround) / 2
+  const limit = Math.floor(radius)
+  let weight = 0
+  let sx = 0
+  let sy = 0
+  let xx = 0
+  let xy = 0
+  let yy = 0
+  for (let y = -limit; y <= limit; y++) {
+    for (let x = -limit; x <= limit; x++) {
+      if (x * x + y * y > radius * radius) {
+        continue
+      }
+      const w = Math.min(8, cutoff - gray[(cy + y) * width + cx + x])
+      if (w <= 0) {
+        continue
+      }
+      weight += w
+      sx += x * w
+      sy += y * w
+      xx += x * x * w
+      xy += x * y * w
+      yy += y * y * w
+    }
+  }
+  if (!weight) {
+    return null
+  }
+  sx /= weight
+  sy /= weight
+  xx = xx / weight - sx * sx
+  xy = xy / weight - sx * sy
+  yy = yy / weight - sy * sy
+  const spread = Math.hypot(xx - yy, 2 * xy)
+  return {
+    center: [cx + sx, cy + sy],
+    major: Math.sqrt(2 * (xx + yy + spread)),
+    minor: Math.sqrt(2 * Math.max(0, xx + yy - spread)),
+    angle: Math.atan2(2 * xy, xx - yy) / 2,
+    confidence: 0,
+  }
+}
+function copyPupilPatch(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  center: Point,
+  radius: number,
+  sampleRed?: PupilDetectionOptions["sampleRed"]
+) {
+  const x = Math.round(center[0])
+  const y = Math.round(center[1])
+  const left = Math.max(0, x - radius)
+  const top = Math.max(0, y - radius)
+  const cropWidth = Math.min(width, x + radius) - left
+  const cropHeight = Math.min(height, y + radius) - top
+  const crop = new Uint8Array(cropWidth * cropHeight)
+  for (let row = 0; row < cropHeight; row++) {
+    if (sampleRed) {
+      for (let col = 0; col < cropWidth; col++) {
+        crop[row * cropWidth + col] = Math.min(
+          255,
+          1.2 * sampleRed(left + col, top + row)
+        )
+      }
+    } else {
+      const start = (top + row) * width + left
+      crop.set(gray.subarray(start, start + cropWidth), row * cropWidth)
+    }
+  }
+  return { crop, cropWidth, cropHeight, left, top }
+}
+/** Fit in a small, contrast-corrected patch and verify the ellipse on the original image. */
+function recoverLocalIlluminationPupil(
+  cv: CV,
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  seed: Ellipse,
+  anchor: Ellipse,
+  maxRadius: number,
+  { sampleRed, unevenLight }: LocalPupilRecoveryOptions = {}
+): PupilCandidate | null {
+  const [x, y] = seed.center
+  const { crop, cropWidth, cropHeight, left, top } = copyPupilPatch(
+    gray,
+    width,
+    height,
+    seed.center,
+    Math.ceil(seed.major * (unevenLight ? 1.8 : 1.5)),
+    sampleRed
+  )
+  const prepared = sampleRed
+    ? crop
+    : prepareIrLocalEye(cv, crop, cropWidth, cropHeight, 0.85, true)
+  if (!prepared) {
+    return null
+  }
+  const measured = detectSpatialPupil(cv, prepared, cropWidth, cropHeight, 0, {
+    thresholdMode: "auto",
+    // Anatomical bounds also prevent a second local recovery inside this patch.
+    expectedCenter: [x - left, y - top],
+    centerRadius: seed.major * (unevenLight ? 0.72 : 0.7),
+    minRadius: anchor.major * 0.6,
+    maxRadius: Math.min(
+      maxRadius * 1.15,
+      unevenLight ? anchor.major * 1.35 : seed.major * 1.3,
+      anchor.major * 1.4
+    ),
+    includePreviewMasks: false,
+  })
+  if (!measured.ellipse || measured.ellipse.confidence < 0.84) {
+    return null
+  }
+  const toFrame = ([px, py]: Point): Point => [px + left, py + top]
+  const ellipse = {
+    ...measured.ellipse,
+    center: toFrame(measured.ellipse.center),
+  }
+  if (
+    ellipse.major < anchor.major * 0.6 ||
+    !compatiblePupilScale(ellipse, anchor, true)
+  ) {
+    return null
+  }
+  const appearance = pupilContrast(gray, width, height, ellipse)
+  if (unevenLight) {
+    // Lighting correction can turn a lid or glint into a plausible contour.
+    // Require a substantial dark core and distributed support on raw pixels.
+    if (
+      appearance.interior < dimPupilIntensityLimit ||
+      appearance.contrast < 18 ||
+      appearance.homogeneity < 0.6 ||
+      appearance.coreCutoff !== null ||
+      ellipse.minor < Math.max(0.5 * ellipse.major, 0.65 * anchor.minor) ||
+      ellipse.major < anchor.major * 0.75
+    ) {
+      return null
+    }
+    const narrow = boundaryEvidence(
+      gray,
+      width,
+      height,
+      ellipse,
+      appearance.reflectionLimit,
+      1,
+      3
+    )
+    const rim = boundaryEvidence(
+      gray,
+      width,
+      height,
+      ellipse,
+      appearance.reflectionLimit,
+      2.5,
+      5
+    )
+    if (narrow.support < 0.68 || rim.support < 0.75 || rim.contrast < 12) {
+      return null
+    }
+    const recentFit = unevenLight.recent
+    const continuesStrongRim =
+      recentFit &&
+      Math.hypot(
+        recentFit.center[0] - ellipse.center[0],
+        recentFit.center[1] - ellipse.center[1]
+      ) <=
+        recentFit.major * 0.75 &&
+      narrow.support >= 0.8 &&
+      rim.support >= 0.85
+    // A distant patch must have a corneal cue as well as a measured rim.
+    // Reflections only corroborate a candidate that passed the raw rim checks.
+    if (
+      !continuesStrongRim &&
+      nearbyReflectionSupport(
+        gray,
+        width,
+        height,
+        ellipse,
+        Math.max(appearance.reflectionLimit, appearance.interior + 35)
+      ) < 0.42
+    ) {
+      return null
+    }
+    ellipse.confidence = Math.min(ellipse.confidence, 0.66 + 0.3 * rim.support)
+    return {
+      ellipse,
+      points: measured.contour.map(toFrame),
+      refined: measured.refined.map(toFrame),
+      index: 0,
+      score: narrow.support * rim.support * Math.min(25, appearance.contrast),
+    }
+  }
+  if (
+    appearance.contrast < (sampleRed ? 8 : 10) ||
+    appearance.interior > (sampleRed ? 32 : dimPupilIntensityLimit) ||
+    appearance.homogeneity < 0.65 ||
+    appearance.coreCutoff !== null
+  ) {
+    return null
+  }
+  const minimumRimSupport = Math.max(
+    sampleRed ? 0.49 : 0.58,
+    (sampleRed ? 6 : 9.5) / appearance.contrast
+  )
+  let rim = boundaryEvidence(
+    gray,
+    width,
+    height,
+    ellipse,
+    appearance.reflectionLimit,
+    1.7
+  )
+  if (
+    sampleRed &&
+    (rim.support < minimumRimSupport || rim.contrast < 8) &&
+    boundaryEvidence(
+      prepared,
+      cropWidth,
+      cropHeight,
+      measured.ellipse,
+      Infinity,
+      1.7
+    ).support >= 0.75
+  ) {
+    // A clear red rim can coincide with a softer transition in luminance.
+    rim = boundaryEvidence(
+      gray,
+      width,
+      height,
+      ellipse,
+      appearance.reflectionLimit,
+      2.5
+    )
+  }
+  if (rim.support < minimumRimSupport || rim.contrast < 8) {
+    return null
+  }
+  ellipse.confidence = Math.min(ellipse.confidence, 0.7 + 0.25 * rim.support)
+  return {
+    ellipse,
+    points: measured.contour.map(toFrame),
+    refined: measured.refined.map(toFrame),
+    index: 0,
+    score: rim.support * Math.min(appearance.contrast, 28),
+  }
+}
+/** Recover a glare-split pupil using outward edges around its remembered scale. */
+function recoverAnchoredPupilRim(
+  cv: CV,
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  seed: Ellipse,
+  anchor: Ellipse
+): PupilCandidate | null {
+  const angle =
+    localPupilShape(gray, width, height, seed)?.angle ?? anchor.angle
+  const shift = anchor.major * 0.22
+  const offsets = [0, -shift, shift]
+  let pose: Ellipse | null = null
+  let poseScore = 0
+  // Thresholds can split the pupil at a reflection. Shortlist a pose from
+  // outward edge samples within one pupil-sized neighborhood instead.
+  for (const scale of [1, 0.82, 1.17]) {
+    const major = anchor.major * scale
+    for (const minor of [anchor.minor * scale, major * 0.55]) {
+      for (const dx of offsets) {
+        for (const dy of offsets) {
+          const ellipse: Ellipse = {
+            center: [seed.center[0] + dx, seed.center[1] + dy],
+            major,
+            minor,
+            angle,
+            confidence: 0,
+          }
+          const wide = boundaryEvidence(
+            gray,
+            width,
+            height,
+            ellipse,
+            Infinity,
+            2.3,
+            4
+          )
+          if (wide.support < 0.72 || wide.contrast < 9) {
+            continue
+          }
+          const narrow = boundaryEvidence(
+            gray,
+            width,
+            height,
+            ellipse,
+            Infinity,
+            1,
+            3
+          )
+          const score =
+            narrow.support * wide.support * Math.min(15, wide.contrast)
+          if (score > poseScore) {
+            pose = ellipse
+            poseScore = score
+          }
+        }
+      }
+    }
+  }
+  if (!pose) {
+    return null
+  }
+  const measured = trackPupilRim(
+    cv,
+    gray,
+    width,
+    height,
+    pose,
+    anchor,
+    true,
+    null,
+    null,
+    1.7
+  )
+  // Prefer observed axes, but keep the verified pose when a glint breaks the
+  // edge fit into a fragment. Only a complete fit can update shape history.
+  const hypotheses = measured ? [measured.ellipse, pose] : [pose]
+  for (const ellipse of hypotheses) {
+    if (
+      ellipse.major < anchor.major * 0.78 ||
+      ellipse.major > anchor.major * 1.25 ||
+      ellipse.minor < Math.max(ellipse.major * 0.43, anchor.minor * 0.6)
+    ) {
+      continue
+    }
+    const appearance = pupilContrast(gray, width, height, ellipse)
+    if (
+      appearance.contrast < 14 ||
+      appearance.homogeneity < 0.6 ||
+      appearance.coreCutoff !== null
+    ) {
+      continue
+    }
+    const points: Point[] = []
+    const wide = boundaryEvidence(
+      gray,
+      width,
+      height,
+      ellipse,
+      appearance.reflectionLimit,
+      2.5,
+      5
+    )
+    const narrow = boundaryEvidence(
+      gray,
+      width,
+      height,
+      ellipse,
+      appearance.reflectionLimit,
+      1,
+      3,
+      points
+    )
+    if (wide.support < 0.79 || wide.contrast < 10 || narrow.support < 0.65) {
+      continue
+    }
+    const completeRim =
+      narrow.support >= 0.88 && wide.support >= 0.9 && wide.contrast >= 15
+    const reflection = nearbyReflectionSupport(
+      gray,
+      width,
+      height,
+      ellipse,
+      Math.max(appearance.reflectionLimit, appearance.interior + 35)
+    )
+    const shapeObserved =
+      ellipse === measured?.ellipse && measured.shapeObserved !== false
+    if (
+      ((!shapeObserved || !completeRim) && reflection < 0.48) ||
+      (appearance.homogeneity < 0.64 &&
+        (reflection < 0.65 || narrow.support < 0.8))
+    ) {
+      continue
+    }
+    return {
+      ellipse: {
+        ...ellipse,
+        confidence: shapeObserved ? 0.66 + 0.3 * wide.support : 0.84,
+      },
+      points: shapeObserved ? measured.points : points,
+      refined: shapeObserved ? measured.refined : points,
+      shapeObserved,
+      index: 0,
+      score:
+        narrow.support *
+        wide.support *
+        Math.min(24, appearance.contrast) *
+        (1 + 0.3 * reflection),
+    }
+  }
+  return null
+}
+
+/** Recover a recent rim from current red pixels when luminance masks lose its shape. */
+function recoverRecentRedRim(
+  cv: CV,
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  previous: Ellipse,
+  sampleRed: NonNullable<PupilDetectionOptions["sampleRed"]>
+): PupilCandidate | null {
+  const { crop, cropWidth, cropHeight, left, top } = copyPupilPatch(
+    gray,
+    width,
+    height,
+    previous.center,
+    Math.ceil(previous.major * 1.6),
+    sampleRed
+  )
+  const local: Ellipse = {
+    ...previous,
+    center: [previous.center[0] - left, previous.center[1] - top],
+  }
+  const fit = trackPupilRim(
+    cv,
+    crop,
+    cropWidth,
+    cropHeight,
+    local,
+    local,
+    true,
+    null,
+    null,
+    1.7
+  )
+  if (
+    !fit ||
+    fit.ellipse.confidence < (fit.shapeObserved === false ? 0.78 : 0.84)
+  ) {
+    return null
+  }
+  const toFrame = ([x, y]: Point): Point => [x + left, y + top]
+  const ellipse = { ...fit.ellipse, center: toFrame(fit.ellipse.center) }
+  if (
+    ellipse.major < previous.major * 0.8 ||
+    Math.hypot(
+      ellipse.center[0] - previous.center[0],
+      ellipse.center[1] - previous.center[1]
+    ) >
+      previous.major * 0.5
+  ) {
+    return null
+  }
+  const appearance = pupilContrast(gray, width, height, ellipse)
+  if (
+    appearance.contrast < 8 ||
+    appearance.interior > 32 ||
+    appearance.homogeneity < 0.65 ||
+    appearance.coreCutoff !== null
+  ) {
+    return null
+  }
+  const rim = boundaryEvidence(
+    gray,
+    width,
+    height,
+    ellipse,
+    appearance.reflectionLimit,
+    2.5
+  )
+  const redRim = boundaryEvidence(
+    crop,
+    cropWidth,
+    cropHeight,
+    fit.ellipse,
+    Infinity,
+    1.7
+  )
+  if (
+    rim.support < 0.58 ||
+    rim.contrast < 8 ||
+    redRim.support < 0.75 ||
+    redRim.contrast < 12
+  ) {
+    return null
+  }
+  ellipse.confidence = Math.min(
+    ellipse.confidence,
+    fit.shapeObserved === false
+      ? maxPartialConfidence
+      : 0.7 + 0.25 * rim.support
+  )
+  return {
+    ...fit,
+    ellipse,
+    points: fit.points.map(toFrame),
+    refined: fit.refined.map(toFrame),
+    score: ellipse.confidence,
+  }
+}
 function rimMask(points: Point[], width: number, height: number): Uint8Array {
   const mask = new Uint8Array(width * height)
   for (const [x, y] of points) {
@@ -1586,6 +3302,31 @@ export function detectSpatialPupil(
     return { ...result, reason: "Select a larger eye region" }
   }
   const manual = options.thresholdMode === "manual"
+  const unconstrainedAuto =
+    !manual &&
+    !options.centerRegion &&
+    options.centerRadius === undefined &&
+    options.minRadius === undefined &&
+    options.maxRadius === undefined
+  const localRecoveryAllowed = unconstrainedAuto && thresholdOffset === 0
+  const dimHistory =
+    localRecoveryAllowed &&
+    options.pupilIntensity !== undefined &&
+    options.pupilIntensity <= dimPupilIntensityLimit
+  const supportedSize = (ellipse: Ellipse, confidence = ellipse.confidence) => {
+    const anchor = options.trackingAnchor
+    // A dark lid can merge with the pupil at a corner. Require strong current
+    // evidence before accepting a sudden expansion beyond both known sizes.
+    return (
+      !dimHistory ||
+      !options.trackingAnchorConfirmed ||
+      !anchor ||
+      !options.previous ||
+      ellipse.major <= anchor.major * 1.3 ||
+      ellipse.major <= options.previous.major * 1.25 ||
+      confidence >= 0.88
+    )
+  }
   const partialReference =
     !manual &&
     options.trackingAnchorConfirmed &&
@@ -1715,6 +3456,7 @@ export function detectSpatialPupil(
   const withinBounds = (ellipse: Ellipse) =>
     (options.centerRegion === undefined ||
       pointInPolygon(ellipse.center, options.centerRegion)) &&
+    (options.minRadius === undefined || ellipse.major >= options.minRadius) &&
     (options.maxRadius === undefined || ellipse.major <= options.maxRadius) &&
     (options.expectedCenter === undefined ||
       options.centerRadius === undefined ||
@@ -1811,6 +3553,7 @@ export function detectSpatialPupil(
       tracked &&
       withinBounds(tracked.ellipse) &&
       compatibleScale(tracked.ellipse) &&
+      supportedSize(tracked.ellipse) &&
       (tracked.shapeObserved !== false || canRetainShape)
     ) {
       const appearance = pupilContrast(gray, width, height, tracked.ellipse)
@@ -1840,6 +3583,320 @@ export function detectSpatialPupil(
         weakTracked = tracked
       }
     }
+  }
+  // A complete recent low-contrast rim can avoid the global threshold search.
+  // This opt-in leaves remote and manual tracker behavior unchanged.
+  if (options.lowLightTracking && recent && unconstrainedAuto) {
+    const denoised = recoverDenoisedPupil(
+      cv,
+      gray,
+      width,
+      height,
+      options,
+      true
+    )
+    if (
+      denoised &&
+      withinBounds(denoised.ellipse) &&
+      compatibleScale(denoised.ellipse) &&
+      supportedSize(denoised.ellipse)
+    ) {
+      const found = trackedResult(denoised)
+      found.previews[0].label = "Denoised rim"
+      return found
+    }
+  }
+  const regionSize = Math.min(width, height)
+  // Cropping reduces the pixels searched while a confirmed pupil keeps its
+  // pixel size. Leave room around the fitted rim even in a tight region.
+  const frameSize = Math.min(
+    options.frameShortSide ?? regionSize,
+    regionSize * 2
+  )
+  const pupilIntensity = options.pupilIntensity ?? Infinity
+  const grayCropRecovery =
+    dimHistory &&
+    pupilIntensity > darkChannelRecoveryLimit &&
+    options.trackingAnchorConfirmed &&
+    (options.trackingAnchor?.major ?? 0) > regionSize * 0.086 &&
+    frameSize > regionSize
+  const recoverySize =
+    grayCropRecovery ||
+    (dimHistory &&
+      options.trackingAnchorConfirmed &&
+      options.sampleRed &&
+      pupilIntensity <= darkChannelRecoveryLimit)
+      ? frameSize
+      : regionSize
+  const maxLocalRadius = recoverySize * 0.086
+  const recoverLocalPupil = (): Detection | null => {
+    if (!localRecoveryAllowed) {
+      return null
+    }
+    const anchor = options.trackingAnchorConfirmed
+      ? options.trackingAnchor
+      : null
+    if (anchor && anchor.major > maxLocalRadius) {
+      return null
+    }
+    const reference =
+      dimHistory && options.previous && (options.previousAgeMs ?? 0) <= 300
+        ? options.previous
+        : null
+    const supportedLocation = (ellipse: Ellipse) => {
+      // A track returning after a gap cannot learn a substantially larger
+      // shape from the weak local-contrast search. Lids can have a smooth rim.
+      if (
+        options.lowLightTracking &&
+        anchor &&
+        !recent &&
+        (ellipse.major > anchor.major * 1.3 ||
+          ellipse.minor > anchor.minor * 1.45)
+      ) {
+        return false
+      }
+      if (grayCropRecovery && anchor) {
+        if (
+          ellipse.major < anchor.major * 0.75 ||
+          ellipse.major > anchor.major * 1.25
+        ) {
+          return false
+        }
+        // Verify a larger crop candidate on the uncorrected image to reject lids.
+        const appearance = pupilContrast(gray, width, height, ellipse)
+        if (
+          appearance.contrast < 12 ||
+          Math.abs(appearance.interior - pupilIntensity) > 24
+        ) {
+          return false
+        }
+        const rim = boundaryEvidence(
+          gray,
+          width,
+          height,
+          ellipse,
+          appearance.reflectionLimit,
+          1.7
+        )
+        if (rim.support < 0.66 || rim.contrast < 9) {
+          return false
+        }
+      }
+      if (
+        !reference ||
+        Math.hypot(
+          ellipse.center[0] - reference.center[0],
+          ellipse.center[1] - reference.center[1]
+        ) <=
+          Math.max(reference.major, anchor?.major ?? 0) * 2.5
+      ) {
+        return true
+      }
+      // After a short loss, a distant patch needs an independently strong rim.
+      // Two repeated fits can otherwise lock onto the same stationary eyelid shadow.
+      if (ellipse.confidence < 0.9) {
+        return false
+      }
+      const appearance = pupilContrast(gray, width, height, ellipse)
+      return strongPupilEvidence(
+        ellipse,
+        appearance,
+        boundaryEvidence(
+          gray,
+          width,
+          height,
+          ellipse,
+          appearance.reflectionLimit
+        )
+      )
+    }
+    const seeds = localPupilSeeds(
+      gray,
+      width,
+      height,
+      anchor,
+      recoverySize * 0.15
+    )
+    for (const seed of seeds) {
+      let measured = trackPupilRim(cv, gray, width, height, seed, seed, true)
+      if (
+        !measured ||
+        measured.shapeObserved === false ||
+        measured.ellipse.confidence < 0.84
+      ) {
+        const oriented = localPupilShape(gray, width, height, seed)
+        if (oriented) {
+          measured = trackPupilRim(
+            cv,
+            gray,
+            width,
+            height,
+            oriented,
+            oriented,
+            true,
+            null,
+            null,
+            1.7
+          )
+        }
+      }
+      if (
+        !measured ||
+        measured.shapeObserved === false ||
+        measured.ellipse.confidence < 0.84 ||
+        measured.ellipse.major > maxLocalRadius ||
+        !compatibleScale(measured.ellipse) ||
+        !supportedLocation(measured.ellipse)
+      ) {
+        continue
+      }
+      const appearance = pupilContrast(gray, width, height, measured.ellipse)
+      if (
+        appearance.contrast < 10 ||
+        appearance.contrast > 60 ||
+        appearance.interior > 145 ||
+        appearance.homogeneity < 0.65 ||
+        appearance.coreCutoff !== null ||
+        (identity &&
+          !supportedFullPupilRim(
+            gray,
+            width,
+            height,
+            measured.ellipse,
+            identity
+          ))
+      ) {
+        continue
+      }
+      result.fullShapeSearched = true
+      const found = trackedResult(measured)
+      found.previews[0].label = "Local contrast"
+      found.previews[0].method = "edges"
+      return found
+    }
+    if (anchor && dimHistory) {
+      let best: PupilCandidate | null = null
+      for (const seed of seeds.slice(0, 2)) {
+        const measured = recoverLocalIlluminationPupil(
+          cv,
+          gray,
+          width,
+          height,
+          seed,
+          anchor,
+          maxLocalRadius
+        )
+        if (
+          measured &&
+          supportedLocation(measured.ellipse) &&
+          (!best || measured.score > best.score)
+        ) {
+          best = measured
+          if (best.score >= 18) {
+            break
+          }
+        }
+      }
+      let usedRed = false
+      // Some IR cameras retain a usable pupil edge in red after luminance
+      // conversion. Try one small patch and still require a matching raw rim.
+      if (
+        !best &&
+        options.sampleRed &&
+        (options.pupilIntensity ?? 255) <= darkChannelRecoveryLimit &&
+        seeds[0]
+      ) {
+        const measured = recoverLocalIlluminationPupil(
+          cv,
+          gray,
+          width,
+          height,
+          seeds[0],
+          anchor,
+          maxLocalRadius,
+          { sampleRed: options.sampleRed }
+        )
+        if (measured && supportedLocation(measured.ellipse)) {
+          best = measured
+          usedRed = true
+        }
+      }
+      if (best) {
+        result.fullShapeSearched = true
+        const found = trackedResult(best)
+        found.previews[0].label = usedRed
+          ? "Red channel recovery"
+          : "Local illumination"
+        found.previews[0].method = "edges"
+        return found
+      }
+    }
+    if (options.lowLightTracking && anchor && !dimHistory) {
+      let best: PupilCandidate | null = null
+      for (const seed of seeds.slice(0, 2)) {
+        const appearance = pupilContrast(gray, width, height, seed)
+        if (
+          appearance.contrast < 14 ||
+          appearance.interior < dimPupilIntensityLimit
+        ) {
+          continue
+        }
+        const measured = recoverLocalIlluminationPupil(
+          cv,
+          gray,
+          width,
+          height,
+          seed,
+          anchor,
+          maxLocalRadius,
+          { unevenLight: { recent } }
+        )
+        if (measured && (!best || measured.score > best.score)) {
+          best = measured
+        }
+      }
+      if (best) {
+        const found = trackedResult(best)
+        found.previews[0].label = "Local illumination"
+        found.previews[0].method = "edges"
+        return found
+      }
+    }
+    if (
+      options.lowLightTracking &&
+      anchor &&
+      learnedIntensity !== undefined &&
+      learnedIntensity >= glareRecoveryIntensityFloor
+    ) {
+      let best: PupilCandidate | null = null
+      for (const seed of seeds.slice(0, 3)) {
+        const measured = recoverAnchoredPupilRim(
+          cv,
+          gray,
+          width,
+          height,
+          seed,
+          anchor
+        )
+        if (
+          measured &&
+          supportedLocation(measured.ellipse) &&
+          (measured.shapeObserved ||
+            !recent ||
+            (options.previousAgeMs ?? 0) > 50 ||
+            isContinuousPupil(measured.ellipse, recent, width, height)) &&
+          (!best || measured.score > best.score)
+        ) {
+          best = measured
+        }
+      }
+      if (best) {
+        const found = trackedResult(best)
+        found.previews[0].label = "Anchored rim"
+        return found
+      }
+    }
+    return null
   }
   const patch =
     partialPatch ?? darkestPatch(gray, width, height, 0, options.centerRegion)
@@ -1980,7 +4037,7 @@ export function detectSpatialPupil(
         ellipse.confidence,
         0.4 + 0.6 * boundary.support
       )
-      if (confidence < 0.65) {
+      if (confidence < 0.65 || !supportedSize(ellipse, confidence)) {
         return
       }
       // A nearby, weak oversized fit often follows the eyelid shadow. A new
@@ -2462,7 +4519,26 @@ export function detectSpatialPupil(
         currentBest()!.ellipse.confidence < 0.82)
     ) {
       let reacquireThreshold: number
-      if (estimatedThreshold !== null) {
+      let localCutoff = null
+      if (!foregroundPatch && !moved) {
+        const pupilRadius =
+          options.trackingAnchor?.major ?? Math.min(width, height) * 0.105
+        localCutoff = lowContrastCutoff(
+          gray,
+          width,
+          height,
+          patch,
+          pupilRadius * 1.35
+        )
+      }
+      if (
+        localCutoff !== null &&
+        cutoff(localCutoff + thresholdOffset) < thresholds[0]
+      ) {
+        // A dim, softly focused pupil can merge with the iris even in the
+        // strict mask. Spend the remaining pass below that cutoff instead.
+        reacquireThreshold = localCutoff + thresholdOffset
+      } else if (estimatedThreshold !== null) {
         const thresholdIndex =
           foregroundPatch || (!moved && localCandidate) ? 2 : 0
         reacquireThreshold = globalThresholds[thresholdIndex]
@@ -2543,13 +4619,22 @@ export function detectSpatialPupil(
         weakTracked.ellipse.confidence < maxPartialConfidence) &&
       (!currentBest() || currentBest()!.ellipse.confidence < 0.72)
     ) {
+      const reference = (recent ?? partialReference)!
+      const anchor = options.trackingAnchor ?? reference
+      // A partial arc can move the pupil. Let a measured full rim resize it
+      // so repeated relocations cannot compound a scale hypothesis.
+      const maxInferredRadius =
+        options.lowLightTracking &&
+        (learnedIntensity ?? 0) >= glareRecoveryIntensityFloor
+          ? Math.max(reference.major, anchor.major) * 1.05
+          : Infinity
       const relocated = relocatePupilRim(
         cv,
         gray,
         width,
         height,
-        (recent ?? partialReference)!,
-        options.trackingAnchor ?? (recent ?? partialReference)!,
+        reference,
+        anchor,
         patch,
         identity,
         !!identity && weakTracked?.shapeObserved === false
@@ -2558,11 +4643,13 @@ export function detectSpatialPupil(
         relocated &&
         withinBounds(relocated.ellipse) &&
         compatibleScale(relocated.ellipse) &&
+        supportedSize(relocated.ellipse) &&
         compatibleAppearance(
           relocated.ellipse,
           pupilContrast(gray, width, height, relocated.ellipse)
         ) &&
-        (relocated.shapeObserved !== false || canRetainShape)
+        (relocated.shapeObserved !== false ||
+          (canRetainShape && relocated.ellipse.major <= maxInferredRadius))
       ) {
         return trackedResult(relocated)
       }
@@ -2590,6 +4677,222 @@ export function detectSpatialPupil(
       recoverBestProposal()
     }
     const winner = currentBest()
+    const acceptable = (
+      candidate: PupilCandidate | null
+    ): candidate is PupilCandidate =>
+      candidate !== null &&
+      candidate.ellipse.confidence >=
+        (options.previous &&
+        isContinuousPupil(candidate.ellipse, options.previous, width, height)
+          ? 0.72
+          : 0.82)
+    let competing: Ellipse | null = null
+    if (acceptable(winner)) {
+      competing = winner.ellipse
+    } else if (acceptable(weakTracked)) {
+      competing = weakTracked.ellipse
+    }
+    if (
+      options.lowLightTracking &&
+      !competing &&
+      recent &&
+      !identity &&
+      options.trackingAnchorConfirmed &&
+      options.trackingAnchor &&
+      learnedIntensity !== undefined &&
+      learnedIntensity < 80
+    ) {
+      const lowLight = recoverLowLightPupilRim(
+        cv,
+        gray,
+        width,
+        height,
+        recent,
+        options.trackingAnchor,
+        learnedIntensity
+      )
+      if (
+        lowLight &&
+        withinBounds(lowLight.ellipse) &&
+        compatibleScale(lowLight.ellipse) &&
+        supportedSize(lowLight.ellipse)
+      ) {
+        const found = trackedResult(lowLight)
+        found.previews[0].label = "Low-light rim"
+        return found
+      }
+    }
+    let measuredRecovery: PupilCandidate | null | undefined
+    if (options.lowLightTracking && unconstrainedAuto && !competing) {
+      measuredRecovery = recoverDenoisedPupil(cv, gray, width, height, options)
+      // Prefer a complete measured rim to the coarse shape hypotheses below.
+      // Cache the attempt so a weak/partial result is considered only once.
+      if (
+        measuredRecovery &&
+        measuredRecovery.shapeObserved !== false &&
+        measuredRecovery.ellipse.confidence >= 0.85 &&
+        withinBounds(measuredRecovery.ellipse) &&
+        compatibleScale(measuredRecovery.ellipse) &&
+        supportedSize(measuredRecovery.ellipse)
+      ) {
+        const found = trackedResult(measuredRecovery)
+        found.previews[0].label = "Denoised rim"
+        return found
+      }
+    }
+    const expandsInPlace =
+      recent &&
+      competing &&
+      Math.hypot(
+        competing.center[0] - recent.center[0],
+        competing.center[1] - recent.center[1]
+      ) <=
+        recent.minor * 0.75 &&
+      (competing.major > recent.major * 1.22 ||
+        competing.minor > recent.minor * 1.22)
+    // A soft rim can disappear from the threshold masks or merge with the
+    // lid. Try one local profile, and require better coverage to replace a fit.
+    if (
+      recent &&
+      !identity &&
+      (!competing || expandsInPlace) &&
+      options.trackingAnchorConfirmed &&
+      options.trackingAnchor &&
+      learnedIntensity !== undefined &&
+      (options.previousAgeMs ?? 0) <= 100
+    ) {
+      const softRim = trackSoftPupilRim(
+        cv,
+        gray,
+        width,
+        height,
+        recent,
+        options.trackingAnchor,
+        learnedIntensity,
+        competing
+      )
+      if (
+        softRim &&
+        withinBounds(softRim.ellipse) &&
+        compatibleScale(softRim.ellipse) &&
+        supportedSize(softRim.ellipse)
+      ) {
+        const found = trackedResult(softRim)
+        found.previews[0].label = "Soft tracked rim"
+        return found
+      }
+    }
+    // During acquisition a large, elongated lens shadow can win the global masks.
+    const largeUnconfirmedFit =
+      winner &&
+      !options.trackingAnchorConfirmed &&
+      winner.ellipse.major > Math.min(width, height) * 0.15 &&
+      winner.ellipse.minor / winner.ellipse.major < 0.55 &&
+      winner.ellipse.confidence < 0.9
+    if (
+      (!acceptable(winner) && !acceptable(weakTracked)) ||
+      largeUnconfirmedFit
+    ) {
+      if (options.lowLightTracking && unconstrainedAuto) {
+        const occluded = recoverGlareOccludedPupil(
+          cv,
+          gray,
+          width,
+          height,
+          options
+        )
+        if (
+          occluded &&
+          withinBounds(occluded.ellipse) &&
+          compatibleScale(occluded.ellipse)
+        ) {
+          const found = trackedResult(occluded)
+          found.previews[0].label = "Glare-occluded rim"
+          return found
+        }
+      }
+      const recovered = recoverLocalPupil()
+      if (recovered) {
+        return recovered
+      }
+      const anchor = options.trackingAnchor
+      if (
+        unconstrainedAuto &&
+        options.trackingAnchorConfirmed &&
+        anchor &&
+        frameSize > regionSize &&
+        learnedIntensity !== undefined
+      ) {
+        if (
+          anchor.major > regionSize * 0.086 &&
+          learnedIntensity > darkChannelRecoveryLimit &&
+          learnedIntensity <= softRimIntensityLimit
+        ) {
+          const softRim = recoverSoftPupilRim(
+            cv,
+            gray,
+            width,
+            height,
+            anchor,
+            learnedIntensity,
+            recent
+          )
+          if (softRim) {
+            const found = trackedResult(softRim)
+            found.previews[0].label = "Soft rim recovery"
+            return found
+          }
+        }
+        if (recent) {
+          const faintRim = recoverFaintTrackedRim(
+            cv,
+            gray,
+            width,
+            height,
+            recent,
+            anchor,
+            learnedIntensity
+          )
+          if (faintRim) {
+            const found = trackedResult(faintRim)
+            found.previews[0].label = "Faint tracked rim"
+            return found
+          }
+        }
+      }
+      // Restrict a partial red-rim measurement to a recently observed shape.
+      const { sampleRed, trackingAnchor, pupilIntensity, previousShapeAgeMs } =
+        options
+      if (
+        dimHistory &&
+        sampleRed &&
+        (pupilIntensity ?? Infinity) <= darkChannelRecoveryLimit &&
+        recent &&
+        options.trackingAnchorConfirmed &&
+        trackingAnchor &&
+        trackingAnchor.major <= maxLocalRadius &&
+        (previousShapeAgeMs ?? Infinity) <= 100
+      ) {
+        const rim = recoverRecentRedRim(
+          cv,
+          gray,
+          width,
+          height,
+          recent,
+          sampleRed
+        )
+        if (
+          rim &&
+          withinBounds(rim.ellipse) &&
+          compatibleScale(rim.ellipse) &&
+          supportedSize(rim.ellipse)
+        ) {
+          const found = trackedResult(rim)
+          found.previews[0].label = "Red rim recovery"
+          return found
+        }
+      }
+    }
     if (
       weakTracked?.shapeObserved === false &&
       (identity || options.trackingAnchorConfirmed)
@@ -2650,6 +4953,22 @@ export function detectSpatialPupil(
       result.reason =
         winner.ellipse.confidence >= 0.82 ? "Pupil found" : "Pupil fit is weak"
     } else {
+      if (options.lowLightTracking && unconstrainedAuto) {
+        const denoised =
+          measuredRecovery === undefined
+            ? recoverDenoisedPupil(cv, gray, width, height, options)
+            : measuredRecovery
+        if (
+          denoised &&
+          withinBounds(denoised.ellipse) &&
+          compatibleScale(denoised.ellipse) &&
+          supportedSize(denoised.ellipse)
+        ) {
+          const found = trackedResult(denoised)
+          found.previews[0].label = "Denoised rim"
+          return found
+        }
+      }
       const previous = options.previousSelected
       result.selected =
         previous !== undefined &&

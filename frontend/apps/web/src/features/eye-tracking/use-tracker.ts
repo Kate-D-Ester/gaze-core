@@ -22,6 +22,7 @@ import { useTrackerWorker } from "./use-tracker-worker"
 import type {
   TrackerController,
   ExcludedDeviceIds,
+  SavedEyeSetup,
   TrackerRuntimeState,
   TrackerSource,
 } from "./use-tracker.types"
@@ -43,6 +44,17 @@ export const DEFAULT_SETTINGS: FrameSettings = {
   locked: false,
 }
 const DEFAULT_DIMENSIONS: FrameDimensions = { width: 640, height: 480 }
+function processingDimensions(
+  input: FrameDimensions,
+  transform: CameraTransform
+) {
+  const rotated = cameraFrameGeometry(input.width, input.height, transform)
+  const scale = Math.min(640 / rotated.width, 480 / rotated.height, 1)
+  return {
+    width: Math.max(2, Math.round(rotated.width * scale)),
+    height: Math.max(2, Math.round(rotated.height * scale)),
+  }
+}
 function defaultSettingsFor(
   format: FrameSettings["format"],
   dimensions: FrameDimensions
@@ -182,6 +194,7 @@ export function useTracker(
       c.sampleTarget = null
       if (!preserveModel) {
         c.settings = { ...c.settings, locked: false }
+        c.restoredModel = undefined
       }
       setSettings(c.settings)
       if (sourceCanvas.current) {
@@ -231,6 +244,9 @@ export function useTracker(
         ...nextSettings,
         ...(invalidate ? { locked: false } : {}),
       }
+      if (!c.settings.locked) {
+        c.restoredModel = undefined
+      }
       if (changingFormat) {
         preferencesRef.current = saveTrackerPreferences(
           preferencesRef.current,
@@ -258,14 +274,10 @@ export function useTracker(
         video?.videoWidth ?? frameSize?.width ?? DEFAULT_DIMENSIONS.width
       const inputHeight =
         video?.videoHeight ?? frameSize?.height ?? DEFAULT_DIMENSIONS.height
-      const rotated = cameraFrameGeometry(inputWidth, inputHeight, c.transform)
-      const scale = Math.min(
-        DEFAULT_DIMENSIONS.width / rotated.width,
-        DEFAULT_DIMENSIONS.height / rotated.height,
-        1
+      const { width, height } = processingDimensions(
+        { width: inputWidth, height: inputHeight },
+        c.transform
       )
-      const width = Math.max(2, Math.round(rotated.width * scale))
-      const height = Math.max(2, Math.round(rotated.height * scale))
       const sameSource =
         previousSource?.kind === next.kind &&
         (next.kind === "camera"
@@ -280,6 +292,7 @@ export function useTracker(
         height === dimensionsRef.current.height
       c.inputDimensions = { width: inputWidth, height: inputHeight }
       if (!preserveModel) {
+        c.restoredModel = undefined
         if (c.settings.locked) {
           c.generation++
         }
@@ -311,7 +324,11 @@ export function useTracker(
     []
   )
   const startCamera = useCallback(
-    async (deviceId: string, excludedDeviceId?: ExcludedDeviceIds) => {
+    async (
+      deviceId: string,
+      excludedDeviceId?: ExcludedDeviceIds,
+      captureSize?: FrameDimensions
+    ) => {
       const previousSource = control.current.source
       const reconnecting =
         previousSource?.kind === "camera" &&
@@ -330,8 +347,12 @@ export function useTracker(
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-            width: { ideal: DEFAULT_DIMENSIONS.width },
-            height: { ideal: DEFAULT_DIMENSIONS.height },
+            width: captureSize
+              ? { exact: captureSize.width }
+              : { ideal: DEFAULT_DIMENSIONS.width },
+            height: captureSize
+              ? { exact: captureSize.height }
+              : { ideal: DEFAULT_DIMENSIONS.height },
           },
           audio: false,
         })
@@ -350,7 +371,9 @@ export function useTracker(
           )
         }
         const track = stream.getVideoTracks()[0]
-        await restoreCameraResolution(track)
+        if (!captureSize) {
+          await restoreCameraResolution(track)
+        }
         if (generation !== c.sourceEpoch) {
           return
         }
@@ -484,16 +507,7 @@ export function useTracker(
       c.transform = next
       saveCameraTransform(role, next)
       setTransformState(next)
-      const rotated = cameraFrameGeometry(
-        c.inputDimensions.width,
-        c.inputDimensions.height,
-        next
-      )
-      const scale = Math.min(640 / rotated.width, 480 / rotated.height, 1)
-      const size = {
-        width: Math.max(2, Math.round(rotated.width * scale)),
-        height: Math.max(2, Math.round(rotated.height * scale)),
-      }
+      const size = processingDimensions(c.inputDimensions, next)
       dimensionsRef.current = size
       setDimensions(size)
       if (sourceCanvas.current) {
@@ -507,12 +521,39 @@ export function useTracker(
         locked: false,
       }
       c.generation++
+      c.restoredModel = undefined
       c.lastNetworkSequence = -1
       c.lastVideoTime = -1
       setSettings(c.settings)
       clearFrame()
     },
     [clearFrame, role]
+  )
+  const getSource = useCallback(() => control.current.source, [])
+  const restoreEyeSetup = useCallback(
+    (setup: SavedEyeSetup) => {
+      const c = control.current
+      const size = processingDimensions(c.inputDimensions, setup.transform)
+      if (
+        !c.source ||
+        c.inputDimensions.width !== setup.captureSize.width ||
+        c.inputDimensions.height !== setup.captureSize.height ||
+        size.width !== setup.frameDimensions.width ||
+        size.height !== setup.frameDimensions.height
+      ) {
+        return false
+      }
+      setTransform(setup.transform)
+      c.settings = { ...structuredClone(setup.settings), locked: true }
+      c.restoredModel = structuredClone(setup.model)
+      c.generation++
+      c.lastNetworkSequence = -1
+      c.lastVideoTime = -1
+      clearFrame()
+      setSettings(c.settings)
+      return true
+    },
+    [clearFrame, setTransform]
   )
   const startVideo = useCallback(
     async (file: File) => {
@@ -578,6 +619,8 @@ export function useTracker(
     dimensions,
     settings,
     configure,
+    restoreEyeSetup,
+    getSource,
     frame,
     latest,
     source,

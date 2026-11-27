@@ -35,7 +35,16 @@ export function fitOnePointCalibration(
   ) {
     return null
   }
-  const mapped = previous && mapSceneGaze(previous, hold.feature)
+  const mapped =
+    previous &&
+    mapSceneGaze(
+      previous,
+      hold.feature,
+      hold.secondEye,
+      pair.rays,
+      pair.width,
+      pair.height
+    )
   if (previous && mapped) {
     return {
       calibration: {
@@ -46,6 +55,9 @@ export function fitOnePointCalibration(
       },
       offset: [hold.target[0] - mapped[0], hold.target[1] - mapped[1]],
     }
+  }
+  if (previous?.binocular) {
+    return null
   }
   // A nominal 90° horizontal pinhole projection supplies a shape, not a
   // measured camera-to-eye alignment. One fixation measures only translation.
@@ -64,6 +76,20 @@ export function fitOnePointCalibration(
         [hold.target[0], -gains[0], 0],
         [hold.target[1], 0, gains[1]],
       ],
+      ...(hold.secondEye
+        ? {
+            binocular: {
+              secondEyeAlignment: [[0, 1, 0], [0, 0, 1]],
+              coefficients: [
+                [hold.target[0], -gains[0], 0, 0, 0],
+                [hold.target[1], 0, gains[1], 0, 0],
+              ],
+              mean: [0, 0, 0, 0],
+              scale: [1, 1, 1, 1],
+              reference: { first: hold.feature, second: hold.secondEye },
+            },
+          }
+        : {}),
       crossValidationRms: null,
       maxValidationError: null,
       bounds: { min: [...hold.target], max: [...hold.target] },

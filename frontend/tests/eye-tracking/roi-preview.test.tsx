@@ -1,11 +1,14 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, mock, test } from "bun:test"
 import { GlobalRegistrator } from "../../apps/web/node_modules/@happy-dom/global-registrator"
 import { act, createElement } from "../../apps/web/node_modules/react"
 import {
   createRoot,
   type Root,
 } from "../../apps/web/node_modules/react-dom/client"
-import { EyePreview } from "../../apps/web/src/features/eye-tracking/components/eye-preview"
+import {
+  drawEyePreviewFrame,
+  EyePreview,
+} from "../../apps/web/src/features/eye-tracking/components/eye-preview"
 import {
   fitPreviewCard,
   fitPreviewFrame,
@@ -19,6 +22,7 @@ import {
 import type {
   Point,
   Rect,
+  TrackingFrame,
 } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
 import type { ManualCornerMode } from "../../apps/web/src/features/eye-tracking/components/eye-preview.types"
 
@@ -130,6 +134,68 @@ test("threshold view requests masks until the image view is selected again", asy
   await act(async () => imageButton.click())
 
   expect(thresholdViewChanges).toEqual([true, false])
+})
+test("camera view draws the stabilized outline and threshold view draws the measured outline", () => {
+  const ellipse = mock()
+  const arc = mock()
+  const canvas = document.createElement("canvas")
+  canvas.getContext = (() => ({
+    ellipse,
+    arc,
+    drawImage() {},
+    fillRect() {},
+    beginPath() {},
+    rect() {},
+    fill() {},
+    setLineDash() {},
+    strokeRect() {},
+    stroke() {},
+  })) as unknown as typeof canvas.getContext
+  const source = document.createElement("canvas")
+  const roi = { x: 10, y: 20, width: 100, height: 100 }
+  const frame: TrackingFrame = {
+    id: 1,
+    timestamp: 100,
+    width: source.width,
+    height: source.height,
+    roi,
+    detection: {
+      ellipse: {
+        center: [40, 40],
+        major: 20,
+        minor: 12,
+        angle: 0,
+        confidence: 0.9,
+      },
+      seed: null,
+      contour: [],
+      refined: [],
+      previews: [],
+      selected: -1,
+      reason: "Pupil found",
+    },
+    previewEllipse: {
+      center: [39, 40],
+      major: 19,
+      minor: 13,
+      angle: 0.1,
+      confidence: 0.9,
+    },
+    model: null,
+    gaze: null,
+    processingMs: 2,
+  }
+  drawEyePreviewFrame(canvas, source, { frame, roi, corners: null })
+  expect(ellipse.mock.calls[0].slice(0, 5)).toEqual([49, 60, 19, 13, 0.1])
+  expect(arc.mock.calls[0].slice(0, 2)).toEqual([49, 60])
+
+  drawEyePreviewFrame(canvas, source, {
+    frame,
+    roi,
+    corners: null,
+    view: "threshold",
+  })
+  expect(ellipse.mock.calls[1].slice(0, 5)).toEqual([50, 60, 20, 12, 0])
 })
 test("preview frame follows the active camera aspect ratio", async () => {
   const stage = host.querySelector(".eye-preview-stage") as HTMLDivElement

@@ -3,9 +3,9 @@ import { transformCameraPoint, type CameraTransform } from "../../vision/camera-
 import { BinocularObservationPairer } from "./observation"
 import { SceneSession, type BinocularReading, type SceneFrame } from "./web-scene-core"
 
-/** Feeds native camera observations to the unchanged web binocular scene session. */
+/** Feeds native camera observations to the shared binocular scene session. */
 export class MobileBinocularSession {
-  readonly engine = new SceneSession("hand")
+  readonly engine = new SceneSession("hand", 2_000)
   private readonly pairer = new BinocularObservationPairer()
   private sequence = 0
   private previousPair: number | null = null

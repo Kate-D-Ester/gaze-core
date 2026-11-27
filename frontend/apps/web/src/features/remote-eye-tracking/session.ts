@@ -594,13 +594,12 @@ export class RemoteSession {
         this.update({ observation: null })
       }
       const now = performance.now()
-      const mediaTime =
-        this.state.source === "video"
-          ? this.video.currentTime
-          : (metadata?.mediaTime ?? this.video.currentTime)
+      const replaying = this.state.source === "video"
+      // The playhead can differ from the actual frame PTS. A paused seek
+      // can have no frame callback, so retain the seek position in that case.
+      const mediaTime = metadata?.mediaTime ?? this.video.currentTime
       // Live streams may keep mediaTime at zero. Prefer their composition count;
       // on older WebViews use the count of displayed (not dropped) frames.
-      // Replay uses the seek position so a paused tick and its callback agree.
       const playbackQuality =
         metadata || this.state.source !== "camera"
           ? undefined
@@ -619,10 +618,13 @@ export class RemoteSession {
         presentedFrames !== undefined &&
         Number.isFinite(presentedFrames) &&
         presentedFrames >= 0
+      const advancedMediaTime = replaying
+        ? Number.isFinite(mediaTime) && mediaTime > this.lastVideoTime
+        : mediaTime !== this.lastVideoTime
       const freshFrame = hasFrameCounter
         ? (metadata !== undefined || presentedFrames > 0) &&
           presentedFrames !== this.lastPresentedFrame
-        : mediaTime !== this.lastVideoTime
+        : advancedMediaTime
       const timestamp = metadata ? videoFrameTimestamp(metadata, now) : now
       if (
         !this.busy &&

@@ -1,5 +1,6 @@
 export type Vector3 = [number, number, number]
 export type Point = [number, number]
+export const FIVE_POINT_CALIBRATION_TARGETS: readonly Point[]
 export type EyeRay = { origin: Vector3; direction: Vector3 }
 export type TrackingFrame = {
   id: number; timestamp: number
@@ -14,7 +15,7 @@ export class BinocularFrameSynchronizer {
   read(first: TrackingFrame | null, second: TrackingFrame | null, now: number): BinocularReading | null
 }
 export type SceneFrame = { id: number; timestamp: number; width: number; height: number; generation: number }
-export type SceneCollection = { complete: boolean; progress: number; hint: string; armed: boolean; canLock: boolean; status: string; samples: number; target: Point | null }
+export type SceneCollection = { complete: boolean; progress: number; hint: string; armed: boolean; canLock: boolean; status: string; samples: number; target: Point | null; holds: { region: number }[] }
 export type SceneMeasurement = { timestamp: number; eyeId: number | null; sceneId: number | null; eyeTimestamp?: number | null; sceneTimestamp?: number | null; confidence: number; position: Point | null; pixels: Point | null; valid: boolean; estimated?: boolean; preview?: boolean; reason: string; extrapolated: boolean; geometry3D?: { distanceMm: number; vergenceDegrees: number; separationMm: number; relativeDistance?: number } }
 export type SceneSnapshot = {
   binocular?: boolean; method: "hand" | "marker" | "one-point"; calibration: unknown | null
@@ -22,11 +23,12 @@ export type SceneSnapshot = {
   capture: "calibration" | "validation" | null; collection: SceneCollection | null
   distancePass?: "near" | "move-farther" | "far" | null
   depthSweep?: "ready" | "recording" | null; depthSweepSamples?: number
+  fixedDistance?: boolean
   notice: string; delayMs: number; offset: Point; measurement: SceneMeasurement | null
   fitFailure?: { retryIndex: number | null; reason: string } | null
 }
 export class SceneSession {
-  constructor(method?: "hand" | "marker" | "one-point")
+  constructor(method?: "hand" | "marker" | "one-point", eyeLossRecoveryMs?: number)
   getSnapshot(): SceneSnapshot
   restoreCalibration(profile: SceneProfile): void
   retryCalibrationPoint(): void
@@ -43,10 +45,11 @@ export class SceneSession {
   observeReference(reference: { scene: SceneFrame; position: Point | null; kind: "hand" | "marker"; reason?: string }, now: number): void
   measure(scene: SceneFrame | null, now: number): void
   checkCaptureFreshness(now: number): void
-  startCapture(mode: "calibration" | "validation"): void
+  startCapture(mode: "calibration" | "validation", options?: { fixedDistance?: boolean }): void
   cancelCapture(): void
   lockPoint(): void
   continueAtFartherDistance(): void
+  continueAtWorkingDistance(): void
   startDepthSweep(): void
   finishDepthSweep(): void
 }
@@ -56,4 +59,5 @@ export type SceneProfile = {
   setup: { trackerFormat: "spatial"; binocular: boolean; fingerprint: string; orientation: { eye: { rotation: number; mirrorX: boolean; mirrorY: boolean }; scene: { rotation: number; mirrorX: boolean; mirrorY: boolean } } }
 }
 export function isSceneCalibrationProfile(value: unknown): value is SceneProfile
+export function compactSceneCalibration(calibration: NonNullable<SceneSnapshot["calibration"]>): SceneProfile["calibration"]
 export function canUseSceneCalibration(snapshot: SceneSnapshot): boolean

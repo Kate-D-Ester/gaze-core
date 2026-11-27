@@ -34,6 +34,10 @@ class CameraRuntimeModule : Module() {
       coordinator?.discoverSources() ?: emptyList<Map<String, Any>>()
     }
 
+    AsyncFunction("acknowledgeEyeFrame") { role: String, frameId: Long ->
+      coordinator?.acknowledgeEyeFrame(role, frameId)
+    }
+
     AsyncFunction("getCameraModes") { sourceId: String ->
       coordinator?.getCameraModes(sourceId) ?: emptyList<Map<String, Any>>()
     }

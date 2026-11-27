@@ -27,6 +27,23 @@ test("head pose is interpolated at the eye-frame time, not the newest camera tim
   expect(paired?.rotation[1]).toBeCloseTo(0.04)
 })
 
+test("interpolation uses the same position units across face matrix scales", () => {
+  const left = readHeadPose(
+    [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, -3, -50, 1],
+    1,
+    1000
+  )!
+  const right = readHeadPose(
+    [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 4, -6, -100, 1],
+    2,
+    1040
+  )!
+  const paired = interpolateHeadPose([left, right], 1020, 1050)
+  expect(paired?.position).toEqual([2, -3, -50])
+  expect(paired?.timestamp).toBe(1020)
+  expect(paired?.measurement?.timestamp).toBe(1040)
+})
+
 test("missing brackets and long gaps cannot fabricate synchronized head poses", () => {
   expect(interpolateHeadPose([pose], 1040, 1050)).toBeNull()
   expect(

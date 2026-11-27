@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test"
 import { SceneSession } from "../../apps/web/src/features/scene-eye-tracking/scene-session"
 import { DEFAULT_CAMERA_TRANSFORM } from "../../apps/web/src/features/eye-tracking/camera-transform"
+import type { Point } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
+import { isSceneCalibrationProfile } from "../../apps/web/src/features/scene-eye-tracking/calibration-profile-validation"
+import { compactSceneCalibration } from "../../apps/web/src/features/scene-eye-tracking/calibration-profiles"
 import { calibrate } from "./fixtures"
 import {
   CALIBRATION_TARGETS,
+  FIVE_POINT_CALIBRATION_TARGETS,
   VALIDATION_TARGETS,
   mapSceneGaze,
 } from "../../apps/web/src/features/scene-eye-tracking/calibration"
@@ -19,12 +23,20 @@ function hold(
   target: [number, number],
   feature: [number, number],
   start = 0,
-  marker = false
+  marker = false,
+  secondEye?: [number, number]
 ) {
   for (let i = 1; i <= 40; i++) {
     const id = start + i,
       timestamp = id * 50
-    session.addEye({ id, timestamp, feature, confidence: 0.95, valid: true })
+    session.addEye({
+      id,
+      timestamp,
+      feature,
+      secondEye,
+      confidence: 0.95,
+      valid: true,
+    })
     const scene = { id, timestamp, width: 640, height: 480, generation: 1 }
     if (marker)
       session.observeReference(
@@ -144,6 +156,8 @@ test("marker capture saves only new covered regions automatically", () => {
   expect(s.getSnapshot().collection?.holds).toHaveLength(1)
   id = hold(s, [0.5, 0.5], [0, 0], id, true)
   expect(s.getSnapshot().collection?.holds).toHaveLength(1)
+  id = hold(s, [0.5, 0.15], [0, -0.35], id, true)
+  expect(s.getSnapshot().collection?.holds).toHaveLength(1)
   hold(s, [0.15, 0.85], [-0.35, 0.35], id, true)
   expect(s.getSnapshot().collection?.holds).toHaveLength(2)
 })
@@ -158,17 +172,124 @@ test("changing calibration method cancels a partial hold and invalidates its res
   expect(s.getSnapshot().calibration).toBeNull()
 })
 
-test("marker mode completes automatic mapping and five fresh checks without hand landmarks or manual locking", () => {
+test("marker mode opens a preview after five automatic holds at one distance", () => {
   const s = new SceneSession("marker")
   s.startCapture("calibration")
   let id = 0
-  for (const [x, y] of [...CALIBRATION_TARGETS, ...VALIDATION_TARGETS])
+  const accessibleTargets = FIVE_POINT_CALIBRATION_TARGETS.map((point, index) =>
+    index === 2 ? ([0.68, 0.32] as Point) : point
+  )
+  for (const [x, y] of accessibleTargets)
     id = hold(s, [x, y], [x - 0.5, y - 0.5], id, true)
   expect(s.getSnapshot().capture).toBeNull()
-  expect(s.getSnapshot().calibration?.holds).toHaveLength(9)
+  expect(s.getSnapshot().calibration?.holds).toHaveLength(5)
+  expect(s.getSnapshot().calibration?.holds[2].target).toEqual([0.68, 0.32])
   expect(s.getSnapshot().calibration?.method).toBe("marker")
+  expect(s.getSnapshot().validation).toBeNull()
+  s.startCapture("validation")
+  for (const [x, y] of VALIDATION_TARGETS)
+    id = hold(s, [x, y], [x - 0.5, y - 0.5], id, true)
   expect(s.getSnapshot().validation?.passed).toBe(true)
   expect(s.getSnapshot().validation?.holds).toBe(5)
+})
+
+test("fresh binocular one-point mode estimates gaze with both eyes after one hold", () => {
+  const s = new SceneSession()
+  s.setBinocular(true)
+  s.setMethod("one-point")
+  s.startCapture("calibration")
+  const left: [number, number] = [0.35, -0.1]
+  const right: [number, number] = [-0.3, 0.05]
+  const id = hold(s, [0.55, 0.45], left, 0, false, right)
+  const state = s.getSnapshot()
+  expect(state.capture).toBeNull()
+  expect(state.calibration?.onePoint?.basis).toBe("projection")
+  expect(state.calibration?.binocular).toBeDefined()
+  expect(state.calibration?.holds).toHaveLength(1)
+  expect(mapSceneGaze(state.calibration!, left, right)).toEqual([0.55, 0.45])
+  expect(mapSceneGaze(state.calibration!, left)).toBeNull()
+  const timestamp = (id + 1) * 50
+  s.addEye({
+    id: id + 1,
+    timestamp,
+    feature: left,
+    secondEye: right,
+    valid: true,
+    confidence: 0.95,
+  })
+  s.measure(
+    { id: id + 1, timestamp, width: 640, height: 480, generation: 1 },
+    timestamp
+  )
+  expect(s.getSnapshot().measurement?.estimated).toBe(true)
+})
+
+test("a single fingertip hold reanchors a five-point binocular marker mapping", () => {
+  const s = new SceneSession("marker")
+  s.setBinocular(true)
+  s.startCapture("calibration")
+  let id = 0
+  for (const [x, y] of FIVE_POINT_CALIBRATION_TARGETS) {
+    id = hold(s, [x, y], [x - 0.3, y - 0.6], id, true, [x - 0.7, y - 0.4])
+  }
+  expect(s.getSnapshot().calibration?.binocular).toBeDefined()
+  expect(s.getSnapshot().calibration?.geometry).toBeUndefined()
+  expect(s.getSnapshot().capture).toBeNull()
+  s.setMethod("one-point")
+  expect(s.getSnapshot().method).toBe("one-point")
+  s.startCapture("calibration")
+  id = hold(s, [0.55, 0.45], [0.2, -0.1], id, false, [-0.2, 0.1])
+  const state = s.getSnapshot()
+  expect(state.calibration?.onePoint?.basis).toBe("previous")
+  expect(state.calibration?.holds).toHaveLength(1)
+  expect(state.validation).toBeNull()
+  const timestamp = (id + 1) * 50
+  s.addEye({
+    id: id + 1,
+    timestamp,
+    feature: [0.3, 0.05],
+    secondEye: [-0.1, 0.25],
+    valid: true,
+    confidence: 0.95,
+  })
+  s.measure(
+    { id: id + 1, timestamp, width: 640, height: 480, generation: 1 },
+    timestamp
+  )
+  const measurement = s.getSnapshot().measurement!
+  expect(measurement.estimated).toBe(true)
+  expect(measurement.position?.[0]).toBeCloseTo(0.65, 6)
+  expect(measurement.position?.[1]).toBeCloseTo(0.6, 6)
+  const profile = {
+    id: "quick-center",
+    name: "Quick center",
+    updatedAt: new Date().toISOString(),
+    calibration: compactSceneCalibration(state.calibration!),
+    method: state.method,
+    offset: state.offset,
+    delayMs: state.delayMs,
+    setup: {
+      trackerFormat: "classic" as const,
+      binocular: true,
+      fingerprint: "fixture-binocular",
+      orientation: {
+        eye: DEFAULT_CAMERA_TRANSFORM,
+        scene: DEFAULT_CAMERA_TRANSFORM,
+      },
+    },
+  }
+  expect(isSceneCalibrationProfile(profile)).toBe(true)
+  const restored = new SceneSession()
+  restored.setBinocular(true)
+  restored.restoreCalibration(profile)
+  restored.startCapture("calibration")
+  hold(restored, [0.53, 0.47], [0.2, -0.1], id, false, [-0.2, 0.1])
+  expect(restored.getSnapshot().calibration?.onePoint?.basis).toBe("previous")
+  expect(restored.getSnapshot().offset[0]).toBeCloseTo(0.03, 6)
+  expect(restored.getSnapshot().offset[1]).toBeCloseTo(-0.03, 6)
+  s.invalidate()
+  expect(s.getSnapshot().method).toBe("one-point")
+  expect(s.getSnapshot().calibration).toBeNull()
 })
 
 test("hand and marker references share the same mapping and independent accuracy calculation", () => {
@@ -177,18 +298,25 @@ test("hand and marker references share the same mapping and independent accuracy
   hand.startCapture("calibration")
   marker.startCapture("calibration")
   let id = 0
+  const featureFor = (x: number, y: number): [number, number] => [
+    0.04 - 1.1 * (x - 0.5) + 0.15 * (y - 0.5),
+    -0.03 + 0.08 * (x - 0.5) + 0.9 * (y - 0.5),
+  ]
   for (const [x, y] of [...CALIBRATION_TARGETS, ...VALIDATION_TARGETS]) {
-    const feature: [number, number] = [
-      0.04 - 1.1 * (x - 0.5) + 0.15 * (y - 0.5),
-      -0.03 + 0.08 * (x - 0.5) + 0.9 * (y - 0.5),
-    ]
-    hold(hand, [x, y], feature, id)
-    id = hold(marker, [x, y], feature, id, true)
+    id = hold(hand, [x, y], featureFor(x, y), id)
+  }
+  id = 0
+  for (const [x, y] of FIVE_POINT_CALIBRATION_TARGETS) {
+    id = hold(marker, [x, y], featureFor(x, y), id, true)
+  }
+  marker.startCapture("validation")
+  for (const [x, y] of VALIDATION_TARGETS) {
+    id = hold(marker, [x, y], featureFor(x, y), id, true)
   }
   for (const session of [hand, marker]) {
     const snapshot = session.getSnapshot()
     expect(snapshot.capture).toBeNull()
-    expect(snapshot.calibration?.holds).toHaveLength(9)
+    expect(snapshot.calibration?.holds).toHaveLength(session === marker ? 5 : 9)
     expect(snapshot.validation?.passed).toBe(true)
     expect(snapshot.validation?.holds).toBe(5)
     const prediction = mapSceneGaze(snapshot.calibration!, [-0.1375, -0.2266])!

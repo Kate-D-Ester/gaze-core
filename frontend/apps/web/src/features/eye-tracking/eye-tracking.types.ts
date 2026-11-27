@@ -72,6 +72,8 @@ export type TrackingFrame = {
   height: number
   roi: Rect
   detection: Detection
+  /** Stabilized outline for the camera image. Geometry and gaze use detection. */
+  previewEllipse?: Ellipse
   model: EyeModel | null
   gaze: Gaze | null
   slippage?: EyeSlippage

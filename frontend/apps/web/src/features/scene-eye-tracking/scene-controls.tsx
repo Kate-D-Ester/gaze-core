@@ -37,7 +37,11 @@ import {
   SceneProjectionControlsStyles,
 } from "../tracking-ui/scene-styles"
 import { CalibrationMethodControls } from "./calibration-method-controls"
-import { sceneRegionLabel } from "./calibration"
+import {
+  FIVE_POINT_CALIBRATION_TARGETS,
+  sceneRegion,
+  sceneRegionLabel,
+} from "./calibration"
 import { download } from "./download"
 import { markerSvg } from "./marker-detector"
 import type {
@@ -50,7 +54,7 @@ import { hasCurrentAccuracyCheck } from "./scene-session"
 import { useCalibrationFeedback } from "./use-calibration-feedback"
 import { ValidationRecoveryControls } from "./validation-recovery-controls"
 const SOUND_HELP =
-  "Low tone: stable lock. Continuous tone: collecting samples. Short buzz: tracking interrupted. Rising double tone: point saved."
+  "Spoken target and depth guidance when supported. Low tone: stable lock. Continuous tone: collecting samples. Short buzz: tracking interrupted. Rising double tone: saved."
 export function SceneSourceControls({
   camera,
   state,
@@ -188,27 +192,46 @@ export function FingerControls({
   session,
   state,
   hands,
+  eyeCaptureHint,
   canCapture,
   retry,
   onLive,
 }: FingerControlsProps) {
   const marker = state.method === "marker"
   const onePoint = state.method === "one-point"
+  const fivePointHand = state.binocular && state.method === "hand"
+  const automatic =
+    marker || (state.fixedDistance && state.capture === "calibration")
   let calibrationCount = 9
   if (onePoint) {
     calibrationCount = 1
+  } else if (marker || state.fixedDistance) {
+    calibrationCount = FIVE_POINT_CALIBRATION_TARGETS.length
   }
   const required = state.capture === "validation" ? 5 : calibrationCount
   const done = state.collection?.holds.length ?? 0
+  const retryIndex = state.fitFailure?.retryIndex
+  const pointIndex = retryIndex ?? done
   const movingFarther = state.distancePass === "move-farther"
+  const target = state.collection?.target
   let distanceHint = ""
-  if (state.binocular && state.capture === "calibration") {
-    distanceHint = marker
-      ? `Point ${done + 1}: move ${done % 2 === 0 ? "closer to" : "farther from"} the display.`
-      : `Point ${done + 1}: hold your fingertip at the ${done % 2 === 0 ? "closer" : "farther"} distance.`
+  if (
+    (marker || (state.binocular && !onePoint)) &&
+    state.capture === "calibration"
+  ) {
+    let distance = pointIndex % 2 === 0 ? "Closer distance" : "Farther distance"
+    if (state.fixedDistance && pointIndex !== 0) {
+      distance = "Same distance as the center point"
+    } else if (pointIndex === 0) {
+      distance = "Your usual working distance"
+    }
+    const region = target ? ` · ${sceneRegionLabel(sceneRegion(target))}` : ""
+    distanceHint = `Point ${pointIndex + 1}${region} · ${distance}`
   }
   if (state.capture === "validation") {
-    distanceHint = "Check at your usual working distance."
+    distanceHint = state.fixedDistance
+      ? "Check at the same distance as calibration."
+      : "Check at your usual working distance."
   }
   const finishing = useRef(false)
   useEffect(() => {
@@ -218,11 +241,25 @@ export function FingerControls({
     }
     if (finishing.current) {
       finishing.current = false
-      if (state.calibration && (state.validation?.passed || onePoint)) {
+      if (
+        state.calibration &&
+        !state.fitFailure &&
+        (state.validation?.passed ||
+          onePoint ||
+          (state.fixedDistance && !state.validation))
+      ) {
         onLive()
       }
     }
-  }, [state.capture, state.calibration, state.validation, onePoint, onLive])
+  }, [
+    state.capture,
+    state.calibration,
+    state.validation,
+    state.fitFailure,
+    state.fixedDistance,
+    onePoint,
+    onLive,
+  ])
   const feedback = useCalibrationFeedback(session)
   const prepareSound = feedback.prepare
   const paused = state.collection?.status === "paused"
@@ -244,13 +281,13 @@ export function FingerControls({
     }
   }
   useEffect(() => {
-    if ((!state.capture && !onePoint) || marker) {
+    if ((!state.capture && !onePoint) || automatic) {
       return
     }
     const lock = (event: KeyboardEvent) => {
       const element = event.target as HTMLElement | null
       if (
-        event.code !== "Space" ||
+        (event.code !== "Space" && event.key !== " ") ||
         event.repeat ||
         event.altKey ||
         event.ctrlKey ||
@@ -263,21 +300,34 @@ export function FingerControls({
         return
       }
       event.preventDefault()
-      if (canCapture) {
+      const { capture, depthSweep } = session.getSnapshot()
+      if (canCapture || depthSweep === "recording") {
         prepareSound()
-        if (!state.capture && onePoint) {
-          session.startCapture("calibration")
+        if (depthSweep === "ready") {
+          session.startDepthSweep()
+        } else if (depthSweep === "recording") {
+          session.finishDepthSweep()
+        } else {
+          if (!capture && onePoint) {
+            session.startCapture("calibration")
+          }
+          session.lockPoint()
         }
-        session.lockPoint()
       }
     }
     window.addEventListener("keydown", lock)
     return () => window.removeEventListener("keydown", lock)
-  }, [canCapture, prepareSound, session, state.capture, marker, onePoint])
-  const captureShortcutHint =
-    onePoint && state.capture !== "validation"
-      ? "Space captures once."
-      : "Space locks a point."
+  }, [canCapture, prepareSound, session, state.capture, automatic, onePoint])
+  let captureShortcutHint = "Space locks a point."
+  if (automatic) {
+    captureShortcutHint = state.collection?.targetIsRegion
+      ? "Hold still inside the box."
+      : "Hold still in each ring."
+  } else if (onePoint && state.capture !== "validation") {
+    captureShortcutHint = "Space captures once."
+  } else if (state.binocular && !state.capture && !state.fitFailure) {
+    captureShortcutHint = "Start at your usual working distance."
+  }
   const captureStageLabel =
     state.capture === "validation" ? "Accuracy check" : "Calibration"
   const collectionHint = marker
@@ -287,6 +337,13 @@ export function FingerControls({
         .replaceAll("hand", "marker")
         .replace("Press Space to lock.", "Pause to capture.")
     : state.collection?.hint
+  let depthSweepStatus = "Move your fingertip slowly nearer and farther."
+  if (state.depthSweepReady) {
+    depthSweepStatus = "Ready to finish."
+  } else if (state.depthSweepFinishRequested) {
+    depthSweepStatus =
+      "Finish requested. Keep moving until enough depth is recorded."
+  }
   const captureButtonTitle = paused
     ? "Waiting for fresh tracking. Resumes automatically."
     : "Look at your physical fingertip, then lock this point"
@@ -294,10 +351,12 @@ export function FingerControls({
     state.collection?.armed && !paused
       ? `camera-spinner ${CameraSpinnerStyles}`
       : undefined
-  const retryIndex = state.fitFailure?.retryIndex
   const retryHold =
     retryIndex != null ? state.fitFailure?.holds[retryIndex] : null
   let calibrationActionLabel = state.calibration ? "Recalibrate" : "Calibrate"
+  if (marker || fivePointHand) {
+    calibrationActionLabel += " · 5 points"
+  }
   if (retryHold) {
     calibrationActionLabel = `Retry ${sceneRegionLabel(retryHold.region).toLowerCase()}`
   }
@@ -305,12 +364,12 @@ export function FingerControls({
   const dimensions = state.calibration?.holds[0]?.pairs[0]
   return (
     <>
-      <CalibrationMethodControls
-        binocular={state.binocular}
-        value={state.method}
-        onChange={(method) => session.setMethod(method)}
-        disabled={!!state.capture}
-      />
+      {!state.capture && (
+        <CalibrationMethodControls
+          value={state.method}
+          onChange={(method) => session.setMethod(method)}
+        />
+      )}
       {dimensions &&
         !state.capture &&
         (!state.validation || state.validation.passed) && (
@@ -453,34 +512,50 @@ export function FingerControls({
       {state.depthSweep && (
         <div className="grid gap-3">
           <p>
-            Keep looking at your fingertip near the center. Move it slowly
-            closer, then farther, while keeping it visible. Its actual position
-            is recorded.
+            For gaze across distances, look at your fingertip and move it slowly
+            closer and farther. Press Space to start or finish the sweep. For
+            gaze at the center point’s distance, skip the sweep.
           </p>
           {state.depthSweep === "ready" ? (
             <button
               type="button"
               className={`eye-button ${EyeButtonStyles} primary`}
+              data-calibration-shortcut
               disabled={!canCapture}
-              onClick={() => session.startDepthSweep()}
+              onClick={() => {
+                prepareSound()
+                session.startDepthSweep()
+              }}
             >
               Start depth sweep
             </button>
           ) : (
             <>
-              <small role="status">
+              <small>
                 Fresh paired samples: {state.depthSweepSamples ?? 0}
               </small>
+              <small role="status">{depthSweepStatus}</small>
               <button
                 type="button"
                 className={`eye-button ${EyeButtonStyles} primary`}
-                disabled={(state.depthSweepSamples ?? 0) < 12}
-                onClick={() => session.finishDepthSweep()}
+                aria-keyshortcuts="Space"
+                data-calibration-shortcut
+                onClick={() => {
+                  prepareSound()
+                  session.finishDepthSweep()
+                }}
               >
                 Finish depth sweep
               </button>
             </>
           )}
+          <button
+            type="button"
+            className={`eye-button ${EyeButtonStyles} secondary`}
+            onClick={() => session.continueAtWorkingDistance()}
+          >
+            Continue at one distance · 5 points
+          </button>
           <button
             type="button"
             className={`eye-button ${EyeButtonStyles} secondary`}
@@ -501,18 +576,13 @@ export function FingerControls({
               {done}/{required}
             </strong>
           </div>
-          <progress
-            aria-label="Saved calibration positions"
-            value={done}
-            max={required}
-          />
           <div className={`scene-hold-status ${SceneHoldStatusStyles}`}>
             <div role="status" aria-live="polite">
-              {collectionHint}
+              {eyeCaptureHint ?? collectionHint}
             </div>
             <small
               className={`eye-muted ${EyeMutedStyles}`}
-              aria-label="Fresh paired samples in this point"
+              aria-label="Accepted paired samples in this point"
             >
               {state.collection?.samples ?? 0} samples
             </small>
@@ -522,7 +592,7 @@ export function FingerControls({
             value={state.collection?.progress ?? 0}
             max={1}
           />
-          {!marker && (
+          {!automatic && (
             <button
               className={`eye-button ${EyeButtonStyles} primary`}
               disabled={!canCapture || !state.collection?.canLock}
@@ -542,6 +612,30 @@ export function FingerControls({
               {captureLabel}
             </button>
           )}
+          {state.binocular && !automatic && state.collection?.armed && (
+            <button
+              type="button"
+              className={`eye-button ${EyeButtonStyles} secondary`}
+              onClick={() => session.retryCurrentPoint()}
+            >
+              Retry current point
+            </button>
+          )}
+          {fivePointHand &&
+            state.capture === "calibration" &&
+            !state.fixedDistance && (
+              <button
+                type="button"
+                className={`eye-button ${EyeButtonStyles} secondary`}
+                disabled={!canCapture}
+                onClick={() => {
+                  feedback.prepare()
+                  session.startCapture("calibration", { fixedDistance: true })
+                }}
+              >
+                Restart with 5 points
+              </button>
+            )}
           <button
             className={`eye-button ${EyeButtonStyles} secondary`}
             onClick={() => session.cancelCapture()}
@@ -560,7 +654,7 @@ export function FingerControls({
               session.retryCalibrationPoint()
               return
             }
-            session.startCapture("calibration")
+            session.startCapture("calibration", { fixedDistance: true })
             if (onePoint) {
               session.lockPoint()
             }
@@ -568,6 +662,32 @@ export function FingerControls({
         >
           <CalibrationActionIcon size={16} aria-hidden="true" />
           {calibrationActionLabel}
+        </button>
+      )}
+      {!state.capture && fivePointHand && !retryHold && (
+        <button
+          type="button"
+          className={`eye-button ${EyeButtonStyles} secondary`}
+          disabled={!canCapture}
+          title="Use nine fingertip positions and a short near-to-far movement within arm’s reach to fit depth."
+          onClick={() => {
+            feedback.prepare()
+            session.startCapture("calibration")
+          }}
+        >
+          Calibrate across distances · 9 points
+        </button>
+      )}
+      {!state.capture && state.binocular && retryHold && (
+        <button
+          className={`eye-button ${EyeButtonStyles} secondary`}
+          disabled={!canCapture}
+          onClick={() => {
+            feedback.prepare()
+            session.startCapture("calibration", { fixedDistance: true })
+          }}
+        >
+          Restart calibration
         </button>
       )}
       {state.failedCandidate && !state.capture && (
@@ -598,7 +718,7 @@ export function FingerControls({
               session.startCapture("validation")
             }}
           >
-            <Crosshair size={16} aria-hidden="true" /> Check again
+            <Crosshair size={16} aria-hidden="true" /> Check accuracy
           </button>
         )}
       {state.calibration && !state.capture && (
@@ -624,6 +744,14 @@ export function SceneLiveControls({
   sceneDimensions,
 }: SceneLiveControlsProps) {
   const p = state.measurement?.position
+  let mappingLabel: string | undefined = state.calibration?.model
+  if (state.calibration?.geometry) {
+    mappingLabel = "3D binocular"
+  } else if (state.calibration?.binocular) {
+    mappingLabel = state.fixedDistance
+      ? "2D binocular · single distance"
+      : "2D binocular"
+  }
   const relativeDistance = state.measurement?.geometry3D?.relativeDistance
   let relativeDistanceMessage = "About the same distance"
   if (relativeDistance === undefined) {
@@ -669,9 +797,10 @@ export function SceneLiveControls({
   const currentValidation = state.offset.every(
     (value, index) => value === (state.validation?.offset?.[index] ?? 0)
   )
-  let gazeLabel = state.measurement?.preview
-    ? "Unverified preview"
-    : "Gaze in scene"
+  const unverified =
+    state.measurement?.preview ||
+    (state.fixedDistance && !hasCurrentAccuracyCheck(state))
+  let gazeLabel = unverified ? "Unverified preview" : "Gaze in scene"
   if (state.method === "one-point" && !hasCurrentAccuracyCheck(state)) {
     gazeLabel = "One-point estimate"
   }
@@ -686,7 +815,6 @@ export function SceneLiveControls({
     <>
       {onMethodChange && (
         <CalibrationMethodControls
-          binocular={state.binocular}
           value={state.method}
           disabled={recording}
           onChange={onMethodChange}
@@ -708,9 +836,7 @@ export function SceneLiveControls({
               onePointLabel
             ) : (
               <>
-                {state.calibration?.geometry
-                  ? "3D binocular"
-                  : state.calibration?.model}{" "}
+                {mappingLabel}{" "}
                 ·{" "}
                 {(
                   (state.calibration?.trainingRms ??
@@ -760,18 +886,20 @@ export function SceneLiveControls({
             vergence {state.measurement.geometry3D.vergenceDegrees.toFixed(1)}°
           </small>
         )}
-        {state.binocular && (
-          <div title="Estimated distance from between your eyes compared with the first steady fingertip position. A value of 1.00× means the reference distance. Depth accuracy is not checked by the five-point test.">
-            <span>Relative distance</span>
-            <strong>
-              {relativeDistance !== undefined
-                ? `${relativeDistance.toFixed(2)}×`
-                : "Unavailable"}
-            </strong>
-            <small>First fingertip position = 1.00× · estimate</small>
-            <small>{relativeDistanceMessage}</small>
-          </div>
-        )}
+        {state.binocular &&
+          !state.fixedDistance &&
+          (state.method !== "one-point" || state.calibration?.geometry) && (
+            <div title="Estimated distance from between your eyes compared with the first steady fingertip position. A value of 1.00× means the reference distance. Depth accuracy is not checked by the five-point test.">
+              <span>Relative distance</span>
+              <strong>
+                {relativeDistance !== undefined
+                  ? `${relativeDistance.toFixed(2)}×`
+                  : "Unavailable"}
+              </strong>
+              <small>First fingertip position = 1.00× · estimate</small>
+              <small>{relativeDistanceMessage}</small>
+            </div>
+          )}
       </div>
       {dimensions && (
         <GazeOffsetControls

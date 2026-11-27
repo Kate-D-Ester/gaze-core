@@ -109,7 +109,9 @@ test("hiding vectors leaves existing eye detections visible", async () => {
     })
   )
   expect(host.querySelectorAll("[data-vector]")).toHaveLength(0)
-  expect(host.querySelectorAll("circle")).toHaveLength(2)
+  expect(host.querySelectorAll("[data-eye-reticle]")).toHaveLength(2)
+  expect(host.querySelectorAll("[data-eye-reticle] path")).toHaveLength(8)
+  expect(host.querySelectorAll("[data-eye-reticle] circle")).toHaveLength(2)
 })
 
 test("numeric readout distinguishes eye movement from 3D rays and displays actual head correction", async () => {
@@ -327,4 +329,59 @@ test("IR preview exposes model readiness and draws calibrated head-anchored sphe
     })
   )
   expect(host.querySelectorAll("[data-eye-sphere]")).toHaveLength(0)
+})
+
+test("remote reticle follows the tracked iris with a size based on the eye corners", async () => {
+  const eye = {
+    center: [150, 120] as [number, number],
+    radius: 8,
+    reticleRadius: 30,
+  }
+  const props = {
+    mode: "webcam" as const,
+    roi: { x: 0, y: 0, width: 1, height: 1 },
+    status: "ready" as const,
+    replaying: false,
+    selecting: false,
+    videoRef: createRef<HTMLVideoElement>(),
+    onPointerDown: () => {},
+    onPointerUp: () => {},
+  }
+  await render(
+    createElement(RemoteCameraPreview, {
+      ...props,
+      observation: { ...observation, eyes: [eye] },
+    })
+  )
+  let circle = host.querySelector("[data-eye-reticle] circle")!
+  expect(Number(circle.getAttribute("cx"))).toBe(150)
+  expect(Number(circle.getAttribute("cy"))).toBe(120)
+  expect(Number(circle.getAttribute("r"))).toBe(42)
+  await render(
+    createElement(RemoteCameraPreview, {
+      ...props,
+      observation: { ...observation, eyes: [{ ...eye, center: [160, 126] }] },
+    })
+  )
+  circle = host.querySelector("[data-eye-reticle] circle")!
+  expect(Number(circle.getAttribute("cx"))).toBe(160)
+  expect(Number(circle.getAttribute("cy"))).toBe(126)
+  expect(Number(circle.getAttribute("r"))).toBe(42)
+  await render(
+    createElement(RemoteCameraPreview, {
+      ...props,
+      observation: { ...observation, eyes: [] },
+    })
+  )
+  expect(host.querySelector("[data-eye-reticle]")).toBeNull()
+})
+
+test("remote eye size uses the distance between the two eye corners", () => {
+  const corners = [geometry.landmarks[33]!, geometry.landmarks[133]!]
+  expect(geometry.eyes[0]!.reticleRadius).toBeCloseTo(
+    Math.hypot(
+      corners[0]![0] - corners[1]![0],
+      corners[0]![1] - corners[1]![1]
+    ) / 2
+  )
 })

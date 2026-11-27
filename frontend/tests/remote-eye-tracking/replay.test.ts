@@ -245,6 +245,68 @@ test("replay frames use recording time for history while retaining wall time fre
   }
 })
 
+test("playing replay uses the presented frame time and keeps its wall clock timestamp", async () => {
+  const f = replayFixture()
+  try {
+    await f.session.startVideo("webcam", file())
+    f.ready()
+    await flush()
+    expect(f.video.paused).toBe(false)
+    f.video.currentTime = 2.047
+    const presentedAt = performance.now()
+    const metadata = {
+      presentationTime: presentedAt,
+      mediaTime: 2,
+      presentedFrames: 71,
+    } as VideoFrameCallbackMetadata
+    f.tick(metadata)
+    await flush()
+    const frame = f
+      .currentWorker()
+      .requests.find((request) => request.type === "frame")
+    expect(frame?.type === "frame" && frame.mediaTimestamp).toBe(2000)
+    expect(frame?.timestamp).toBe(presentedAt)
+
+    f.result()
+    f.video.currentTime = 2.082
+    f.tick({ ...metadata, presentedFrames: 72 })
+    await flush()
+    expect(f.captures()).toBe(1)
+  } finally {
+    f.session.dispose()
+  }
+})
+
+test("pausing replay does not relabel the same presented frame with the playhead time", async () => {
+  const f = replayFixture()
+  try {
+    await f.session.startVideo("webcam", file())
+    f.ready()
+    await flush()
+    f.video.currentTime = 2.047
+    const metadata = {
+      presentationTime: performance.now(),
+      mediaTime: 2,
+      presentedFrames: 71,
+    } as VideoFrameCallbackMetadata
+    f.tick(metadata)
+    await flush()
+    f.result()
+    f.video.currentTime = 2.05
+    f.video.pause()
+    await flush()
+    f.tick({ ...metadata, presentationTime: performance.now() })
+    await flush()
+    expect(f.captures()).toBe(1)
+    const frames = f
+      .currentWorker()
+      .requests.filter((request) => request.type === "frame")
+    expect(frames.map((frame) => frame.mediaTimestamp)).toEqual([2000])
+  } finally {
+    f.session.dispose()
+  }
+})
+
 test("seeking clears the observation, rejects in-flight inference, and starts new temporal history", async () => {
   const f = replayFixture()
   try {
@@ -396,6 +458,27 @@ test("a paused seek measures its selected frame without waiting for playback to 
     expect(
       f.currentWorker().requests.filter((request) => request.type === "frame")
     ).toHaveLength(1)
+
+    // Resuming can present the same decoded frame again while the playhead
+    // moves beyond the seek position. Wait for a newer frame PTS.
+    await f.video.play()
+    f.video.currentTime = 2.512
+    f.tick({
+      presentationTime: performance.now(),
+      mediaTime: 2.467,
+      presentedFrames: 31,
+    } as VideoFrameCallbackMetadata)
+    await flush()
+    expect(f.captures()).toBe(1)
+    f.video.currentTime = 2.55
+    f.tick({
+      presentationTime: performance.now(),
+      mediaTime: 2.533,
+      presentedFrames: 32,
+    } as VideoFrameCallbackMetadata)
+    await flush()
+    const next = f.currentWorker().requests.at(-1)
+    expect(next?.type === "frame" && next.mediaTimestamp).toBe(2533)
   } finally {
     f.session.dispose()
   }

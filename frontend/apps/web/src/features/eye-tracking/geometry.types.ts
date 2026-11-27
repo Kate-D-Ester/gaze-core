@@ -17,6 +17,11 @@ export type RigidTransform3D = {
   translation: Vector3
 }
 export type BinocularRays = { first: Ray3D; second: Ray3D }
+export type BinocularIntersection = {
+  point: Vector3
+  separation: number
+  angleDegrees: number
+}
 
 export type EyeRayLine = {
   point: Point

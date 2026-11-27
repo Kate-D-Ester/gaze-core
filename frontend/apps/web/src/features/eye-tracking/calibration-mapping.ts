@@ -1,6 +1,8 @@
 import type {
   AffineCoefficients,
+  BinocularFitOptions,
   BinocularMapping,
+  BinocularReference,
   BinocularSample,
   MappingFitter,
   MappingPrediction,
@@ -18,6 +20,24 @@ function binocularFeatures(first: Point, second: Point): number[] {
   ]
 }
 
+// Project the gaze slope onto axes facing the center fixation. This removes
+// most of the perspective distortion from an oblique eye-camera position.
+function centerGaze(feature: Point, reference: Point): Point | null {
+  const [x, y] = feature
+  const [centerX, centerY] = reference
+  const horizontal = Math.hypot(centerX, 1)
+  const length = Math.hypot(centerX, centerY, 1)
+  const xz = x * centerX + 1
+  const forward = (xz + y * centerY) / length
+  if (!Number.isFinite(forward) || forward <= 0.05) {
+    return null
+  }
+  return [
+    (x - centerX) / (horizontal * forward),
+    (horizontal * y - (centerY * xz) / horizontal) / (length * forward),
+  ]
+}
+
 export function mapBinocularGaze(
   model: BinocularMapping,
   first: Point,
@@ -26,11 +46,13 @@ export function mapBinocularGaze(
   if (!second) {
     return null
   }
-  const aligned = applyAffineMapping(model.secondEyeAlignment, second)
-  if (!aligned) {
+  const left = model.reference ? centerGaze(first, model.reference.first) : first
+  const right = model.reference ? centerGaze(second, model.reference.second) : second
+  const aligned = right && applyAffineMapping(model.secondEyeAlignment, right)
+  if (!left || !aligned) {
     return null
   }
-  const features = binocularFeatures(first, aligned).map(
+  const features = binocularFeatures(left, aligned).map(
     (value, axis) => (value - model.mean[axis]) / model.scale[axis]
   )
   const row = [1, ...features]
@@ -55,7 +77,7 @@ export function mapBinocularGaze(
 function solveBinocularMapping(
   samples: BinocularSample[],
   secondEyeAlignment: AffineCoefficients,
-  projective: boolean
+  mode: "fixed-distance" | "affine" | "projective"
 ): BinocularMapping | null {
   const features = samples.map(({ feature, secondEye }) => {
     const aligned = applyAffineMapping(secondEyeAlignment, secondEye!)
@@ -82,10 +104,26 @@ function solveBinocularMapping(
     ...feature.map((value, axis) => (value - mean[axis]) / scale[axis]),
   ])
   const targets = samples.map(({ target }) => target)
+  if (mode === "fixed-distance") {
+    // Five positions constrain a 2D affine fit. Leave disparity out of it.
+    const fit = fitScreenCoordinates(
+      rows.map((row) => row.slice(0, 3)),
+      targets
+    )
+    if (!fit) {
+      return null
+    }
+    return {
+      coefficients: [[...fit[0], 0, 0], [...fit[1], 0, 0]],
+      mean,
+      scale,
+      secondEyeAlignment,
+    }
+  }
   // Ridge rows suppress unconstrained terms when disparity barely changes.
   // The intercept stays unpenalized.
   const penalty = Math.sqrt(samples.length) * 0.005
-  if (!projective) {
+  if (mode === "affine") {
     for (const index of [1, 2, 3, 4]) {
       rows.push(
         Array.from({ length: 5 }, (_, axis) => (axis === index ? penalty : 0))
@@ -135,16 +173,20 @@ function solveBinocularMapping(
 export function fitBinocularMapping(
   samples: BinocularSample[],
   groups: string[],
-  requireDepthVariation = false,
-  extraSamples: BinocularSample[] = [],
-  extraGroup = ""
+  {
+    fixedDistance = false,
+    requireDepthVariation = false,
+    extraSamples = [],
+    centerGroup = "",
+  }: BinocularFitOptions = {}
 ) {
-  const gridSize = 9
+  const gridSize = fixedDistance ? 5 : 9
   const locations = [...new Set(groups)]
   if (
     samples.length !== groups.length ||
     locations.length !== gridSize ||
-    (samples.length !== gridSize && samples.length !== 2 * gridSize) ||
+    (samples.length !== gridSize &&
+      (fixedDistance || samples.length !== 2 * gridSize)) ||
     new Set(groups.slice(0, gridSize)).size !== gridSize ||
     (samples.length === 2 * gridSize &&
       new Set(groups.slice(gridSize)).size !== gridSize) ||
@@ -207,28 +249,57 @@ export function fitBinocularMapping(
     Math.sqrt(
       errors.reduce((sum, error) => sum + error ** 2, 0) / errors.length
     )
-  const fit = (projective: boolean) => {
-    const mapping = solveBinocularMapping(
-      [...samples, ...extraSamples],
-      alignment,
-      projective
-    )
+  const center = samples[groups.indexOf(centerGroup)]
+  const fit = (
+    mode: Parameters<typeof solveBinocularMapping>[2],
+    centerAxes = false
+  ) => {
+    const solve = (
+      training: BinocularSample[],
+      alignmentSamples: BinocularSample[]
+    ) => {
+      if (!centerAxes) {
+        const transform = align(alignmentSamples)
+        return transform && solveBinocularMapping(training, transform, mode)
+      }
+      // When the center is withheld, estimate the reference using only the
+      // remaining readings so the cross-validation stays independent.
+      const mean = (eye: "feature" | "secondEye"): Point =>
+        [0, 1].map((axis) =>
+          training.reduce((sum, sample) => sum + sample[eye]![axis], 0) /
+          training.length
+        ) as Point
+      const anchor = training.includes(center) ? center : undefined
+      const reference: BinocularReference = {
+        first: anchor?.feature ?? mean("feature"),
+        second: anchor?.secondEye ?? mean("secondEye"),
+      }
+      const centered = training.map(({ feature, secondEye, target }) => {
+        const first = centerGaze(feature, reference.first)
+        const second = centerGaze(secondEye!, reference.second)
+        return first && second && { feature: first, secondEye: second, target }
+      })
+      if (!centered.every((sample) => sample !== null)) {
+        return null
+      }
+      const transform = align(centered)
+      const mapping =
+        transform && solveBinocularMapping(centered, transform, mode)
+      return mapping && { ...mapping, reference }
+    }
+    const mapping = solve([...samples, ...extraSamples], near)
     if (!mapping) {
       return null
     }
     const training = errors(mapping, samples)
     const heldOut = locations.flatMap((group) => {
-      const foldAlignment = align(near.filter((_, i) => groups[i] !== group))
-      const fold =
-        foldAlignment &&
-        solveBinocularMapping(
-          [
-            ...samples.filter((_, i) => groups[i] !== group),
-            ...(group === extraGroup ? [] : extraSamples),
-          ],
-          foldAlignment,
-          projective
-        )
+      const fold = solve(
+        [
+          ...samples.filter((_, i) => groups[i] !== group),
+          ...(group === centerGroup ? [] : extraSamples),
+        ],
+        near.filter((_, i) => groups[i] !== group)
+      )
       return errors(
         fold,
         samples.filter((_, i) => groups[i] === group)
@@ -246,8 +317,16 @@ export function fitBinocularMapping(
       trainingRms: rms(training),
     }
   }
-  const affine = fit(false)
-  const perspective = fit(true)
+  if (fixedDistance) {
+    const affine = fit("fixed-distance")
+    const centered = fit("fixed-distance", true)
+    return centered &&
+      (!affine || centered.validationRms < affine.validationRms * 0.9 - 0.001)
+      ? centered
+      : affine
+  }
+  const affine = fit("affine")
+  const perspective = fit("projective")
   return perspective &&
     (!affine || perspective.validationRms < affine.validationRms * 0.9 - 0.001)
     ? perspective

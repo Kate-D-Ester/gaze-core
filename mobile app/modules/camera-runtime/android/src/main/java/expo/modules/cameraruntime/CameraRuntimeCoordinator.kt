@@ -151,6 +151,7 @@ class CameraRuntimeCoordinator(
   private val liveRoles = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
   private val eyeFrameIds = AtomicLong(0)
   private val eyeFramePending = java.util.concurrent.ConcurrentHashMap<String, AtomicBoolean>()
+  private val eyeFrameDemand = java.util.concurrent.ConcurrentHashMap<String, EyeFrameDemand>()
   private val eyeFrameExecutor = Executors.newFixedThreadPool(2) { runnable ->
     Thread(runnable, "GazeCoreEyeFrames").apply { isDaemon = true }
   }
@@ -172,7 +173,6 @@ class CameraRuntimeCoordinator(
   @Volatile private var activityForeground = true
   private var handLandmarker: HandLandmarkerAdapter? = null
   private var lastHandTimestampMs = 0L
-  private val lastEyeFrameAtNs = java.util.concurrent.ConcurrentHashMap<String, Long>()
   private var lastSceneObservationAtNs = 0L
   private val permissionPromises = java.util.concurrent.ConcurrentHashMap<Int, Promise>()
   private val permissionAction = "${context.packageName}.CAMERA_RUNTIME_USB_PERMISSION"
@@ -558,11 +558,12 @@ class CameraRuntimeCoordinator(
       emitSourceState("eye2", secondId, "connecting")
     }
 
+    val optimizeUsbBandwidth = listOfNotNull(eye, secondEye, scene).count { it["kind"] == "uvc" } > 1
     Thread({
       try {
-        openSource("eye", eye, eyeView, latch, failure)
-        if (secondEye != null && secondEyeView != null) openSource("eye2", secondEye, secondEyeView, latch, failure)
-        openSource("scene", scene, sceneView, latch, failure)
+        openSource("eye", eye, eyeView, latch, failure, optimizeUsbBandwidth)
+        if (secondEye != null && secondEyeView != null) openSource("eye2", secondEye, secondEyeView, latch, failure, optimizeUsbBandwidth)
+        openSource("scene", scene, sceneView, latch, failure, optimizeUsbBandwidth)
         if (failure[0] != null) throw IllegalStateException(failure[0])
         val firstFramesArrived = latch.await(15, TimeUnit.SECONDS)
         if (!firstFramesArrived) throw IllegalStateException("The camera opened but fresh preview frames did not arrive.")
@@ -582,6 +583,7 @@ class CameraRuntimeCoordinator(
     view: CameraPreviewView,
     firstFrames: CountDownLatch,
     failure: Array<String?>,
+    optimizeUsbBandwidth: Boolean = false,
   ) {
     val sourceId = source["id"] as String
     when (source["kind"] as? String) {
@@ -683,7 +685,7 @@ class CameraRuntimeCoordinator(
                 onUvcFrame(role, data, width, height, format, source["streaming"] == true)
               }
               selectedFrameCallback = callback
-              val actualMode = openedCamera.start(previewSurface, mode, callback)
+              val actualMode = openedCamera.start(previewSurface, mode, callback, optimizeUsbBandwidth)
               if (requestedSelectedMode != null && !actualMode.matchesCapture(requestedSelectedMode)) {
                 openedCamera.stop()
                 throw IllegalStateException("The USB camera could not negotiate the selected resolution and frame rate.")
@@ -766,6 +768,10 @@ class CameraRuntimeCoordinator(
       return
     }
     if (format != StreamFormat.YUYV.code || width <= 0 || height <= 0) return
+    // Do not JPEG-encode frames that the eye tracker cannot accept. Recording
+    // remains independent and still receives every available video frame.
+    if (!stream && (role == "eye" || role == "eye2") && recordingSessionId == null &&
+      !eyeFrameDemand.computeIfAbsent(role) { EyeFrameDemand() }.isReady(SystemClock.elapsedRealtimeNanos())) return
     val pending = uvcFramePending.getOrPut(role) { AtomicBoolean(false) }
     if (!pending.compareAndSet(false, true)) return
     val frame = data.copyOf()
@@ -939,6 +945,7 @@ class CameraRuntimeCoordinator(
     CameraCaptureService.start(context, activeSourceIds.values.any { it.startsWith("uvc:") })
     val startedAt = SystemClock.elapsedRealtime()
     val startedAtNs = SystemClock.elapsedRealtimeNanos()
+    val startedAtWallMs = System.currentTimeMillis()
     val created = mutableMapOf<String, SurfaceFrameRecorder>()
     try {
       recordingSessionStore.begin(safeId, metadataJson)
@@ -950,7 +957,7 @@ class CameraRuntimeCoordinator(
         val bitRate = recordingBitRate(width, height, framesPerSecond)
         created[role] = SurfaceFrameRecorder(file, width, height, framesPerSecond, bitRate)
       }
-      recordingSessionStore.updateMetadata(safeId, JSONObject().put("recordingStartedAtNs", startedAtNs).toString())
+      recordingSessionStore.updateMetadata(safeId, JSONObject().put("recordingStartedAtNs", startedAtNs).put("recordingStartedAtWallMs", startedAtWallMs).toString())
       check(activeSourceIds.keys == recordingRoles) {
         "The camera sources changed while the recording was starting. Connect both cameras and retry."
       }
@@ -974,7 +981,7 @@ class CameraRuntimeCoordinator(
       CameraCaptureService.stop(context)
       throw error
     }
-    return mapOf("sessionId" to safeId, "startedAtMs" to startedAt, "startedAtNs" to startedAtNs, "mimeType" to "video/mp4")
+    return mapOf("sessionId" to safeId, "startedAtMs" to startedAt, "startedAtNs" to startedAtNs, "startedAtWallMs" to startedAtWallMs, "mimeType" to "video/mp4")
   }
 
   @Synchronized
@@ -1115,10 +1122,13 @@ class CameraRuntimeCoordinator(
   private fun recordingBitRate(width: Int, height: Int, framesPerSecond: Int): Int =
     (width.toLong() * height * framesPerSecond / 8L).coerceIn(650_000L, 20_000_000L).toInt()
 
+  fun acknowledgeEyeFrame(role: String, frameId: Long) {
+    eyeFrameDemand[role]?.complete(frameId)
+  }
+
   private fun emitEyeFrame(role: String, view: CameraPreviewView) {
     val timestampNs = SystemClock.elapsedRealtimeNanos()
-    if (timestampNs - (lastEyeFrameAtNs[role] ?: 0L) < 41_666_667L) return
-    lastEyeFrameAtNs[role] = timestampNs
+    if (!eyeFrameDemand.computeIfAbsent(role) { EyeFrameDemand() }.isReady(timestampNs)) return
     val pending = eyeFramePending.computeIfAbsent(role) { AtomicBoolean(false) }
     if (!pending.compareAndSet(false, true)) return
     val bitmap = snapshotOnMainThread(view, 640, 480)
@@ -1127,10 +1137,12 @@ class CameraRuntimeCoordinator(
       return
     }
     val frameId = eyeFrameIds.incrementAndGet()
+    val demand = eyeFrameDemand.computeIfAbsent(role) { EyeFrameDemand() }
+    if (!demand.begin(frameId, timestampNs)) { bitmap.recycle(); pending.set(false); return }
     eyeFrameExecutor.execute {
       try {
         val jpeg = ByteArrayOutputStream()
-        if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, jpeg)) return@execute
+        if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, jpeg)) { demand.complete(frameId); return@execute }
         sendEvent(mapOf(
           "type" to "eye-frame",
           "role" to role,
@@ -1148,11 +1160,11 @@ class CameraRuntimeCoordinator(
   }
 
   private fun emitEyeJpegFrame(role: String, jpeg: ByteArray, timestampNs: Long) {
-    if (timestampNs - (lastEyeFrameAtNs[role] ?: 0L) < 41_666_667L) return
-    lastEyeFrameAtNs[role] = timestampNs
+    if (!eyeFrameDemand.computeIfAbsent(role) { EyeFrameDemand() }.isReady(timestampNs)) return
     val pending = eyeFramePending.computeIfAbsent(role) { AtomicBoolean(false) }
     if (!pending.compareAndSet(false, true)) return
     val frameId = eyeFrameIds.incrementAndGet()
+    if (!eyeFrameDemand.computeIfAbsent(role) { EyeFrameDemand() }.begin(frameId, timestampNs)) { pending.set(false); return }
     eyeFrameExecutor.execute {
       try {
         sendEvent(mapOf(
@@ -1317,6 +1329,7 @@ class CameraRuntimeCoordinator(
     liveRoles.clear()
     uvcFirstFrameLatches.clear()
     uvcFramePending.clear()
+    eyeFrameDemand.clear()
     CameraCaptureHost.releaseEyeTracking()
     sources.forEach { (role, sourceId) -> emitSourceState(role, sourceId, "disconnected") }
     sceneInferenceExecutor.execute {

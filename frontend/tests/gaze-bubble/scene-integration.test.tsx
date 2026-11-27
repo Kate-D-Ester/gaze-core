@@ -72,6 +72,28 @@ test("scene preview uses compact bubbles, preserves measurements, and hides on c
       "Calibration error is larger than the bubble"
     )
     expect(measurement).toEqual(original)
+    for (let i = 1; i <= 10; i++) {
+      const now = 1000 + (i * 1000) / 30
+      clock.mockReturnValue(now)
+      await act(async () =>
+        root.render(
+          createElement(ScenePreview, {
+            ...props,
+            gaze: {
+              ...measurement,
+              eyeId: i + 1,
+              eyeTimestamp: now - 5,
+              position: [0.5 + (i % 2 ? 0.001 : -0.001), 0.5],
+            },
+          })
+        )
+      )
+    }
+    expect(
+      host.querySelector<HTMLElement>(".gaze-bubble")!.dataset.motion
+    ).toBe("stable")
+    expect(measurement).toEqual(original)
+    clock.mockReturnValue(1000)
     await act(async () =>
       root.render(createElement(ScenePreview, { ...props, capturing: true }))
     )

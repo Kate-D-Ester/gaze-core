@@ -1,14 +1,15 @@
-import type { Heatmap } from "./heatmap.types"
-import type { GazeMeasurement } from "./scene.types"
+import type { Heatmap, HeatmapRange, HeatmapSample } from "./heatmap.types"
 export type { Heatmap } from "./heatmap.types"
-const eligible = (m: GazeMeasurement) =>
-  m.valid &&
+const eligible = (m: HeatmapSample, includePreview: boolean) =>
+  (m.valid || (includePreview && m.preview === true)) &&
   !!m.position &&
   m.position.every((v) => Number.isFinite(v) && v >= 0 && v <= 1)
 export function buildHeatmap(
-  measurements: GazeMeasurement[],
+  measurements: HeatmapSample[],
   width: number,
-  height: number
+  height: number,
+  range?: HeatmapRange,
+  includePreview = false
 ): Heatmap {
   if (
     !Number.isInteger(width) ||
@@ -19,6 +20,15 @@ export function buildHeatmap(
   ) {
     throw new Error("Invalid heatmap dimensions.")
   }
+  if (
+    range &&
+    (!Number.isFinite(range.startMs) ||
+      !Number.isFinite(range.endMs) ||
+      range.startMs < 0 ||
+      range.endMs <= range.startMs)
+  ) {
+    throw new Error("Choose a valid heatmap time range.")
+  }
   const weights = new Float32Array(width * height)
   const radius = Math.max(1, Math.round(Math.min(width, height) * 0.025))
   const sigma = Math.max(1, radius / 2)
@@ -26,13 +36,21 @@ export function buildHeatmap(
   for (let i = 0; i < measurements.length - 1; i++) {
     const point = measurements[i]
     const next = measurements[i + 1]
-    const dwell = next.timestamp - point.timestamp
+    const gap = next.timestamp - point.timestamp
+    const dwell = range
+      ? Math.max(
+          0,
+          Math.min(next.timestamp, range.endMs) -
+            Math.max(point.timestamp, range.startMs)
+        )
+      : gap
     if (
-      !eligible(point) ||
-      !eligible(next) ||
-      !Number.isFinite(dwell) ||
-      dwell <= 0 ||
-      dwell > 250
+      !eligible(point, includePreview) ||
+      !eligible(next, includePreview) ||
+      !Number.isFinite(gap) ||
+      gap <= 0 ||
+      gap > 250 ||
+      dwell <= 0
     ) {
       continue
     }
@@ -60,15 +78,22 @@ export function buildHeatmap(
   return { width, height, weights, totalDwellMs }
 }
 export function heatmapCanvas(
-  measurements: GazeMeasurement[],
-  background: HTMLCanvasElement
+  measurements: HeatmapSample[],
+  background: HTMLCanvasElement,
+  range?: HeatmapRange,
+  includePreview = false,
+  allowEmpty = false,
+  skipHeatmap = false
 ): HTMLCanvasElement {
   const width = 320
   const height = Math.max(
     1,
     Math.round((width * background.height) / background.width)
   )
-  const map = buildHeatmap(measurements, width, height)
+  const map = buildHeatmap(skipHeatmap ? [] : measurements, width, height, range, includePreview)
+  if (!allowEmpty && map.totalDwellMs <= 0) {
+    throw new Error("No valid gaze dwell in this time range.")
+  }
   const layer = document.createElement("canvas")
   layer.width = width
   layer.height = height
@@ -93,5 +118,38 @@ export function heatmapCanvas(
   ctx.putImageData(data, 0, 0)
   output.drawImage(background, 0, 0)
   output.drawImage(layer, 0, 0, canvas.width, canvas.height)
+  if (includePreview) {
+    const fontSize = Math.max(14, Math.round(canvas.width / 36))
+    output.font = `bold ${fontSize}px sans-serif`
+    output.fillStyle = "rgba(0,0,0,0.75)"
+    output.fillRect(0, 0, canvas.width, fontSize * 1.8)
+    output.fillStyle = "white"
+    output.fillText("UNVERIFIED GAZE PREVIEW", fontSize / 2, fontSize * 1.3)
+  }
   return canvas
+}
+
+/** Translate seconds relative to a recording into its monotonic timestamp range. */
+export function recordingHeatmapRange(
+  start: string,
+  end: string,
+  durationMs: number,
+  startedAt: number
+): HeatmapRange {
+  const from = start.trim() ? Number(start) * 1000 : 0
+  const to = end.trim() ? Number(end) * 1000 : durationMs
+  if (
+    !Number.isFinite(from) ||
+    !Number.isFinite(to) ||
+    !Number.isFinite(startedAt) ||
+    from < 0 ||
+    to <= from ||
+    to > durationMs + 1
+  ) {
+    throw new Error("Choose a valid time range within this recording.")
+  }
+  return {
+    startMs: startedAt + from,
+    endMs: startedAt + Math.min(to, durationMs),
+  }
 }

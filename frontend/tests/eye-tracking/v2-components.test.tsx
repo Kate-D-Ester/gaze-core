@@ -1,20 +1,21 @@
-import { afterEach, expect, mock, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "../../apps/web/node_modules/@happy-dom/global-registrator"
-import { act, createElement } from "../../apps/web/node_modules/react"
-import {
-  createRoot,
-  type Root,
-} from "../../apps/web/node_modules/react-dom/client"
+import type { Root } from "../../apps/web/node_modules/react-dom/client"
 import { SetupStepNavigation } from "../../apps/web/src/features/eye-tracking/components/setup-step-navigation"
 import { SetupStepPanel } from "../../apps/web/src/features/eye-tracking/components/setup-step-panel"
 import { PipelinePreviews } from "../../apps/web/src/features/eye-tracking/components/pipeline-previews"
 import { SpherePreview } from "../../apps/web/src/features/eye-tracking/components/sphere-preview"
 import { LiveControls } from "../../apps/web/src/features/eye-tracking/steps/live-controls"
 import { CalibrationControls } from "../../apps/web/src/features/eye-tracking/steps/calibration-controls"
+import type { TrackingFrame } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
+import type { RigidTransform3D } from "../../apps/web/src/features/eye-tracking/geometry.types"
 import type { TrackerController } from "../../apps/web/src/features/eye-tracking/use-tracker.types"
 
 if (typeof document === "undefined") GlobalRegistrator.register()
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+const { act, createElement } = await import("../../apps/web/node_modules/react")
+const { createRoot } =
+  await import("../../apps/web/node_modules/react-dom/client")
 
 let root: Root
 const host = document.createElement("div")
@@ -114,6 +115,48 @@ test("pipeline and eye model previews retain empty-state labels and metrics", as
   expect(host.querySelector(".eye-sphere-metrics")?.textContent).toContain(
     "observations"
   )
+})
+
+test("the eye preview rotates a side-camera direction when a scene pose is available", async () => {
+  document.body.append(host)
+  const lineTo = mock((_x: number, _y: number) => {})
+  const context = {
+    clearRect() {},
+    beginPath() {},
+    arc() {},
+    ellipse() {},
+    stroke() {},
+    moveTo() {},
+    lineTo,
+    fill() {},
+  } as unknown as CanvasRenderingContext2D
+  const getContext = spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue(context)
+  const frame = {
+    gaze: { origin: [0, 0, 64], direction: [1, 0, 0], pupil: [12, 0, 64] },
+  } as TrackingFrame
+  const pose: RigidTransform3D = {
+    rotation: [0, 0, -1, 0, 1, 0, 1, 0, 0],
+    translation: [0, 0, 0],
+  }
+  try {
+    await act(async () => {
+      root = createRoot(host)
+      root.render(createElement(SpherePreview, { frame, eye: "Left eye" }))
+    })
+    const localLabel = host.querySelector("canvas")?.getAttribute("aria-label")
+    expect(lineTo.mock.lastCall?.[0]).toBeGreaterThan(84)
+    await act(async () => {
+      root.render(createElement(SpherePreview, { frame, eye: "Left eye", pose }))
+    })
+    expect(lineTo.mock.lastCall).toEqual([84, 67])
+    expect(localLabel).toContain("eye-camera axes")
+    expect(host.querySelector("canvas")?.getAttribute("aria-label")).toContain(
+      "scene-camera axes"
+    )
+  } finally {
+    getContext.mockRestore()
+  }
 })
 
 test("eye-only recovery is explicit and exposes an icon to retry only head movements", async () => {

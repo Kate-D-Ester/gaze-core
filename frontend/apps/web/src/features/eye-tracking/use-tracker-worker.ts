@@ -7,6 +7,11 @@ import type { WorkerRequest, WorkerResponse } from "./tracker.worker.types"
 import type { UseTrackerWorkerCallbacks } from "./use-tracker-worker.types"
 import type { TrackerRuntime } from "./use-tracker.types"
 import { VideoFrameClock } from "./video-frame-clock"
+
+const trackingIntervalMs = 1000 / 30
+// Display timestamps can be rounded, especially at a 60 Hz refresh rate.
+const frameTimestampToleranceMs = 0.5
+
 export function useTrackerWorker(
   runtime: TrackerRuntime,
   sourceCanvas: MutableRefObject<HTMLCanvasElement | null>,
@@ -143,7 +148,12 @@ export function useTrackerWorker(
     let previewMaskGeneration = -1
     const loop = (time: number) => {
       raf = requestAnimationFrame(loop)
-      if (!c.source || !c.ready || c.inflight || time - last < 1000 / 24) {
+      if (
+        !c.source ||
+        !c.ready ||
+        c.inflight ||
+        time - last + frameTimestampToleranceMs < trackingIntervalMs
+      ) {
         return
       }
       const display = sourceCanvas.current
@@ -250,6 +260,7 @@ export function useTrackerWorker(
         timestamp,
         generation: c.generation,
         includePreviewMasks,
+        ...(c.restoredModel && { restoredModel: c.restoredModel }),
       }
       c.inflight = true
       c.inflightGeneration = c.generation

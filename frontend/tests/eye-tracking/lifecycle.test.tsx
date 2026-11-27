@@ -242,6 +242,72 @@ test("same-camera reconnect retains the worker model but discards its old in-fli
   expect(requests[1].settings.locked).toBe(true)
 })
 
+test("restoring eye geometry sends the saved model and region on the next worker frame", async () => {
+  let tick!: FrameRequestCallback
+  const requests: WorkerRequest[] = []
+  globalThis.requestAnimationFrame = (callback) => {
+    tick = callback
+    return 1
+  }
+  HTMLCanvasElement.prototype.getContext = (() => ({
+    drawImage() {},
+    clearRect() {},
+    getImageData: () => ({ data: new Uint8ClampedArray(640 * 360 * 4) }),
+  })) as any
+  Object.defineProperty(HTMLVideoElement.prototype, "readyState", {
+    configurable: true,
+    get: () => 2,
+  })
+  await act(async () =>
+    root?.render(createElement(Harness, { key: "restore" }))
+  )
+  const worker = workers.at(-1)!
+  worker.postMessage = (request) => requests.push(request)
+  await act(async () => worker.onmessage({ data: { type: "ready" } }))
+  let pending!: Promise<void>
+  await act(async () => {
+    pending = controller.startCamera("camera-1")
+  })
+  await act(async () => resolveCamera(stream()))
+  await act(async () => {
+    resolvePlay()
+    await pending
+  })
+  const size = { width: 640, height: 360 }
+  const model = {
+    center: [313, 201] as [number, number],
+    radius: 94,
+    residual: 1,
+    samples: 45,
+    coverage: 0.75,
+    ready: true,
+  }
+  const settings = {
+    ...controller.settings,
+    roi: { x: 180, y: 120, width: 260, height: 180 },
+  }
+  const saved = {
+    model,
+    settings,
+    frameDimensions: size,
+    captureSize: size,
+    transform: controller.transform,
+  }
+  await act(async () => {
+    expect(
+      controller.restoreEyeSetup({
+        ...saved,
+        captureSize: { width: 320, height: 240 },
+      })
+    ).toBe(false)
+    expect(controller.restoreEyeSetup(saved)).toBe(true)
+    tick(100)
+  })
+  expect(requests).toHaveLength(1)
+  expect(requests[0].restoredModel).toEqual(model)
+  expect(requests[0].settings).toEqual({ ...settings, locked: true })
+})
+
 test.each([false, true])(
   "manual model locks without a new worker frame (scene mode: %s)",
   async (sceneMode) => {
@@ -503,9 +569,9 @@ test("settings edits and source restarts cannot queue frames behind an active wo
   expect(requests).toHaveLength(1)
   await act(async () => {
     controller.configure({ threshold: 5 })
-    tick(200)
+    tick(110)
     controller.configure({ threshold: 10 })
-    tick(300)
+    tick(120)
   })
   expect(requests).toHaveLength(1)
   await act(async () => {
@@ -516,7 +582,7 @@ test("settings edits and source restarts cannot queue frames behind an active wo
         message: "stale",
       },
     })
-    tick(400)
+    tick(100 + 1000 / 30)
   })
   expect(controller.error).toBe("")
   expect(requests).toHaveLength(2)

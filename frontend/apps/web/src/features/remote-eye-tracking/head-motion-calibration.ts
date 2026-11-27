@@ -7,6 +7,7 @@ import {
 import type {
   HeadCorrectionFitScore,
   HeadResidualSample,
+  MotionTargetSample,
   RemoteHeadCorrection,
   RemoteMotionHold,
 } from "./head-motion-calibration.types"
@@ -18,13 +19,48 @@ import type {
 } from "./remote-eye-tracking.types"
 
 export const MIN_HEAD_CORRECTION_SAMPLES = 48
-// Motion observations are independent labels at the same visible center target,
+// Motion observations are labels at the same visible fixation target,
 // not an uninterrupted fixation. A longer outage still starts a new hold.
 export const IR_HEAD_FRAME_MAX_GAP_MS = 2000
 const MIN_DURATION_MS = 2000
 // An axis must move enough to identify its slope. Other axes can remain still.
 const MIN_POSE_SPANS = [0.03, 0.03, 0.03, 0.01, 0.01, 0.03]
 const TEMPORAL_BLOCKS = 4
+// Bound synchronous fitting cost as well as persisted pose support.
+const MAX_MOTION_SAMPLES = 600
+
+export const REMOTE_HEAD_TARGETS: Point[] = [
+  [0.5, 0.5],
+  [0.25, 0.25],
+  [0.75, 0.25],
+  [0.75, 0.75],
+  [0.25, 0.75],
+]
+
+function motionGroups<T extends MotionTargetSample>(samples: T[]): T[][] {
+  const groups = new Map<string, T[]>()
+  for (const sample of samples) {
+    const key = sample.target.join(",")
+    const group = groups.get(key) ?? []
+    group.push(sample)
+    groups.set(key, group)
+  }
+  return [...groups.values()]
+}
+
+/** Every location has its own contiguous validation blocks, regardless of FPS. */
+export function remoteMotionBlocks<T extends MotionTargetSample>(
+  samples: T[]
+): T[][] {
+  return motionGroups(samples).flatMap((group) =>
+    Array.from({ length: TEMPORAL_BLOCKS }, (_, block) =>
+      group.slice(
+        Math.floor((block * group.length) / TEMPORAL_BLOCKS),
+        Math.floor(((block + 1) * group.length) / TEMPORAL_BLOCKS)
+      )
+    )
+  )
+}
 
 function median(values: number[]): number {
   const sorted = [...values].sort((left, right) => left - right)
@@ -43,6 +79,52 @@ function bounds(poses: number[][]): RemoteHeadCorrection["poseBounds"] {
       Math.max(...poses.map((pose) => pose[axis]!))
     ),
   }
+}
+
+/** Require movement in the axes this camera can measure, within one fixation. */
+export function hasRemoteHeadMotionCoverage(
+  samples: CalibrationSample[]
+): boolean {
+  if (
+    samples.length < 2 ||
+    samples.some(
+      (sample) =>
+        !sample.observation.pose ||
+        sample.observation.pose.kind !== samples[0]!.observation.pose?.kind
+    )
+  ) {
+    return false
+  }
+  const observed = bounds(
+    samples.map((sample) => poseVector(sample.observation.pose!))
+  )
+  const firstAxis =
+    samples[0]!.observation.pose!.kind === "eye-reference" ? 3 : 0
+  return MIN_POSE_SPANS.every(
+    (minimum, axis) =>
+      axis < firstAxis || observed.max[axis]! - observed.min[axis]! >= minimum
+  )
+}
+
+/** The live protocol requires all five complete holds; legacy replay is separate. */
+export function isCompleteRemoteHeadCapture(
+  calibration: RemoteCalibration,
+  input: CalibrationSample[],
+  minimumDurationMs: number
+): boolean {
+  const hold = collectRemoteHeadHold(calibration, input)
+  if (!hold) {
+    return false
+  }
+  const groups = motionGroups(hold.samples)
+  return (
+    groups.length === REMOTE_HEAD_TARGETS.length &&
+    groups.every(
+      (group) =>
+        group.at(-1)!.observation.timestamp - group[0]!.observation.timestamp >=
+          minimumDurationMs && hasRemoteHeadMotionCoverage(group)
+    )
+  )
 }
 
 /** Bound extrapolation without changing the direction of coupled head motion. */
@@ -94,17 +176,34 @@ function train(
   regularization: number
 ): RemoteHeadCorrection | null {
   const poseBounds = bounds(samples.map((sample) => sample.pose))
-  const mean = MIN_POSE_SPANS.map(
-    (_, axis) =>
-      samples.reduce((sum, sample) => sum + sample.pose[axis]!, 0) /
-      samples.length
-  )
+  const groups = motionGroups(samples)
+  // A fixation can have its own static bias and resting pose. Only changes
+  // within that fixation identify a motion slope; between-target offsets do not.
+  const centered = groups.flatMap((group) => {
+    const mean = MIN_POSE_SPANS.map(
+      (_, axis) =>
+        group.reduce((sum, sample) => sum + sample.pose[axis]!, 0) /
+        group.length
+    )
+    const residualMean = [0, 1].map(
+      (axis) =>
+        group.reduce((sum, sample) => sum + sample.residual[axis]!, 0) /
+        group.length
+    )
+    return group.map((sample) => ({
+      pose: sample.pose.map((value, axis) => value - mean[axis]!),
+      residual: sample.residual.map(
+        (value, axis) => value - residualMean[axis]!
+      ) as Point,
+      weight: 1 / group.length,
+    }))
+  })
   const scale = MIN_POSE_SPANS.map((minimumSpan, axis) => {
     const variance =
-      samples.reduce(
-        (sum, sample) => sum + (sample.pose[axis]! - mean[axis]!) ** 2,
+      centered.reduce(
+        (sum, sample) => sum + sample.weight * sample.pose[axis]! ** 2,
         0
-      ) / samples.length
+      ) / groups.length
     return Math.max(Math.sqrt(variance), minimumSpan / 4)
   })
   if (
@@ -115,16 +214,10 @@ function train(
   ) {
     return null
   }
-  const residualMean: Point = [0, 1].map(
-    (axis) =>
-      samples.reduce((sum, sample) => sum + sample.residual[axis]!, 0) /
-      samples.length
-  ) as Point
-  // Center both variables to fit a nuisance intercept. Only the slopes are applied,
-  // anchored at the frozen spatial pose, so this hold cannot shift the whole eye grid.
-  const standardized = samples.map((sample) =>
+  // Only slopes are applied, anchored at the frozen spatial pose.
+  const standardized = centered.map((sample) =>
     observedAxes.map(
-      (axis) => (sample.pose[axis]! - mean[axis]!) / scale[axis]!
+      (axis) => (Math.sqrt(sample.weight) * sample.pose[axis]!) / scale[axis]!
     )
   )
   const basis = identifiableHeadMotionBasis(standardized)
@@ -136,11 +229,11 @@ function train(
       direction.reduce((sum, value, column) => sum + value * row[column]!, 0)
     )
   )
-  const targets: Point[] = samples.map((sample) => [
-    sample.residual[0] - residualMean[0],
-    sample.residual[1] - residualMean[1],
+  const targets: Point[] = centered.map((sample) => [
+    Math.sqrt(sample.weight) * sample.residual[0],
+    Math.sqrt(sample.weight) * sample.residual[1],
   ])
-  const penalty = Math.sqrt(regularization * samples.length)
+  const penalty = Math.sqrt(regularization * groups.length)
   for (let column = 0; column < basis.length; column++) {
     rows.push(basis.map((_, index) => (index === column ? penalty : 0)))
     targets.push([0, 0])
@@ -173,7 +266,10 @@ function train(
     baselineRms: 0,
     correctedRms: 0,
     sampleCount: samples.length,
-    durationMs: samples.at(-1)!.timestamp - samples[0]!.timestamp,
+    durationMs: groups.reduce(
+      (sum, group) => sum + group.at(-1)!.timestamp - group[0]!.timestamp,
+      0
+    ),
     maxCorrection: 0.25,
   }
   const magnitudes = samples
@@ -196,9 +292,33 @@ function squaredError(sample: HeadResidualSample, correction?: Point): number {
   )
 }
 
+function residualRms(
+  samples: HeadResidualSample[],
+  model?: RemoteHeadCorrection
+): number {
+  const groups = motionGroups(samples)
+  return Math.sqrt(
+    groups.reduce(
+      (total, group) =>
+        total +
+        group.reduce(
+          (sum, sample) =>
+            sum +
+            squaredError(
+              sample,
+              model ? correctionAtPose(model, sample.pose) : undefined
+            ),
+          0
+        ) /
+          group.length,
+      0
+    ) / groups.length
+  )
+}
+
 /**
- * Learn residual drift during one known center fixation. Contiguous held-out
- * blocks test temporal generalization; they do not certify whole-screen accuracy.
+ * Keep each instructed fixation separate. Legacy center-only captures remain
+ * replayable; a multi-target capture must contain every instructed location.
  */
 export function collectRemoteHeadHold(
   calibration: RemoteCalibration,
@@ -208,9 +328,13 @@ export function collectRemoteHeadHold(
     calibration.mode === "ir" ? IR_HEAD_FRAME_MAX_GAP_MS : 500
   if (
     input.length < MIN_HEAD_CORRECTION_SAMPLES ||
-    input.length > 4096 ||
     input.some(
-      (sample) => sample.target[0] !== 0.5 || sample.target[1] !== 0.5
+      (sample) =>
+        !REMOTE_HEAD_TARGETS.some(
+          (target) =>
+            sample.target.length === 2 &&
+            target.every((value, axis) => value === sample.target[axis])
+        )
     ) ||
     !calibration.poseSamples.length
   ) {
@@ -233,30 +357,71 @@ export function collectRemoteHeadHold(
     }
     samples.push(sample)
   }
+  let groups = motionGroups(samples)
+  const inputGroups = new Map(
+    motionGroups(input).map((group) => [group[0]!.target.join(","), group])
+  )
+  const legacyCenter = inputGroups.size === 1 && inputGroups.has("0.5,0.5")
   if (
     samples.length < MIN_HEAD_CORRECTION_SAMPLES ||
+    (!legacyCenter && groups.length !== REMOTE_HEAD_TARGETS.length) ||
+    groups.some(
+      (group, index) =>
+        index > 0 &&
+        group[0]!.observation.timestamp <=
+          groups[index - 1]!.at(-1)!.observation.timestamp
+    ) ||
     // IR pupil loss is intermittent even with a visible face. Count and time
     // continuity below qualify the usable hold; invalid frames never train it.
-    (calibration.mode !== "ir" && samples.length / input.length < 0.8) ||
-    samples.at(-1)!.observation.timestamp - samples[0]!.observation.timestamp <
-      MIN_DURATION_MS ||
+    groups.some(
+      (group) =>
+        group.length < MIN_HEAD_CORRECTION_SAMPLES ||
+        group.at(-1)!.observation.timestamp - group[0]!.observation.timestamp <
+          MIN_DURATION_MS ||
+        (calibration.mode !== "ir" &&
+          group.length / inputGroups.get(group[0]!.target.join(","))!.length <
+            0.8) ||
+        group.some(
+          (sample, index) =>
+            index > 0 &&
+            sample.observation.timestamp -
+              group[index - 1]!.observation.timestamp >
+              maximumGapMs
+        )
+    ) ||
     samples.some(
       (sample, index) =>
         index > 0 &&
-        (sample.observation.timestamp <=
-          samples[index - 1]!.observation.timestamp ||
-          sample.observation.timestamp -
-            samples[index - 1]!.observation.timestamp >
-            maximumGapMs)
+        sample.observation.timestamp <=
+          samples[index - 1]!.observation.timestamp
     )
   ) {
     return null
   }
-  const poseBounds = bounds(
-    samples.map((sample) => poseVector(sample.observation.pose!))
+  // Qualify continuity and availability before reducing high-FPS captures.
+  // Keep each hold's endpoints and evenly spaced frames, within profile limits.
+  const maximumPerTarget = Math.floor(MAX_MOTION_SAMPLES / groups.length)
+  groups = groups.map((group) =>
+    group.length <= maximumPerTarget
+      ? group
+      : Array.from(
+          { length: maximumPerTarget },
+          (_, index) =>
+            group[
+              Math.floor((index * (group.length - 1)) / (maximumPerTarget - 1))
+            ]!
+        )
+  )
+  const holdBounds = groups.map((group) =>
+    bounds(group.map((sample) => poseVector(sample.observation.pose!)))
   )
   const observedAxes = MIN_POSE_SPANS.flatMap((minimumSpan, axis) =>
-    poseBounds.max[axis]! - poseBounds.min[axis]! >= minimumSpan ? [axis] : []
+    holdBounds.every(
+      (poseBounds) =>
+        poseBounds.max[axis]! - poseBounds.min[axis]! >= minimumSpan
+    )
+      ? [axis]
+      : []
   )
   if (!observedAxes.length) {
     return null
@@ -269,10 +434,15 @@ export function collectRemoteHeadHold(
     return null
   }
   return {
-    samples,
+    samples: groups.flat(),
     observedAxes,
-    durationMs:
-      samples.at(-1)!.observation.timestamp - samples[0]!.observation.timestamp,
+    durationMs: groups.reduce(
+      (sum, group) =>
+        sum +
+        group.at(-1)!.observation.timestamp -
+        group[0]!.observation.timestamp,
+      0
+    ),
   }
 }
 
@@ -292,6 +462,7 @@ export function fitRemoteHeadCorrection(
       sample.observation
     )!
     return {
+      target: sample.target,
       timestamp: sample.observation.timestamp,
       pose: poseVector(sample.observation.pose!),
       residual: [sample.target[0] - point[0], sample.target[1] - point[1]],
@@ -303,31 +474,30 @@ export function fitRemoteHeadCorrection(
   if (!reference.every(Number.isFinite)) {
     return null
   }
-  const baselineRms = Math.sqrt(
-    samples.reduce((sum, sample) => sum + squaredError(sample), 0) /
-      samples.length
-  )
-  const activeBaselineRms = Math.sqrt(
-    samples.reduce((sum, sample) => {
-      const correction = previous
-        ? correctionAtPose(previous, sample.pose)
-        : undefined
-      return sum + squaredError(sample, correction)
-    }, 0) / samples.length
-  )
-  if (!Number.isFinite(activeBaselineRms) || activeBaselineRms < 0.01) {
+  const baselineRms = residualRms(samples)
+  const activeBaselineRms = residualRms(samples, previous)
+  if (
+    !Number.isFinite(activeBaselineRms) ||
+    activeBaselineRms < 0.01 ||
+    baselineRms < 0.01
+  ) {
     return null
   }
+  const groupSizes = new Map(
+    motionGroups(samples).map((group) => [
+      group[0]!.target.join(","),
+      group.length,
+    ])
+  )
   let best: HeadCorrectionFitScore | null = null
   for (const regularization of [0.01, 0.1, 1, 10]) {
     let totalError = 0
     let supported = true
-    for (let block = 0; block < TEMPORAL_BLOCKS; block++) {
-      const start = Math.floor((block * samples.length) / TEMPORAL_BLOCKS)
-      const end = Math.floor(((block + 1) * samples.length) / TEMPORAL_BLOCKS)
-      const heldOut = samples.slice(start, end)
+    const blocks = remoteMotionBlocks(samples)
+    for (const heldOut of blocks) {
+      const excluded = new Set(heldOut)
       const model = train(
-        [...samples.slice(0, start), ...samples.slice(end)],
+        samples.filter((sample) => !excluded.has(sample)),
         reference,
         observedAxes,
         regularization
@@ -358,9 +528,9 @@ export function fitRemoteHeadCorrection(
         supported = false
         break
       }
-      totalError += corrected
+      totalError += corrected / groupSizes.get(heldOut[0]!.target.join(","))!
     }
-    const correctedRms = Math.sqrt(totalError / samples.length)
+    const correctedRms = Math.sqrt(totalError / groupSizes.size)
     if (
       supported &&
       Number.isFinite(correctedRms) &&
@@ -371,6 +541,7 @@ export function fitRemoteHeadCorrection(
   }
   if (
     !best ||
+    best.correctedRms > baselineRms * 0.75 ||
     best.correctedRms > activeBaselineRms * 0.75 ||
     activeBaselineRms - best.correctedRms < 0.003
   ) {

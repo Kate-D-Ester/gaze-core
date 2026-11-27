@@ -141,3 +141,42 @@ test("marks an unfinished eye-data gap when recording stops without another fram
   expect(batches[0].captureGaps[0].resumedAt).toBeNull()
   expect(batches[0].captureGaps[0].durationMs).toBe(2000)
 })
+
+test("snapshots current gaze rows without stopping the native recording", async () => {
+  const rows: unknown[] = []
+  let stopped = false
+  const recorder = new BinocularRecorder({
+    startRecording: async () => ({ sessionId: "live", mimeType: "video/mp4" }),
+    appendRecordingBatch: async (_id, json) => { rows.push(...JSON.parse(json).records) },
+    stopRecording: async () => { stopped = true; return [] },
+    loadRecordingSession: async () => JSON.stringify({ id: "live", records: rows }),
+  })
+  await recorder.start({ id: "live", startedAt: Date.now() })
+  recorder.append({ timestamp: 10, eyeId: 1, sceneId: 2, confidence: 0.9, position: [0.4, 0.5], pixels: [1, 2], valid: true, reason: "", extrapolated: false }, null)
+  const current = await recorder.snapshot()
+  expect(current.records).toHaveLength(1)
+  expect(stopped).toBe(false)
+})
+
+test("uses the native recording start time instead of the earlier request time", async () => {
+  const recorder = new BinocularRecorder({
+    startRecording: async () => ({ sessionId: "delayed", mimeType: "video/mp4", startedAtWallMs: 3000, startedAtNs: 3_000_000_000 }),
+    appendRecordingBatch: async () => {}, stopRecording: async () => [], loadRecordingSession: async () => null,
+  })
+  const result = await recorder.start({ id: "delayed", startedAt: 1000 })
+  expect(result.startedAtWallMs).toBe(3000)
+  expect((await recorder.snapshot()).recordingStartedAtWallMs).toBe(3000)
+})
+
+test("does not include a scene frame captured before recording started", async () => {
+  const rows: unknown[] = []
+  const recorder = new BinocularRecorder({
+    startRecording: async () => ({ sessionId: "sample", mimeType: "video/mp4", startedAtNs: 100_000_000 }),
+    appendRecordingBatch: async (_id, json) => { rows.push(...JSON.parse(json).records) },
+    stopRecording: async () => [], loadRecordingSession: async () => null,
+  })
+  await recorder.start({ id: "sample", startedAt: Date.now() })
+  recorder.append({ timestamp: 120, eyeId: 1, sceneId: 2, sceneTimestamp: 90, confidence: 0.9, position: [0.4, 0.5], pixels: [1, 2], valid: true, reason: "", extrapolated: false }, null)
+  await recorder.stop()
+  expect(rows).toHaveLength(0)
+})

@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
-import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -99,8 +98,9 @@ class NetworkStreamFeed(
   }
 
   private fun readMjpegFrames(input: InputStream) {
+    val reader = MjpegFrameReader(input, shouldStop = { stopped.get() })
     while (!stopped.get()) {
-      val frame = readJpeg(input) ?: break
+      val frame = reader.readFrame() ?: break
       val bitmap = BitmapFactory.decodeByteArray(frame, 0, frame.size)
         ?: continue
       try {
@@ -114,30 +114,6 @@ class NetworkStreamFeed(
     if (!stopped.get()) {
       throw IllegalStateException("The MJPEG stream ended. Check the camera and try again.")
     }
-  }
-
-  private fun readJpeg(input: InputStream): ByteArray? {
-    var previous = -1
-    while (!stopped.get()) {
-      val value = input.read()
-      if (value < 0) return null
-      if (previous == 0xFF && value == 0xD8) {
-        val output = ByteArrayOutputStream(32 * 1024)
-        output.write(0xFF)
-        output.write(0xD8)
-        var prior = -1
-        while (!stopped.get()) {
-          val next = input.read()
-          if (next < 0) return null
-          output.write(next)
-          if (prior == 0xFF && next == 0xD9) return output.toByteArray()
-          prior = next
-        }
-        return null
-      }
-      previous = value
-    }
-    return null
   }
 
   private fun startPlatformVideo(url: URL) {

@@ -2,7 +2,7 @@ import type { EyeObservation, SceneObservation, VideoArtifact } from "../../came
 import type { EyeRay, Point, SceneMeasurement } from "./web-scene-core"
 
 type RecordingRuntime = {
-  startRecording(id: string, metadata: string): Promise<{ sessionId: string; mimeType: string; startedAtNs?: number }>
+  startRecording(id: string, metadata: string): Promise<{ sessionId: string; mimeType: string; startedAtNs?: number; startedAtWallMs?: number }>
   appendRecordingBatch(id: string, batch: string): Promise<void>
   stopRecording(reason?: string): Promise<VideoArtifact[]>
   loadRecordingSession(id: string): Promise<string | null>
@@ -27,11 +27,13 @@ export class BinocularRecorder {
 
   constructor(private readonly runtime: RecordingRuntime, onError: (error: unknown) => void = () => undefined) { this.onError = onError }
 
-  async start(metadata: RecordingMetadata): Promise<void> {
+  async start(metadata: RecordingMetadata): Promise<{ startedAtWallMs: number }> {
     if (this.metadata) throw new Error("A binocular recording is already active.")
     const result = await this.runtime.startRecording(metadata.id, JSON.stringify(metadata))
-    this.metadata = { ...metadata, recordingStartedAtNs: result.startedAtNs ?? null }
+    const startedAtWallMs = result.startedAtWallMs ?? Date.now()
+    this.metadata = { ...metadata, recordingStartedAtNs: result.startedAtNs ?? null, recordingStartedAtWallMs: startedAtWallMs }
     this.pending = []; this.gaps = []; this.eyes = []; this.hands = []; this.count = 0; this.eyeCount = 0; this.handCount = 0; this.lastEyeTimestampNs = typeof result.startedAtNs === "number" ? { eye: result.startedAtNs, eye2: result.startedAtNs } : {}; this.seenEyeId = null; this.writeQueue = Promise.resolve()
+    return { startedAtWallMs }
   }
 
   attach(metadata: RecordingMetadata, existingRows: number): void {
@@ -58,12 +60,12 @@ export class BinocularRecorder {
   append(measurement: SceneMeasurement, eyes: DualEyeFeatures | null): void {
     if (!this.metadata || measurement.eyeId === null || measurement.eyeId === this.seenEyeId) return
     const startedNs = this.metadata.recordingStartedAtNs
-    if (typeof startedNs === "number" && measurement.timestamp * 1_000_000 < startedNs) return
+    const sceneTime = measurement.sceneTimestamp ?? measurement.timestamp
+    if (typeof startedNs === "number" && (measurement.timestamp * 1_000_000 < startedNs || sceneTime * 1_000_000 < startedNs)) return
     this.seenEyeId = measurement.eyeId
     if (this.count >= 18_000 || Date.now() - this.metadata.startedAt >= 600_000) {
       this.onError(new Error("The recording reached its time or sample limit.")); return
     }
-    const sceneTime = measurement.sceneTimestamp ?? measurement.timestamp
     const elapsedMs = typeof startedNs === "number" ? Math.max(0, sceneTime - startedNs / 1_000_000) : Math.max(0, Date.now() - this.metadata.startedAt)
     this.pending.push({ timestamp: measurement.timestamp, elapsedMs, eyeFrameId: measurement.eyeId, sceneFrameId: measurement.sceneId,
       eyeTimestampNs: measurement.eyeTimestamp == null ? null : measurement.eyeTimestamp * 1_000_000,
@@ -139,6 +141,14 @@ export class BinocularRecorder {
     this.metadata = null
     if (saveError) throw saveError
     return this.finish(metadata, videos)
+  }
+
+  async snapshot(): Promise<Record<string, unknown>> {
+    const metadata = this.metadata
+    if (!metadata) throw new Error("No binocular recording is active.")
+    await this.flush()
+    const savedJson = await this.runtime.loadRecordingSession(metadata.id)
+    return savedJson ? JSON.parse(savedJson) as Record<string, unknown> : metadata
   }
 
   async finishExternal(videos: VideoArtifact[]): Promise<{ id: string; videos: VideoArtifact[]; [key: string]: unknown }> {

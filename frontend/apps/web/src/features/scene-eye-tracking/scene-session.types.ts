@@ -3,6 +3,7 @@ import type { CalibrationFitResult } from "./calibration"
 import type {
   CalibrationHold,
   CalibrationMethod,
+  CalibrationPair,
   CollectionResult,
   Collector,
   GazeMeasurement,
@@ -20,6 +21,9 @@ export type FailedSceneCandidate = {
 export type SceneSessionSnapshot = {
   depthSweep?: "ready" | "recording" | null
   depthSweepSamples?: number
+  depthSweepReady?: boolean
+  depthSweepFinishRequested?: boolean
+  fixedDistance?: boolean
   binocular?: boolean
   distancePass?: "near" | "move-farther" | "far" | null
   failedCandidate?: FailedSceneCandidate | null
@@ -33,6 +37,15 @@ export type SceneSessionSnapshot = {
   offset: Point
   measurement: GazeMeasurement | null
   trace: GazeMeasurement[]
-  fitFailure: (CalibrationFitResult & { holds: CalibrationHold[] }) | null
+  fitFailure:
+    | (CalibrationFitResult & { holds: CalibrationHold[]; sweep?: CalibrationPair[] })
+    | null
   reusedCalibration?: boolean
+}
+export type SceneSessionOptions = {
+  allowEarlyHandLock?: boolean
+}
+
+export type SceneCaptureOptions = {
+  fixedDistance?: boolean
 }

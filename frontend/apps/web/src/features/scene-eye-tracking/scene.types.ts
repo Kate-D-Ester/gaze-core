@@ -10,6 +10,7 @@ export type BinocularSceneGeometry = {
   first: RigidTransform3D
   second: RigidTransform3D
   horizontalFov: number
+  reflections?: SceneCameraReflections
   /** Automatic fits use an assumed eye spacing; this is not a measured distance. */
   assumedEyeSpacingMm?: number
   /** Eye-to-target distance for the first steady fingertip, in model units. */
@@ -21,7 +22,16 @@ export type BinocularSceneRig = {
   secondEye: Vector3
 }
 
-export type CameraOrientation = { eye: CameraTransform; scene: CameraTransform }
+export type CameraOrientation = {
+  eye: CameraTransform
+  secondEye?: CameraTransform
+  scene: CameraTransform
+}
+export type SceneCameraReflections = {
+  first: boolean
+  second: boolean
+  scene: boolean
+}
 
 export type Landmark = { x: number; y: number; z: number }
 export type CalibrationMethod = "hand" | "marker" | "one-point"
@@ -79,14 +89,18 @@ export type CalibrationHold = {
 export type Collector = {
   mode: "calibration" | "validation"
   holds: CalibrationHold[]
-  pending: CalibrationPair[]
+  pending: { pair: CalibrationPair; observedMs: number }[]
+  settling: CalibrationPair[]
   anchor: CalibrationPair | null
   candidate: CalibrationPair | null
   lastEyeId: number
   lastSceneId: number
   lastTimestamp: number
+  lastReferenceTimestamp?: number
   armed: boolean
   paused: boolean
+  pauseStartedAt?: number
+  pausedAt?: number
   heldDurationMs: number
   recoveryLimitMs: number
   targetOverride: Point | null
@@ -94,6 +108,8 @@ export type Collector = {
   automatic?: boolean
   freeTarget?: boolean
   regionTarget?: boolean
+  binocular?: boolean
+  allowEarlyLock?: boolean
   movementSince?: number | null
 }
 export type CollectionResult = {
@@ -106,6 +122,7 @@ export type CollectionResult = {
   status: "waiting" | "settling" | "capturing" | "paused" | "saved"
   samples: number
   target: Point | null
+  targetIsRegion?: boolean
 }
 export type SceneCalibration = {
   model: "affine" | "quadratic" | "projective"

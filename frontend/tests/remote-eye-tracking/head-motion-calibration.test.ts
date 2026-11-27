@@ -7,7 +7,10 @@ import {
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
 import {
   applyRemoteHeadCorrection,
+  collectRemoteHeadHold,
   fitRemoteHeadCorrection,
+  hasRemoteHeadMotionCoverage,
+  REMOTE_HEAD_TARGETS,
 } from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
 import { RGB_BASE_MODEL_VERSION } from "../../apps/web/src/features/remote-eye-tracking/rgb-model-version"
 import type {
@@ -111,6 +114,170 @@ function samples(deltaAt = motion, noisy = false): CalibrationSample[] {
     ),
   }))
 }
+
+const motionTargets = REMOTE_HEAD_TARGETS
+function multiTargetMotion(stationary = false): CalibrationSample[] {
+  return motionTargets.flatMap((target, targetId) =>
+    samples().map((sample, index) => ({
+      target,
+      targetId,
+      observation: observation(
+        stationary ? [targetId * 0.08, 0, 0, 0, 0, 0] : motion(index),
+        target,
+        targetId * 10000 + sample.observation.timestamp
+      ),
+    }))
+  )
+}
+
+test("motion collection preserves five fixation labels and permits transitions between holds", () => {
+  const input = multiTargetMotion()
+  const hold = collectRemoteHeadHold(calibration(), input)
+  expect(hold).not.toBeNull()
+  expect(hold!.samples).toEqual(input)
+  // Transition time is not time spent measuring motion.
+  expect(hold!.durationMs).toBe(5 * 5950)
+  expect(hold!.observedAxes).toEqual([0, 1, 2, 3, 4, 5])
+})
+
+test("close-up IR motion coverage requires translation and scale without unavailable face rotations", () => {
+  const closeup = samples().map((sample) => ({
+    ...sample,
+    observation: {
+      ...sample.observation,
+      pose: {
+        ...sample.observation.pose!,
+        kind: "eye-reference" as const,
+        yaw: null,
+        pitch: null,
+        roll: null,
+      },
+    },
+  }))
+  expect(hasRemoteHeadMotionCoverage(closeup)).toBe(true)
+  expect(
+    hasRemoteHeadMotionCoverage(
+      closeup.map((sample) => ({
+        ...sample,
+        observation: {
+          ...sample.observation,
+          pose: { ...sample.observation.pose, scale: 0.2 },
+        },
+      }))
+    )
+  ).toBe(false)
+})
+
+test("high-FPS motion captures retain all five holds with bounded fitting and persistence", () => {
+  const input = motionTargets.flatMap((target, targetId) =>
+    Array.from({ length: 1201 }, (_, index) => ({
+      target,
+      targetId,
+      observation: observation(
+        motion(index / 10),
+        target,
+        targetId * 15000 + index * 10
+      ),
+    }))
+  )
+  const hold = collectRemoteHeadHold(calibration(), input)
+  expect(hold).not.toBeNull()
+  expect(hold!.samples.length).toBe(600)
+  expect(hold!.durationMs).toBe(60000)
+  expect(new Set(hold!.samples.map((sample) => sample.targetId)).size).toBe(5)
+  const fitted = fitRemoteHeadCorrection(calibration(), input)
+  expect(fitted).not.toBeNull()
+  expect(isRemoteCalibration(fitted)).toBe(true)
+})
+
+test("a retry cannot replace a bad old correction with a fit worse than the uncorrected spatial baseline", () => {
+  const original = fitRemoteHeadCorrection(calibration(), samples())!
+  const previouslyWrong = {
+    ...original,
+    headCorrection: {
+      ...original.headCorrection!,
+      coefficients: original.headCorrection!.coefficients.map((row) =>
+        row.map((value) => -2 * value)
+      ) as [number[], number[]],
+    },
+  }
+  const input = samples().map((sample) => ({
+    ...sample,
+    observation: { ...sample.observation, basePoint: [0.53, 0.5] as Point },
+  }))
+  expect(fitRemoteHeadCorrection(previouslyWrong, input)).toBeNull()
+})
+
+test("each moving fixation must be complete; static pose differences between targets are not motion evidence", () => {
+  const input = multiTargetMotion()
+  expect(collectRemoteHeadHold(calibration(), input.slice(0, -120))).toBeNull()
+  expect(collectRemoteHeadHold(calibration(), input.slice(0, -90))).toBeNull()
+  expect(
+    collectRemoteHeadHold(calibration(), multiTargetMotion(true))
+  ).toBeNull()
+  const interrupted = input.map((sample, index) => ({
+    ...sample,
+    observation: {
+      ...sample.observation,
+      timestamp: sample.observation.timestamp + (index >= 60 ? 1000 : 0),
+    },
+  }))
+  expect(collectRemoteHeadHold(calibration(), interrupted)).toBeNull()
+  const interleaved = Array.from({ length: 120 }, (_, frame) =>
+    motionTargets.map((_, targetId) => {
+      const sample = input[targetId * 120 + frame]!
+      return {
+        ...sample,
+        observation: {
+          ...sample.observation,
+          timestamp: frame * 250 + targetId * 50,
+        },
+      }
+    })
+  ).flat()
+  expect(collectRemoteHeadHold(calibration(), interleaved)).toBeNull()
+})
+
+test("residual compensation learns motion at every fixation without replacing their gaze labels", () => {
+  const fitted = fitRemoteHeadCorrection(calibration(), multiTargetMotion())
+  expect(fitted).not.toBeNull()
+  for (const target of motionTargets) {
+    const predicted = predictRemoteGaze(
+      fitted!,
+      observation(motion(7.3), target)
+    )!
+    expect(
+      Math.hypot(predicted[0] - target[0], predicted[1] - target[1])
+    ).toBeLessThan(0.003)
+  }
+})
+
+test("different fixation offsets cannot be mistaken for head-motion slopes", () => {
+  const input = multiTargetMotion().map((sample, index) => {
+    const group = sample.targetId as number
+    const delta = motion(index % 120)
+    delta[0]! += (group - 2) * 0.12
+    return {
+      ...sample,
+      observation: observation(
+        delta,
+        sample.target,
+        sample.observation.timestamp,
+        [(group - 2) * 0.025, 0]
+      ),
+    }
+  })
+  const fitted = fitRemoteHeadCorrection(calibration(), input)
+  expect(fitted).not.toBeNull()
+  const target: Point = [0.23, 0.79]
+  const predicted = predictRemoteGaze(
+    fitted!,
+    observation(motion(7.3), target)
+  )!
+  expect(
+    Math.hypot(predicted[0] - target[0], predicted[1] - target[1])
+  ).toBeLessThan(0.003)
+})
 
 test("learned six-axis residual improves fixed-target motion and unseen targets without shifting neutral gaze", () => {
   const model = calibration()

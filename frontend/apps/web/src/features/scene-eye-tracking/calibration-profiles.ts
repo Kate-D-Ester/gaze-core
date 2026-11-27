@@ -5,6 +5,7 @@ import type {
   SceneProfileLibrary,
   SceneProfileSetup,
 } from "./calibration-profiles.types"
+import type { SceneCalibration } from "./scene.types"
 export const SCENE_PROFILE_STORAGE_KEY =
   "gazecore.scene.calibration-profiles.v1"
 const MAX_PROFILES = 20
@@ -52,6 +53,26 @@ function writeSceneProfiles(library: SceneProfileLibrary) {
     )
   }
 }
+
+export function compactSceneCalibration(calibration: SceneCalibration): SceneCalibration {
+  return {
+    ...calibration,
+    holds: calibration.holds.map((hold) => ({
+      ...hold,
+      pairs: hold.pairs.slice(0, 1).map((pair) => {
+        const summary = {
+          ...pair,
+          feature: [...hold.feature] as typeof hold.feature,
+          ...(hold.secondEye ? { secondEye: hold.secondEye } : {}),
+          target: [...hold.target] as typeof hold.target,
+        }
+        delete summary.rays
+        return summary
+      }),
+    })),
+  }
+}
+
 export function saveSceneProfile(
   name: string,
   data: SceneProfileCalibration,
@@ -87,20 +108,7 @@ export function saveSceneProfile(
   }
   // Only mapping data and a representative point per hold are needed for reuse.
   // Camera frames, recordings and the original sample histories are not stored.
-  const calibration = structuredClone(data.calibration)
-  calibration.holds = calibration.holds.map((hold) => ({
-    ...hold,
-    pairs: hold.pairs.slice(0, 1).map((pair) => {
-      const summary = {
-        ...pair,
-        feature: [...hold.feature] as typeof hold.feature,
-        ...(hold.secondEye ? { secondEye: hold.secondEye } : {}),
-        target: [...hold.target] as typeof hold.target,
-      }
-      delete summary.rays
-      return summary
-    }),
-  }))
+  const calibration = compactSceneCalibration(structuredClone(data.calibration))
   const profile: SceneCalibrationProfile = {
     id: existing?.id ?? crypto.randomUUID(),
     name: normalizedName,
@@ -148,7 +156,9 @@ export function sceneProfileSetupIssue(
     setup.binocular &&
     (!setup.fingerprint || profile.setup.fingerprint !== setup.fingerprint)
   ) {
-    return "Use the same two eye cameras, scene camera, and eye models as this profile."
+    return profile.setup.rig
+      ? "The restored cameras or eye models differ from the saved setup."
+      : "This older profile needs the same two eye cameras, scene camera, and eye models. Replace it after calibrating to save a restorable setup."
   }
   if (profile.setup.trackerFormat !== setup.trackerFormat) {
     return "Select the same Manual or Auto eye tracker used for this profile."

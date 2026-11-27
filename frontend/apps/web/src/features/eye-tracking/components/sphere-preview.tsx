@@ -3,8 +3,15 @@ import {
   EyeSphereMetricsStyles,
   EyeSphereStyles,
 } from "../../tracking-ui/camera-styles"
+import { reflectRayX, transformRay } from "../geometry"
 import type { SpherePreviewProps } from "./sphere-preview.types"
-export function SpherePreview({ frame, eye }: SpherePreviewProps) {
+export function SpherePreview({
+  frame,
+  eye,
+  pose,
+  eyeReflected,
+  sceneReflected,
+}: SpherePreviewProps) {
   const ref = useRef<HTMLCanvasElement>(null)
   const width = eye ? 168 : 280
   const height = eye ? 144 : 220
@@ -36,7 +43,12 @@ export function SpherePreview({ frame, eye }: SpherePreviewProps) {
       context.stroke()
     }
     context.globalAlpha = 1
-    const gaze = frame?.gaze?.direction
+    const ray = frame?.gaze
+    const sceneRay =
+      ray && pose && transformRay(reflectRayX(ray, eyeReflected), pose)
+    const gaze = pose
+      ? sceneRay && reflectRayX(sceneRay, sceneReflected).direction
+      : ray?.direction
     if (!gaze) {
       return
     }
@@ -50,7 +62,7 @@ export function SpherePreview({ frame, eye }: SpherePreviewProps) {
     context.beginPath()
     context.arc(x + gaze[0] * radius, y + gaze[1] * radius, 6, 0, Math.PI * 2)
     context.fill()
-  }, [eye, frame, height, width])
+  }, [eye, eyeReflected, frame, height, pose, sceneReflected, width])
   const model = frame?.model
   const canvas = (
     <canvas
@@ -62,7 +74,7 @@ export function SpherePreview({ frame, eye }: SpherePreviewProps) {
       ref={ref}
       aria-label={
         eye
-          ? `${eye} model and gaze direction`
+          ? `${eye} gaze in ${pose ? "scene-camera" : "eye-camera"} axes`
           : "Projected spherical eye model and gaze direction"
       }
     />

@@ -26,6 +26,12 @@ export function ValidationRecoveryControls({
     return null
   }
   const suggested = result.suggestedOffset
+  let mapping = "Single eye"
+  if (state.calibration?.geometry) {
+    mapping = "3D binocular"
+  } else if (state.calibration?.binocular) {
+    mapping = "2D binocular"
+  }
   const unchanged = state.offset.every(
     (value, i) => value === (result.offset?.[i] ?? 0)
   )
@@ -72,6 +78,10 @@ export function ValidationRecoveryControls({
         </button>
       </div>
       <div className={`scene-metrics ${SceneMetricsStyles}`}>
+        <div>
+          <span>Mapping</span>
+          <strong>{mapping}</strong>
+        </div>
         <div>
           <span>
             {unchanged ? "Accuracy check" : "Previous accuracy check"}

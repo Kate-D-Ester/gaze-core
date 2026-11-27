@@ -492,7 +492,9 @@ export function RemoteCalibrationOverlay({
     title = "Validation test"
     startLabel = "Continue"
     label = "Validate"
-    introduction = "Look at each dot until it pops."
+    introduction = repairTargets
+      ? "Look at each dot until it pops."
+      : "Follow each dot until it pops. Accuracy is reported after all targets."
   }
   if (stageLabel) {
     label = stageLabel

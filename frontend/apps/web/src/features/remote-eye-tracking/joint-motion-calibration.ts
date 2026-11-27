@@ -7,7 +7,10 @@ import {
   trainRemoteMapping,
   validObservation,
 } from "./calibration"
-import { collectRemoteHeadHold } from "./head-motion-calibration"
+import {
+  collectRemoteHeadHold,
+  remoteMotionBlocks,
+} from "./head-motion-calibration"
 import { isRemoteCalibration } from "./calibration-profile-adapter"
 import { fitIrSphereModel, inferIrSphereTarget } from "./ir-perspective"
 import type {
@@ -31,7 +34,10 @@ import type {
 } from "./remote-eye-tracking.types"
 
 const REGULARIZATION = [0.001, 0.01, 0.1, 1, 10]
-const MOTION_BLOCKS = 4
+
+function isCenterHold(sample: IrSphereSample): boolean {
+  return sample.target[0] === 0.5 && sample.target[1] === 0.5
+}
 
 function sphereSamples(samples: CalibrationSample[]): IrSphereSample[] | null {
   const result: IrSphereSample[] = []
@@ -92,6 +98,11 @@ function scoreSphereMapping(
     report?.({ status: "head-reference-unavailable" })
     return null
   }
+  const center = hold.filter(isCenterHold)
+  if (!center.length) {
+    report?.({ status: "capture-unusable" })
+    return null
+  }
   const unlabeled = (samples: IrSphereSample[]) =>
     samples.map(({ frame, pupils }) => ({ frame, pupils }))
   let lastDiagnostic: IrSphereCalibrationDiagnostic = {
@@ -120,7 +131,7 @@ function scoreSphereMapping(
   for (const key of keys) {
     const model = fit(
       spatial.filter((s) => s.target.join(",") !== key),
-      hold,
+      center,
       "spatial-fold"
     )
     if (!model) {
@@ -152,25 +163,37 @@ function scoreSphereMapping(
     })
     return null
   }
+  const sphereModel = fit(spatial, center, "final-fit")
+  if (!sphereModel) {
+    return null
+  }
+  const finalDiagnostic = lastDiagnostic
   const motionErrors: number[] = []
-  for (let block = 0; block < MOTION_BLOCKS; block++) {
-    const start = Math.floor((block * hold.length) / MOTION_BLOCKS)
-    const end = Math.floor(((block + 1) * hold.length) / MOTION_BLOCKS)
-    const model = fit(
-      spatial,
-      [...hold.slice(0, start), ...hold.slice(end)],
-      "motion-fold"
-    )
-    if (!model) {
-      return null
+  for (const [block, heldOut] of remoteMotionBlocks(hold).entries()) {
+    let model = sphereModel
+    let diagnostic = finalDiagnostic
+    if (isCenterHold(heldOut[0]!)) {
+      const excluded = new Set(heldOut)
+      const fitted = fit(
+        spatial,
+        center.filter((sample) => !excluded.has(sample)),
+        "motion-fold"
+      )
+      if (!fitted) {
+        return null
+      }
+      model = fitted
+      diagnostic = lastDiagnostic
     }
-    const error = sphereError(model, hold.slice(start, end))
+    // Peripheral motion never enters the fit and independently tests the final model.
+    const error = sphereError(model, heldOut)
     if (
       Math.sqrt(error) > 0.04 ||
       Math.sqrt(error) > Math.sqrt(baselineBlocks[block]!) * 1.05 + 0.002
     ) {
       report?.({
-        ...lastDiagnostic,
+        ...diagnostic,
+        stage: "motion-fold",
         status: "motion-validation",
         motionScreenRms: Number.isFinite(error) ? Math.sqrt(error) : undefined,
       })
@@ -185,15 +208,11 @@ function scoreSphereMapping(
     baselineMotionRms - motionRms < 0.003
   ) {
     report?.({
-      ...lastDiagnostic,
+      ...finalDiagnostic,
       status: "no-motion-improvement",
       spatialScreenRms: spatialRms,
       motionScreenRms: motionRms,
     })
-    return null
-  }
-  const sphereModel = fit(spatial, hold, "final-fit")
-  if (!sphereModel) {
     return null
   }
   const model: RemoteCalibration = {
@@ -213,11 +232,11 @@ function scoreSphereMapping(
     },
   }
   if (!isRemoteCalibration(model)) {
-    report?.({ ...lastDiagnostic, status: "invalid-input" })
+    report?.({ ...finalDiagnostic, status: "invalid-input" })
     return null
   }
   report?.({
-    ...lastDiagnostic,
+    ...finalDiagnostic,
     status: "accepted",
     spatialScreenRms: spatialRms,
     motionScreenRms: motionRms,
@@ -348,22 +367,22 @@ function scoreMapping(
   const spatialRms = Math.sqrt(mean(spatialErrors))
   if (
     spatialRms > MAX_SPATIAL_FIT_ERROR ||
+    spatialRms > baseline.crossValidationError * 1.05 + 0.002 ||
     spatialErrors.some((error) => Math.sqrt(error) > 0.5)
   ) {
     return null
   }
   const motionErrors: number[] = []
-  for (let block = 0; block < MOTION_BLOCKS; block++) {
-    const start = Math.floor((block * motion.length) / MOTION_BLOCKS)
-    const end = Math.floor(((block + 1) * motion.length) / MOTION_BLOCKS)
+  for (const [block, heldOut] of remoteMotionBlocks(motion).entries()) {
+    const excluded = new Set(heldOut)
     const fitted = trainRemoteMapping(
-      [...grid, ...motion.slice(0, start), ...motion.slice(end)],
+      [...grid, ...motion.filter((sample) => !excluded.has(sample))],
       regularization
     )
     if (!fitted) {
       return null
     }
-    const error = meanSquaredError(fitted, motion.slice(start, end))
+    const error = meanSquaredError(fitted, heldOut)
     if (Math.sqrt(error) > Math.sqrt(baselineBlocks[block]!) * 1.05 + 0.002) {
       return null
     }
@@ -460,11 +479,7 @@ export function fitJointRemoteMotion(
   }
   const motion = hold.samples
   const baselineBlocks: number[] = []
-  for (let block = 0; block < MOTION_BLOCKS; block++) {
-    const heldOut = motion.slice(
-      Math.floor((block * motion.length) / MOTION_BLOCKS),
-      Math.floor(((block + 1) * motion.length) / MOTION_BLOCKS)
-    )
+  for (const heldOut of remoteMotionBlocks(motion)) {
     baselineBlocks.push(
       mean(
         heldOut.map((sample) => {

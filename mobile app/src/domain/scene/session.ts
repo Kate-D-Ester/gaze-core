@@ -42,7 +42,10 @@ export type LocalSession = {
   cameraSources: { eye: SessionCameraSource; scene: SessionCameraSource } | null
   gazeOffset: Point
   recordingStartedAtNs: number | null
+  recordingStartedAtWallMs?: number | null
   sceneSnapshotUri: string | null
+  sceneDimensions?: { width: number; height: number }
+  sceneOrientation?: { rotation: number; mirrorX: boolean; mirrorY: boolean }
   calibration: CalibrationModel | null
   records: GazeRecord[]
   captureGaps: CaptureGap[]

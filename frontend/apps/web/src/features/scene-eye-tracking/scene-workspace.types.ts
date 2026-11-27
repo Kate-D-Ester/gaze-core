@@ -1,5 +1,6 @@
 import type { EyeModel } from "../eye-tracking/eye-tracking.types"
 import type { TrackerController } from "../eye-tracking/use-tracker.types"
+import type { BinocularSceneGeometry } from "./scene.types"
 
 export type SceneStatus = {
   connected: boolean
@@ -7,6 +8,7 @@ export type SceneStatus = {
   deviceId?: string
   url?: string
   recording?: boolean
+  eyeGeometry?: BinocularSceneGeometry
 }
 
 export type SceneWorkspaceProps = {
@@ -16,6 +18,9 @@ export type SceneWorkspaceProps = {
   onStepChange: (step: number) => void
   onStatus: (status: SceneStatus) => void
   eyeRevision: number
+  startupProfiles?: HTMLDivElement | null
+  availableSecondTracker?: TrackerController
+  onRestoreCameraCount?: (binocular: boolean) => void
 }
 
 export type SceneSetupCache = {

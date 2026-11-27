@@ -5,6 +5,7 @@ import {
   createCollector,
   lockCalibrationPoint,
   CALIBRATION_TARGETS,
+  FIVE_POINT_CALIBRATION_TARGETS,
   VALIDATION_TARGETS,
   collectPair,
   fitSceneCalibration,
@@ -15,6 +16,7 @@ import {
   fitAutomaticBinocularSceneGeometry,
   fingertipReferenceDistance,
   projectBinocularSceneGeometry,
+  sceneRegion,
 } from "../../apps/web/src/features/scene-eye-tracking/calibration"
 import type { Vector3 } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
 import { rotateHeadVector } from "../../apps/web/src/features/eye-tracking/head-tracking/head-geometry"
@@ -23,6 +25,7 @@ import type {
   CalibrationHold,
   HandObservation,
 } from "../../apps/web/src/features/scene-eye-tracking/scene.types"
+import type { Point } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
 
 // Earlier fixtures edit hold summaries to describe their synthetic fixation.
 // Keep their raw evidence consistent with that synthetic observation.
@@ -84,6 +87,49 @@ function holds(quadratic = false): CalibrationHold[] {
     return { region: i, feature, target, pairs: [pair(i + 1, 1000, x, y)] }
   })
 }
+
+test("five fixed-distance targets fit gaze from strongly angled side cameras", () => {
+  const sample = (target: Point): CalibrationHold => {
+    const [x, y] = target
+    const slopes = (yaw: number, eyeX: number): Point => {
+      const angle = (yaw * Math.PI) / 180
+      const cameraX = (x - 0.5) * 840 - eyeX
+      const cameraY = (y - 0.5) * 630 - 20
+      const cameraZ = 500
+      const z = cameraZ * Math.cos(angle) - cameraX * Math.sin(angle)
+      return [
+        (cameraX * Math.cos(angle) + cameraZ * Math.sin(angle)) / z,
+        cameraY / z,
+      ]
+    }
+    return {
+      region: sceneRegion(target),
+      target,
+      feature: slopes(40, 30),
+      secondEye: slopes(-25, -30),
+      pairs: [],
+    }
+  }
+  const result = inspectSceneCalibration(
+    FIVE_POINT_CALIBRATION_TARGETS.map(sample),
+    [],
+    undefined,
+    undefined,
+    { fixedDistance: true }
+  )
+  expect(result.calibration).not.toBeNull()
+  for (const target of VALIDATION_TARGETS) {
+    const hold = sample(target)
+    const point = mapSceneGaze(
+      result.calibration!,
+      hold.feature,
+      hold.secondEye
+    )!
+    expect(
+      Math.hypot((point[0] - target[0]) * 832, (point[1] - target[1]) * 624)
+    ).toBeLessThan(8)
+  }
+})
 
 test("calibrates two local eye rays into a scene-camera frame across viewing depths", () => {
   const centers: [Vector3, Vector3] = [
@@ -265,12 +311,63 @@ test("calibrates two local eye rays into a scene-camera frame across viewing dep
     sweep
   ).calibration
   expect(automaticallyCalibrated?.geometry?.assumedEyeSpacingMm).toBe(63)
-  const calibrated = inspectSceneCalibration(collected, sweep, {
-    horizontalFov: (2 * Math.atan(0.5) * 180) / Math.PI,
+  const flip = (v: Vector3): Vector3 => [-v[0], v[1], v[2]]
+  const mirrored = (p: CalibrationPair): CalibrationPair => ({
+    ...p,
+    target: [1 - p.target[0], p.target[1]],
+    rays: {
+      first: {
+        origin: flip(p.rays!.first.origin),
+        direction: flip(p.rays!.first.direction),
+      },
+      second: p.rays!.second,
+    },
+  })
+  const mirroredFit = fitBinocularSceneGeometry(
+    [...samples, ...sweep].map(mirrored),
+    { horizontalFov: knownFov, firstEye: centers[0], secondEye: centers[1] },
+    undefined,
+    { first: true, second: false, scene: true }
+  )
+  expect(mirroredFit).not.toBeNull()
+  const mirroredGaze = projectBinocularSceneGeometry(
+    mirroredFit!,
+    mirrored(unseen).rays!,
+    unseen.width,
+    unseen.height
+  )
+  expect(mirroredGaze?.position[0]).toBeCloseTo(1 - unseen.target[0], 3)
+  expect(mirroredGaze?.position[1]).toBeCloseTo(unseen.target[1], 3)
+  const evaluated = inspectSceneCalibration(collected, sweep, {
+    horizontalFov: knownFov,
     firstEye: centers[0],
     secondEye: centers[1],
-  }).calibration
+  })
+  const calibrated = evaluated.calibration
   expect(calibrated?.geometry).toBeDefined()
+  expect(evaluated.rms).toBe(evaluated.calibration!.crossValidationRms)
+  expect(Math.max(...evaluated.pointErrors)).toBe(evaluated.maximum!)
+  // A poorer fit of the 2D features must not reject independently checked 3D rays.
+  const distorted = collected.map((hold, index) => {
+    if (index !== 7) return hold
+    const feature: Point = [hold.feature[0] + 0.6, hold.feature[1]]
+    const secondEye: Point = [hold.secondEye![0] + 0.6, hold.secondEye![1]]
+    return {
+      ...hold,
+      feature,
+      secondEye,
+      pairs: hold.pairs.map((p) => ({ ...p, feature, secondEye })),
+    }
+  })
+  const fallback = inspectSceneCalibration(distorted)
+  expect(fallback.maximum!).toBeGreaterThan(0.05)
+  expect(
+    inspectSceneCalibration(distorted, sweep, {
+      horizontalFov: knownFov,
+      firstEye: centers[0],
+      secondEye: centers[1],
+    }).calibration?.geometry
+  ).toBeDefined()
   const actual = mapSceneGaze(
     calibrated!,
     unseen.feature,
@@ -523,7 +620,7 @@ test("bounded collection noise proceeds to independent checks instead of blaming
   const samples = CALIBRATION_TARGETS.map(([x, y], index) => ({
     region: Math.floor(y * 3) * 3 + Math.floor(x * 3),
     feature: [x - 0.5, y - 0.5] as [number, number],
-    target: [x + offsets[index] * 0.048, y] as [number, number],
+    target: [x + offsets[index] * 0.045, y] as [number, number],
     pairs: [pair(index + 1, 1000, x, y)],
   }))
   const result = inspectSceneCalibration(samples)
@@ -674,6 +771,68 @@ test("the saved point reports completed progress after its pending samples are c
   expect(result.progress).toBe(1)
   expect(result.samples).toBe(20)
 })
+test("a binocular hold shows an unmet stability check and saves promptly once readings stabilize", () => {
+  const collector = createCollector("calibration")
+  collector.regionTarget = true
+  lockCalibrationPoint(collector)
+
+  let result = collectPair(collector, null)
+  for (let id = 1; id <= 150; id++) {
+    result = collectPair(collector, {
+      ...pair(id, id * 50),
+      secondEye: [id % 2 ? -0.013 : 0.013, 0],
+    })
+  }
+  expect(collector.holds).toHaveLength(0)
+  expect(result.progress).toBeLessThan(0.9)
+  expect(result.hint).toContain("steadier")
+  for (let id = 151; id <= 176 && !collector.holds.length; id++) {
+    collectPair(collector, {
+      ...pair(id, id * 50),
+      secondEye: [0.013, 0],
+    })
+  }
+  const hold = collector.holds[0]
+  expect(hold).toBeDefined()
+  expect(hold.pairs.length).toBeGreaterThanOrEqual(20)
+  expect(hold.pairs.every((sample) => sample.secondEye?.[0] === 0.013)).toBe(
+    true
+  )
+  expect(
+    hold.pairs.at(-1)!.sceneTimestamp - hold.pairs[0].sceneTimestamp
+  ).toBeLessThanOrEqual(8000)
+})
+test.each([
+  { source: "eye", interval: 1000 / 30 },
+  { source: "fingertip", interval: 75 },
+])(
+  "a stable binocular hold saves despite recurring measurement outliers (%j)",
+  ({ source, interval }) => {
+    const collector = createCollector("calibration")
+    collector.regionTarget = true
+    lockCalibrationPoint(collector)
+
+    for (let id = 1; id <= 100 && !collector.holds.length; id++) {
+      const outlier = id % 3 === 0
+      const direction = id % 2 ? 1 : -1
+      collectPair(collector, {
+        ...pair(id, id * interval),
+        secondEye: [outlier && source === "eye" ? direction * 0.019 : 0, 0],
+        target: [
+          0.5 + (outlier && source === "fingertip" ? direction * 0.023 : 0),
+          0.5,
+        ],
+      })
+    }
+    expect(collector.holds).toHaveLength(1)
+    expect(collector.holds[0].pairs.length).toBeGreaterThanOrEqual(20)
+    expect(
+      collector.holds[0].pairs.every(({ sceneId }) => sceneId % 3 !== 0)
+    ).toBe(true)
+    expect(collector.holds[0].target).toEqual([0.5, 0.5])
+    expect(collector.holds[0].secondEye).toEqual([0, 0])
+  }
+)
 test("handedness classification jitter cannot erase a stationary confirmed fingertip", () => {
   const c = createCollector("calibration")
   lockCalibrationPoint(c)
@@ -721,6 +880,27 @@ test("a brief missing hand pauses a hold without inserting or counting missing e
   for (let id = 25; id <= 30; id++) collectPair(c, pair(id, id * 50))
   expect(c.holds).toHaveLength(1)
   expect(c.holds[0].pairs.some((p) => p.sceneId === 13)).toBe(false)
+})
+test("widely spaced interrupted binocular pairs cannot fill the sample bar", () => {
+  const collector = createCollector("calibration")
+  collector.binocular = true
+  lockCalibrationPoint(collector)
+  let result = collectPair(collector, null)
+  for (let id = 1; id <= 40; id++) {
+    const timestamp = id * 160
+    collectPair(collector, null, timestamp - 5)
+    result = collectPair(
+      collector,
+      { ...pair(id, timestamp), secondEye: [-0.08, 0] },
+      undefined,
+      undefined,
+      undefined,
+      timestamp
+    )
+  }
+  expect(result.samples).toBeGreaterThan(20)
+  expect(result.progress).toBeLessThan(0.25)
+  expect(collector.holds).toHaveLength(0)
 })
 test("long hand loss or sustained returning fingertip movement clears the paused hold", () => {
   for (const resumed of [pair(22, 1100), pair(14, 700, 0.52, 0.52)]) {

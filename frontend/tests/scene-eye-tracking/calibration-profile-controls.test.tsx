@@ -9,7 +9,13 @@ import {
 import { useCalibrationProfiles } from "../../apps/web/src/features/scene-eye-tracking/use-calibration-profiles"
 import { CalibrationProfileControls } from "../../apps/web/src/features/scene-eye-tracking/calibration-profile-controls"
 import { DEFAULT_CAMERA_TRANSFORM } from "../../apps/web/src/features/eye-tracking/camera-transform"
-import type { SceneProfileSetup } from "../../apps/web/src/features/scene-eye-tracking/calibration-profiles.types"
+import type {
+  SceneProfileRig,
+  SceneProfileSetup,
+} from "../../apps/web/src/features/scene-eye-tracking/calibration-profiles.types"
+import { fitSceneCalibration } from "../../apps/web/src/features/scene-eye-tracking/calibration"
+import type { Point } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
+import { canUseSceneCalibration } from "../../apps/web/src/features/scene-eye-tracking/scene-session"
 import { calibrate, collectValidation } from "./fixtures"
 
 if (typeof document === "undefined") GlobalRegistrator.register()
@@ -123,6 +129,109 @@ async function chooseSaveDestination(id: string) {
     select!.dispatchEvent(new Event("change", { bubbles: true }))
   })
 }
+
+test("a saved rig can be selected at startup and its mapping waits for the restored camera setup", async () => {
+  const profileState = calibrate().s.getSnapshot()
+  const calibration = fitSceneCalibration(
+    profileState.calibration!.holds.map((hold, index) => {
+      const depth = index % 2 ? 0.9 : 0.45
+      const feature: Point = [hold.feature[0] + 0.032 / depth, hold.feature[1]]
+      const secondEye: Point = [
+        hold.feature[0] - 0.032 / depth,
+        hold.feature[1],
+      ]
+      return { ...hold, feature, secondEye }
+    })
+  )!
+  const captureSize = { width: 640, height: 480 }
+  const eye = {
+    sourceKey: "a".repeat(64),
+    captureSize,
+    frameDimensions: captureSize,
+    transform: DEFAULT_CAMERA_TRANSFORM,
+    model: {
+      center: [310, 210] as Point,
+      radius: 100,
+      ready: true,
+      residual: 1,
+      samples: 50,
+      coverage: 1,
+    },
+    settings: {
+      format: "spatial" as const,
+      roi: { x: 200, y: 150, width: 220, height: 180 },
+      fov: 45,
+      radiusMm: 12,
+      threshold: 0,
+      thresholdMode: "auto" as const,
+      corners: null,
+    },
+  }
+  const rig: SceneProfileRig = {
+    eye,
+    secondEye: { ...eye, sourceKey: "b".repeat(64) },
+    scene: {
+      sourceKey: "c".repeat(64),
+      captureSize,
+      transform: DEFAULT_CAMERA_TRANSFORM,
+    },
+  }
+  const savedSetup: SceneProfileSetup = {
+    ...setup,
+    binocular: true,
+    trackerFormat: "spatial",
+    rig,
+  }
+  const saved = saveSceneProfile(
+    "Saved headset",
+    {
+      calibration,
+      method: "hand",
+      offset: [0.02, -0.01],
+      delayMs: 0,
+    },
+    savedSetup
+  )
+  const session = new SceneSession()
+  session.setBinocular(true)
+  let restoredRig: SceneProfileRig | undefined
+  function Startup({ ready }: { ready: boolean }) {
+    const state = useSyncExternalStore(session.subscribe, session.getSnapshot)
+    const controller = useCalibrationProfiles({
+      session,
+      state,
+      setup: ready ? savedSetup : { ...savedSetup, fingerprint: undefined },
+      ready,
+      disabled: false,
+      restoreRig: async (value) => {
+        restoredRig = value
+      },
+      onLoaded: () => {},
+    })
+    return createElement(CalibrationProfileControls, {
+      controller: controller.startup,
+    })
+  }
+  await act(async () => root!.render(createElement(Startup, { ready: false })))
+  const select = host.querySelector<HTMLSelectElement>(
+    'select[aria-label="Scene calibration profile"]'
+  )!
+  expect(select.disabled).toBe(false)
+  await act(async () => {
+    select.value = saved.id
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(restoredRig).toEqual(rig)
+  expect(session.getSnapshot().calibration).toBeNull()
+  await act(async () => root!.render(createElement(Startup, { ready: true })))
+  expect(session.getSnapshot().calibration?.binocular).toEqual(
+    calibration.binocular
+  )
+  expect(session.getSnapshot().offset).toEqual([0.02, -0.01])
+  expect(canUseSceneCalibration(session.getSnapshot())).toBe(false)
+  expect(host.textContent).toContain("Run the accuracy check")
+  expect(readSceneProfiles().profiles[0].setup.rig).toEqual(rig)
+})
 
 test("a completed mapping can be saved when the accuracy check has not passed", async () => {
   const { s, id } = calibrate(false)

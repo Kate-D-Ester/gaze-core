@@ -987,6 +987,7 @@ final class AppleCameraRuntime: NSObject {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try AppleCaptureHost.shared.beginEyeRecording(sessionId: safeId)
     var created: [String: AppleVideoRecorder] = [:]
+    var startedAtWallMs: Double = 0
     do {
       try recordingSessionStore.begin(sessionId: safeId, metadataJson: metadataJson)
       for role in activeRoles.sorted() {
@@ -1004,9 +1005,10 @@ final class AppleCameraRuntime: NSObject {
         )
       }
       recordingStartedAtNs = Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
+      startedAtWallMs = Date().timeIntervalSince1970 * 1_000
       try recordingSessionStore.updateMetadata(
         sessionId: safeId,
-        metadataJson: try encodeMetadataJson(["recordingStartedAtNs": recordingStartedAtNs])
+        metadataJson: try encodeMetadataJson(["recordingStartedAtNs": recordingStartedAtNs, "recordingStartedAtWallMs": startedAtWallMs])
       )
     } catch {
       created.values.forEach { recorder in recorder.finish { _ in } }
@@ -1019,7 +1021,7 @@ final class AppleCameraRuntime: NSObject {
     }
     videoRecorders = created
     recordingSessionId = safeId
-    return ["sessionId": safeId, "startedAtNs": recordingStartedAtNs, "mimeType": "video/mp4"]
+    return ["sessionId": safeId, "startedAtNs": recordingStartedAtNs, "startedAtWallMs": startedAtWallMs, "mimeType": "video/mp4"]
   }
 
   func appendRecordingBatch(sessionId: String, batchJson: String) throws {

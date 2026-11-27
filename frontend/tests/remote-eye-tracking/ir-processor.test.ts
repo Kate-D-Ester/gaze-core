@@ -269,6 +269,8 @@ test("automatic full-face IR finds real small pupils without glints at source re
     expect(result.eyes).toHaveLength(2)
     expect(result.eyes[0].center[0]).toBeCloseTo(749, 0)
     expect(result.eyes[1].center[0]).toBeCloseTo(1171, 0)
+    expect(result.eyes[0].reticleRadius).toBeGreaterThan(result.eyes[0].radius)
+    expect(result.eyes[1].reticleRadius).toBeGreaterThan(result.eyes[1].radius)
     expect(result.pose?.kind).toBe("face")
     expect(result.quality).toBeGreaterThan(0.45)
     expect(result.glints).toEqual([])

@@ -18,8 +18,10 @@ import type {
 export function CalibrationProfileControls({
   controller,
   sceneLabels = true,
+  restoreSetupOnly = false,
 }: SharedProfileControlsProps) {
   const [draft, setDraft] = useState<ProfileNameDraft | null>(null)
+  const [saving, setSaving] = useState(false)
   const selected = controller.profiles.find(
     (profile) => profile.id === controller.selectedId
   )
@@ -43,10 +45,16 @@ export function CalibrationProfileControls({
       }
     >
       <div className={`eye-guidance-row ${EyeGuidanceRowStyles}`}>
-        <span>Calibration profile</span>
+        <span>
+          {restoreSetupOnly ? "Restore camera setup" : "Calibration profile"}
+        </span>
         <HelpTip
           label="Calibration profile help"
-          text="Save opens a choice: create a named profile or replace an existing one with your current calibration. Choosing a save destination does not load its old mapping. Profiles and X/Y adjustments stay in this browser. Unverified calibrations stay unverified when saved or loaded."
+          text={
+            restoreSetupOnly
+              ? "Choose a profile to connect its cameras and restore its eye regions and models."
+              : "Save a new profile or replace an existing one with the current calibration. Selecting a profile loads its saved setup when available. Profiles stay in this browser."
+          }
         />
       </div>
       <div className={`scene-profile-row ${SceneProfileRowStyles}`}>
@@ -69,34 +77,38 @@ export function CalibrationProfileControls({
             </option>
           ))}
         </select>
-        <button
-          type="button"
-          className={`eye-button ${EyeButtonStyles} secondary eye-action-icon ${EyeActionIconStyles}`}
-          aria-label="Save calibration profile"
-          data-tooltip="Save calibration"
-          aria-expanded={!!draft}
-          disabled={!controller.canSave || !!draft}
-          onClick={startSave}
-        >
-          <Save size={16} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className={`eye-button ${EyeButtonStyles} secondary eye-action-icon ${EyeActionIconStyles}`}
-          aria-label="Delete calibration profile"
-          data-tooltip="Delete profile"
-          disabled={!selected || controller.disabled || !!draft}
-          onClick={() => {
-            if (
-              selected &&
-              window.confirm(`Delete “${selected.name}” from this browser?`)
-            ) {
-              controller.remove()
-            }
-          }}
-        >
-          <Trash2 size={16} aria-hidden="true" />
-        </button>
+        {!restoreSetupOnly && (
+          <button
+            type="button"
+            className={`eye-button ${EyeButtonStyles} secondary eye-action-icon ${EyeActionIconStyles}`}
+            aria-label="Save calibration profile"
+            data-tooltip="Save calibration"
+            aria-expanded={!!draft}
+            disabled={!controller.canSave || !!draft}
+            onClick={startSave}
+          >
+            <Save size={16} aria-hidden="true" />
+          </button>
+        )}
+        {!restoreSetupOnly && (
+          <button
+            type="button"
+            className={`eye-button ${EyeButtonStyles} secondary eye-action-icon ${EyeActionIconStyles}`}
+            aria-label="Delete calibration profile"
+            data-tooltip="Delete profile"
+            disabled={!selected || controller.disabled || !!draft}
+            onClick={() => {
+              if (
+                selected &&
+                window.confirm(`Delete “${selected.name}” from this browser?`)
+              ) {
+                controller.remove()
+              }
+            }}
+          >
+            <Trash2 size={16} aria-hidden="true" />
+          </button>
+        )}
       </div>
       {draft && (
         <form
@@ -104,10 +116,20 @@ export function CalibrationProfileControls({
           aria-label={
             sceneLabels ? "Save scene calibration" : "Save calibration"
           }
-          onSubmit={(event) => {
+          onSubmit={async (event) => {
             event.preventDefault()
-            if (controller.save(draft.name, draft.profileId ?? undefined)) {
-              setDraft(null)
+            if (saving) {
+              return
+            }
+            setSaving(true)
+            try {
+              if (
+                await controller.save(draft.name, draft.profileId ?? undefined)
+              ) {
+                setDraft(null)
+              }
+            } finally {
+              setSaving(false)
             }
           }}
         >
@@ -151,7 +173,7 @@ export function CalibrationProfileControls({
                   ? "Replace calibration profile"
                   : "Save new calibration profile"
               }
-              disabled={!controller.canSave || !draft.name.trim()}
+              disabled={saving || !controller.canSave || !draft.name.trim()}
             >
               {draft.profileId ? "Replace profile" : "Save profile"}
             </button>

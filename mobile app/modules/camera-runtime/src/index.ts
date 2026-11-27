@@ -41,6 +41,7 @@ function getRecordingRuntime(): NativeCameraRuntime {
 
 export const cameraRuntime: CameraRuntime = {
   discoverSources: () => getNativeModule().discoverSources(),
+  acknowledgeEyeFrame: (role, frameId) => nativeModule?.acknowledgeEyeFrame?.(role, frameId) ?? Promise.resolve(),
   getCameraModes: (sourceId) => getNativeModule().getCameraModes(sourceId),
   getCaptureJob: () => getNativeModule().getCaptureJob(),
   startMjpegBatch: (selections: MjpegStreamSelection[]) => getNativeModule().startMjpegBatch(selections),

@@ -4,6 +4,8 @@ import type { PendingPupilFit } from "./engine.types"
 import type { Detection, Ellipse, Point } from "./eye-tracking.types"
 import type { CV } from "./opencv.types"
 const pupilMemoryMs = 750
+const pupilAppearanceMemoryMs = 3000
+const pupilScaleMemoryMs = 6000
 /** Shared acquisition, measured-rim tracking, shape refresh and reacquisition for one eye. */
 export class PupilTracker {
   private previousSelected: number | undefined
@@ -61,12 +63,21 @@ export class PupilTracker {
       this.previous = null
       this.pending = null
     }
-    if (timestamp - this.seenAt > 3000) {
-      this.trackingAnchor = null
-      this.anchorObservations = 0
+    if (timestamp - this.seenAt > pupilAppearanceMemoryMs) {
       this.pupilIntensity = undefined
       this.pupilIntensityLow = undefined
       this.pupilReflectionLimit = undefined
+    }
+    if (
+      timestamp - this.seenAt >
+      (this.anchorObservations >= 2
+        ? pupilScaleMemoryMs
+        : pupilAppearanceMemoryMs)
+    ) {
+      // A confirmed size can still reject lens and iris fits after a long blink.
+      // Position and exposure evidence expire separately.
+      this.trackingAnchor = null
+      this.anchorObservations = 0
     }
     return detectSpatialPupil(this.cv, gray, width, height, threshold, {
       ...options,

@@ -11,7 +11,11 @@ import {
   validObservation,
   VALIDATION_TARGETS,
 } from "./calibration"
-import { fitRemoteHeadCorrection } from "./head-motion-calibration"
+import {
+  fitRemoteHeadCorrection,
+  isCompleteRemoteHeadCapture,
+  REMOTE_HEAD_TARGETS,
+} from "./head-motion-calibration"
 import {
   fitJointRemoteMotion,
   hasRemoteHeadCompensation,
@@ -26,7 +30,10 @@ import {
   fitIrPostureRefinement,
 } from "./calibration-comparison"
 import type { CalibrationComparisonOptions } from "./calibration-comparison.types"
-import type { AdaptiveCalibrationState } from "./adaptive-calibration.types"
+import type {
+  AdaptiveCalibrationState,
+  HeadCaptureInterval,
+} from "./adaptive-calibration.types"
 import type { CaptureViewport } from "./calibration-overlay.types"
 import type { IrSphereCalibrationDiagnostic } from "./ir-face-features.types"
 import type {
@@ -36,14 +43,14 @@ import type {
   RemoteCalibration,
   RemoteMode,
 } from "./remote-eye-tracking.types"
-import {
-  SCREEN_FIXATION_HOLD,
-  SCREEN_HEAD_HOLD,
-} from "../tracking-calibration/screen-calibration-protocol"
+import { SCREEN_FIXATION_HOLD } from "../tracking-calibration/screen-calibration-protocol"
 
 export { PERSONAL_TARGETS } from "./base-point-calibration"
-const HEAD_TARGET: Point[] = [[0.5, 0.5]]
-export const HEAD_HOLD_DURATION_MS = SCREEN_HEAD_HOLD.minimumDurationMs
+export const REMOTE_HEAD_HOLD = {
+  minimumSamples: 48,
+  minimumDurationMs: 12000,
+} as const
+export const HEAD_HOLD_DURATION_MS = REMOTE_HEAD_HOLD.minimumDurationMs
 
 export function createAdaptiveCalibration(
   mode: RemoteMode,
@@ -84,7 +91,7 @@ export function adaptiveCalibrationTargets(
     return state.failure.targets
   }
   if (state.phase === "head") {
-    return HEAD_TARGET
+    return REMOTE_HEAD_TARGETS
   }
   return state.setupTargets
 }
@@ -201,15 +208,29 @@ function fitExistingSpatialCalibration(
   if (!neuralFit.model) {
     return rgbFeatureFit
   }
-  // Require a meaningful improvement rather than switching on tiny fitting differences.
-  const improvementRatio = 0.8
   if (
-    featureModel.crossValidationError <
-    neuralFit.model.crossValidationError * improvementRatio
+    featureModel.crossValidationError >=
+    neuralFit.model.crossValidationError * 0.8
   ) {
-    return rgbFeatureFit
+    return neuralFit
   }
-  return neuralFit
+  // An aggregate gain must also preserve accuracy and stability at every target.
+  const comparison = { compactRgb: true }
+  const baselineScore = scoreCalibrationCandidate(
+    neuralFit.model,
+    readings,
+    comparison
+  )
+  const candidateScore = scoreCalibrationCandidate(
+    featureModel,
+    readings,
+    comparison
+  )
+  return baselineScore &&
+    candidateScore &&
+    improvesCalibration(candidateScore, baselineScore)
+    ? rgbFeatureFit
+    : neuralFit
 }
 
 function fitSpatialCalibration(
@@ -414,15 +435,35 @@ export function finishAdaptiveCapture(
   }
   // The collector can restart after a long outage. Fit only its retained time
   // segment, including invalid attempts inside it; keep the full log for export.
-  const firstTimestamp = collected[0]?.observation.timestamp ?? Infinity
-  const lastTimestamp = collected.at(-1)?.observation.timestamp ?? -Infinity
-  let headAttempts = attempts
+  let headAttempts = collected.length ? attempts : []
   if (state.mode === "ir") {
-    headAttempts = attempts.filter(
-      (sample) =>
-        sample.observation.timestamp >= firstTimestamp &&
-        sample.observation.timestamp <= lastTimestamp
+    const intervals = new Map<string, HeadCaptureInterval>()
+    for (const sample of collected) {
+      const key = sample.target.join(",")
+      const timestamp = sample.observation.timestamp
+      const interval = intervals.get(key)
+      intervals.set(key, {
+        first: interval?.first ?? timestamp,
+        last: timestamp,
+      })
+    }
+    headAttempts = attempts.filter((sample) => {
+      const interval = intervals.get(sample.target.join(","))
+      return (
+        interval !== undefined &&
+        sample.observation.timestamp >= interval.first &&
+        sample.observation.timestamp <= interval.last
+      )
+    })
+  }
+  if (
+    !isCompleteRemoteHeadCapture(
+      state.candidate,
+      headAttempts,
+      REMOTE_HEAD_HOLD.minimumDurationMs
     )
+  ) {
+    headAttempts = []
   }
   let sphereDiagnostic: IrSphereCalibrationDiagnostic | null = null
   let corrected = fitJointRemoteMotion(
