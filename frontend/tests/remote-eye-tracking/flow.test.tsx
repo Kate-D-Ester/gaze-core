@@ -1345,6 +1345,45 @@ test.each([
         )
         expect(host.querySelector(".remote-calibration")).toBeNull()
         expect(host.textContent).toContain("Loaded · saved calibration")
+        const originalHeight = Object.getOwnPropertyDescriptor(
+          window,
+          "innerHeight"
+        )
+        const savedSize = [window.innerWidth, window.innerHeight] as const
+        try {
+          Object.defineProperty(window, "innerHeight", {
+            configurable: true,
+            value: window.innerHeight - 1,
+          })
+          await act(async () => window.dispatchEvent(new Event("resize")))
+          await tick()
+          expect((await exportResult()).calibration).toEqual(
+            current.calibration
+          )
+          Object.defineProperty(window, "innerHeight", {
+            configurable: true,
+            value: savedSize[1] - 72,
+          })
+          await act(async () => window.dispatchEvent(new Event("resize")))
+          await tick()
+          const select = host.querySelector<HTMLSelectElement>(
+            '[aria-label="Calibration profile"]'
+          )!
+          select.value = "personal-webcam"
+          await act(async () =>
+            select.dispatchEvent(new Event("change", { bubbles: true }))
+          )
+          const mismatch = host.querySelector('[role="alert"]')?.textContent
+          expect(mismatch).toContain(savedSize.join(" × "))
+          expect(mismatch).toContain(`${savedSize[0]} × ${savedSize[1] - 72}`)
+        } finally {
+          if (originalHeight)
+            Object.defineProperty(window, "innerHeight", originalHeight)
+          else Reflect.deleteProperty(window, "innerHeight")
+          await act(async () => window.dispatchEvent(new Event("resize")))
+        }
+        await tick()
+        expect((await exportResult()).calibration).toEqual(current.calibration)
         if (mobile) {
           const flip = async (angle: number) => {
             rotation.angle = angle

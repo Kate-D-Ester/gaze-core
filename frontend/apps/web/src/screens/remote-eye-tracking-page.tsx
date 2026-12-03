@@ -14,6 +14,11 @@ import {
   evaluateReturnCheck,
 } from "@/features/tracking-calibration/session-alignment"
 import { CalibrationProfileControls } from "@/features/tracking-calibration/calibration-profile-controls"
+import {
+  RGB_VIEWPORT_TOLERANCE_PX,
+  viewportMatches,
+  viewportMismatchReason,
+} from "@/features/tracking-calibration/calibration-profiles"
 import { useSavedCalibration } from "@/features/tracking-calibration/use-calibration-profiles"
 import { useCameraIdentity } from "@/features/tracking-calibration/use-camera-identity"
 import type {
@@ -302,15 +307,23 @@ export function RemoteEyeTrackingPage() {
       }}
     />
   )
-  const invalidateCalibration = useCallback(() => {
-    clearCalibration()
-    let nextStep = 1
-    if (ready) {
-      nextStep = 3
-    }
-    setStep(nextStep)
-    setNotice(ready && !replaying ? "Setup changed. Calibrate again." : "")
-  }, [clearCalibration, ready, replaying])
+  const invalidateCalibration = useCallback(
+    (reason?: string) => {
+      clearCalibration()
+      let nextStep = 1
+      if (ready) {
+        nextStep = 3
+      }
+      setStep(nextStep)
+      setNotice(
+        ready && !replaying
+          ? (reason ??
+              "Phone rotation changed. Return to the saved orientation or calibrate here.")
+          : ""
+      )
+    },
+    [clearCalibration, ready, replaying]
+  )
   const phoneRotation = usePhoneRotation(
     mobile && ready && !replaying,
     invalidateCalibration
@@ -383,8 +396,7 @@ export function RemoteEyeTrackingPage() {
       outputSpace: "screen",
       screenAspect: screenGeometry.aspectRatio,
       setupKey: JSON.stringify({
-        roi,
-        irRollCompensation,
+        ...(!fiveDotSetup && { roi, irRollCompensation }),
         viewport: [screenGeometry.width, screenGeometry.height],
         ...(mobile && phoneRotation !== null && { phoneRotation }),
         ...(hasPlacement && { webcamPlacement: placement }),
@@ -407,6 +419,7 @@ export function RemoteEyeTrackingPage() {
     mobile,
     phoneRotation,
     hasPlacement,
+    fiveDotSetup,
     placement,
   ])
   const profilePayload = useMemo<CalibrationPayload | null>(
@@ -426,6 +439,7 @@ export function RemoteEyeTrackingPage() {
         return
       }
       setLastRecenter(null)
+      setNotice("")
       setCalibration(payload.model)
       setOffset(savedOffset, payload.model)
       setAlignment(savedAlignment, payload.model)
@@ -491,15 +505,19 @@ export function RemoteEyeTrackingPage() {
     offset.some((value, index) => value !== validationOffset[index])
   useEffect(() => {
     const invalidate = () => {
+      const current = { width: window.innerWidth, height: window.innerHeight }
       if (
         !calibration ||
         capture ||
-        (window.innerWidth === viewport.width &&
-          window.innerHeight === viewport.height)
+        viewportMatches(
+          viewport,
+          current,
+          fiveDotSetup ? RGB_VIEWPORT_TOLERANCE_PX : 0
+        )
       ) {
         return
       }
-      invalidateCalibration()
+      invalidateCalibration(viewportMismatchReason(viewport, current))
     }
     const hidden = () => {
       if (document.hidden && mode) {
@@ -522,8 +540,8 @@ export function RemoteEyeTrackingPage() {
     mode,
     capture,
     calibration,
-    viewport.width,
-    viewport.height,
+    fiveDotSetup,
+    viewport,
     invalidateCalibration,
     stopRecording,
   ])

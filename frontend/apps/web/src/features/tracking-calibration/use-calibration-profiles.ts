@@ -94,7 +94,7 @@ export function useSavedCalibration(
     )
     if (!compatibility.compatible) {
       restoredContext.current = ""
-      callbacks.current.onIncompatible?.()
+      callbacks.current.onIncompatible?.(compatibility.reason)
       setMessage(compatibility.reason)
     }
   }, [contextKey, context, payload, disabled])

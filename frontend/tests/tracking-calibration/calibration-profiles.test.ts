@@ -118,6 +118,67 @@ test("incompatible cameras, features, dimensions, orientation and spaces require
     ).compatible
   ).toBe(false)
 })
+test.each(["webcam", "mobile"] as const)(
+  "%s reuses the same setup across pixel rounding and legacy IR settings",
+  (tracker) => {
+    const common = { ...context, tracker, screenAspect: 390 / 844 }
+    const saved = {
+      viewport: [390, 844],
+      phoneRotation: 0,
+      roi: { x: 0, y: 0, width: 1, height: 1 },
+      irRollCompensation: true,
+    }
+    const compare = (
+      setup: object,
+      changes: Partial<CalibrationContext> = {}
+    ) =>
+      checkCalibrationCompatibility(
+        { ...common, setupKey: JSON.stringify(saved) },
+        { ...common, setupKey: JSON.stringify(setup), ...changes }
+      )
+    expect(
+      compare(
+        { viewport: [390, 843], phoneRotation: 0 },
+        { screenAspect: 390 / 843 }
+      ).compatible
+    ).toBe(true)
+    expect(compare({ ...saved, viewport: [390, 750] }).reason).toContain(
+      "390 × 844"
+    )
+    expect(compare({ ...saved, viewport: [390, 750] }).reason).toContain(
+      "390 × 750"
+    )
+    expect(compare({ ...saved, phoneRotation: 180 }).reason).toContain(
+      "rotation"
+    )
+    expect(compare({ ...saved, phoneRotation: undefined }).compatible).toBe(
+      false
+    )
+    expect(
+      compare({
+        ...saved,
+        webcamPlacement: { position: "left-center", tilt: "aligned" },
+      }).reason
+    ).toContain("position")
+    expect(compare({ ...saved, futureTransform: true }).compatible).toBe(false)
+    expect(compare(saved, { width: 1280 }).reason).toContain("1280 × 480")
+    expect(compare(saved, { cameraIdentity: "b".repeat(64) }).reason).toContain(
+      "camera ID"
+    )
+    expect(compare(saved, { featureVersion: "v2" }).reason).toContain("model")
+    const infrared = {
+      ...common,
+      tracker: "ir" as const,
+      setupKey: JSON.stringify(saved),
+    }
+    expect(
+      checkCalibrationCompatibility(infrared, {
+        ...infrared,
+        setupKey: JSON.stringify({ ...saved, irRollCompensation: false }),
+      }).compatible
+    ).toBe(false)
+  }
+)
 test("old head profiles stay in storage but require a fit in the normalized pose units", () => {
   const store = storage()
   const calibration = fitCalibration(fixtureCalibrationSamples())!

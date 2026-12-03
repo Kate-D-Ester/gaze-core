@@ -1,4 +1,11 @@
+import type { ValidationViewport } from "./validation-metrics.types"
 import { isScreenCalibration } from "../eye-tracking/calibration-profile-adapter"
+import {
+  isRgbMode,
+  PHONE_CAMERA_POSITIONS,
+  WEBCAM_POSITIONS,
+  WEBCAM_TILTS,
+} from "../remote-eye-tracking/remote-eye-tracking.types"
 import { isRemoteCalibration } from "../remote-eye-tracking/calibration-profile-adapter"
 import {
   hasOnlyKeys,
@@ -242,6 +249,119 @@ export function deleteCalibrationProfile(id: string): void {
   const selectedId = library.selectedId === id ? null : library.selectedId
   writeLibrary({ ...library, profiles, selectedId }, window.localStorage)
 }
+// Browser layout rounding can move the viewport edge by one CSS pixel.
+export function viewportMatches(
+  saved: ValidationViewport,
+  current: ValidationViewport,
+  tolerance: number
+) {
+  return (
+    Math.abs(saved.width - current.width) <= tolerance &&
+    Math.abs(saved.height - current.height) <= tolerance
+  )
+}
+
+export function viewportMismatchReason(
+  saved: ValidationViewport,
+  current: ValidationViewport
+) {
+  return `The browser tracking area was ${saved.width} × ${saved.height} when calibrated and is now ${current.width} × ${current.height} CSS pixels. Restore the previous window size or calibrate at this size.`
+}
+
+export const RGB_VIEWPORT_TOLERANCE_PX = 1
+
+function readRgbSetup(key: string) {
+  try {
+    const setup: unknown = JSON.parse(key)
+    // Older RGB profiles included two options used only by the IR processor.
+    if (
+      !isRecord(setup) ||
+      !hasOnlyKeys(setup, [
+        "roi",
+        "irRollCompensation",
+        "viewport",
+        "phoneRotation",
+        "webcamPlacement",
+      ]) ||
+      !isVector(setup.viewport, 2) ||
+      !setup.viewport.every((n) => Number.isInteger(n) && n > 0)
+    ) {
+      return null
+    }
+    const rotation = setup.phoneRotation
+    if (
+      rotation !== undefined &&
+      !(typeof rotation === "number" && [0, 90, 180, 270].includes(rotation))
+    ) {
+      return null
+    }
+    const placement = setup.webcamPlacement
+    if (
+      placement !== undefined &&
+      (!isRecord(placement) ||
+        !hasOnlyKeys(placement, ["position", "tilt"]) ||
+        typeof placement.position !== "string" ||
+        !Object.hasOwn(PHONE_CAMERA_POSITIONS, placement.position) ||
+        typeof placement.tilt !== "string" ||
+        !Object.hasOwn(WEBCAM_TILTS, placement.tilt))
+    ) {
+      return null
+    }
+    return {
+      width: setup.viewport[0]!,
+      height: setup.viewport[1]!,
+      rotation,
+      position: (placement?.position ??
+        "unspecified") as keyof typeof PHONE_CAMERA_POSITIONS,
+      tilt: (placement?.tilt ?? "unspecified") as keyof typeof WEBCAM_TILTS,
+    }
+  } catch {
+    return null
+  }
+}
+
+function setupMismatchReason(
+  saved: CalibrationContext,
+  current: CalibrationContext
+) {
+  if (saved.setupKey === current.setupKey) {
+    return null
+  }
+  if (isRgbMode(saved.tracker)) {
+    const savedSetup = readRgbSetup(saved.setupKey)
+    const currentSetup = readRgbSetup(current.setupKey)
+    if (savedSetup && currentSetup) {
+      if (savedSetup.rotation !== currentSetup.rotation) {
+        if (savedSetup.rotation === undefined) {
+          return "This profile has no saved phone rotation. Calibrate once in this orientation."
+        }
+        if (currentSetup.rotation === undefined) {
+          return "The browser is not reporting the phone rotation needed by this profile."
+        }
+        return `Phone rotation was ${savedSetup.rotation}° when calibrated and is now ${currentSetup.rotation}°. Return to the saved orientation or use its matching profile.`
+      }
+      if (savedSetup.position !== currentSetup.position) {
+        const positions =
+          saved.tracker === "mobile"
+            ? PHONE_CAMERA_POSITIONS
+            : { ...PHONE_CAMERA_POSITIONS, ...WEBCAM_POSITIONS }
+        return `The saved camera position is “${positions[savedSetup.position]}”. The current selection is “${positions[currentSetup.position]}”. Check the position setting.`
+      }
+      if (savedSetup.tilt !== currentSetup.tilt) {
+        return `The saved camera tilt is “${WEBCAM_TILTS[savedSetup.tilt]}”. The current selection is “${WEBCAM_TILTS[currentSetup.tilt]}”. Check the tilt setting.`
+      }
+      return viewportMatches(
+        savedSetup,
+        currentSetup,
+        RGB_VIEWPORT_TOLERANCE_PX
+      )
+        ? null
+        : viewportMismatchReason(savedSetup, currentSetup)
+    }
+  }
+  return "The saved eye setup differs from the current settings. Restore the saved setup or recalibrate."
+}
+
 export function checkCalibrationCompatibility(
   saved: CalibrationContext,
   current: CalibrationContext
@@ -252,24 +372,48 @@ export function checkCalibrationCompatibility(
       reason: "Connect the matching camera and complete eye setup first.",
     }
   }
-  for (const key of [
-    "tracker",
-    "featureVersion",
-    "cameraIdentity",
-    "width",
-    "height",
-    "inputTransform",
-    "outputSpace",
-    "setupKey",
-    "geometryId",
-  ] as const) {
-    if (saved[key] !== current[key]) {
-      return {
-        compatible: false,
-        reason:
-          "Camera, orientation or eye setup changed. Use its matching profile or recalibrate.",
-      }
+  if (saved.tracker !== current.tracker) {
+    return {
+      compatible: false,
+      reason: "Choose the tracking mode used for this profile.",
     }
+  }
+  if (saved.cameraIdentity !== current.cameraIdentity) {
+    return {
+      compatible: false,
+      reason:
+        "The browser’s camera ID changed since this profile was saved. Check the selected camera.",
+    }
+  }
+  if (saved.width !== current.width || saved.height !== current.height) {
+    return {
+      compatible: false,
+      reason: `This camera was calibrated at ${saved.width} × ${saved.height} and is now streaming at ${current.width} × ${current.height}. Select the saved camera resolution or recalibrate.`,
+    }
+  }
+  if (saved.featureVersion !== current.featureVersion) {
+    return {
+      compatible: false,
+      reason:
+        "This profile uses a different tracking model. Calibrate with the current model.",
+    }
+  }
+  if (saved.inputTransform !== current.inputTransform) {
+    return {
+      compatible: false,
+      reason:
+        "The camera image rotation or flip settings differ from the saved profile.",
+    }
+  }
+  if (saved.geometryId !== current.geometryId) {
+    return {
+      compatible: false,
+      reason: "The saved camera geometry differs from the current geometry.",
+    }
+  }
+  const setupIssue = setupMismatchReason(saved, current)
+  if (setupIssue) {
+    return { compatible: false, reason: setupIssue }
   }
   if (Math.abs(saved.screenAspect / current.screenAspect - 1) > 0.01) {
     return {
