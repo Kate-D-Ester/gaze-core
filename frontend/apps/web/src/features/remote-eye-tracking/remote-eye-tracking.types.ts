@@ -18,6 +18,14 @@ export const WEBCAM_POSITIONS = {
   "bottom-center": "Below the display, centered",
   "off-center": "Off-center or on a separate stand",
 } as const
+export const PHONE_CAMERA_POSITIONS = {
+  unspecified: "Unspecified",
+  "top-center": "Top edge",
+  "bottom-center": "Bottom edge",
+  "left-center": "Left edge",
+  "right-center": "Right edge",
+  "off-center": "Off-center",
+} as const
 export const WEBCAM_TILTS = {
   unspecified: "Unspecified",
   aligned: "Aligned with the display",
@@ -25,11 +33,14 @@ export const WEBCAM_TILTS = {
   up: "Tilted up",
 } as const
 export type WebcamPlacement = {
-  position: keyof typeof WEBCAM_POSITIONS
+  position: keyof typeof WEBCAM_POSITIONS | keyof typeof PHONE_CAMERA_POSITIONS
   tilt: keyof typeof WEBCAM_TILTS
 }
 
 export type RemoteMode = "mobile" | "webcam" | "ir"
+export function isRgbMode(mode: unknown): mode is "webcam" | "mobile" {
+  return mode === "webcam" || mode === "mobile"
+}
 export type Point = [number, number]
 export type Rect = { x: number; y: number; width: number; height: number }
 

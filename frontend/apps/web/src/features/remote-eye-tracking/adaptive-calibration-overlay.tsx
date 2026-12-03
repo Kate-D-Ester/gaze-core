@@ -1,3 +1,4 @@
+import { isRgbMode } from "./remote-eye-tracking.types"
 import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import { X } from "lucide-react"
 import {
@@ -249,7 +250,7 @@ export function AdaptiveCalibrationOverlay({
       title = "Couldn’t map your gaze to the dots"
       welcome =
         "Eye readings were collected. Look directly at each dot until it pops."
-      if (mode === "webcam") {
+      if (isRgbMode(mode)) {
         if (state.quickWebcam && count < 5) {
           welcome =
             "Some dot positions were inconsistent. We kept the other readings. Look at each highlighted dot until it pops."

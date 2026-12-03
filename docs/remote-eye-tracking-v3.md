@@ -1,5 +1,11 @@
 # Remote eye tracking V3
 
+## Current mobile selfie-camera setup
+
+Choose **Mobile eye tracker**, rest the phone in the orientation you plan to use, and look at the center and four corners. The phone uses the same appearance, iris geometry, and local gaze-direction models as the desktop webcam. Head compensation starts from those five fixations. In Results, **Recenter with one dot** adjusts the session’s gaze offset and neutral head pose. **Undo recenter** restores the previous adjustment.
+
+The browser matches saved profiles to the camera, video resolution, viewport, and selected lens position and tilt. When the browser reports rotation, each phone orientation has its own profile, including the two landscape directions. Rotating during capture ends that capture. Returning to a saved orientation restores its matching profile. A phone’s field of view is estimated from its shorter video dimension, so exchanging the frame axes preserves the nominal focal length. Physical accuracy also depends on the lens, viewing distance, and quality of the captured eye images.
+
 ## Webcam setup and cursor response — 3 December 2026
 
 Webcam setup starts with five dots at the center and corners. The browser checks each location against a fit that withheld that location. If the five-dot fit has too much error, setup keeps the five collected dots and offers four edge dots to complete the grid. **Full 9-dot setup** opens that grid directly. Standard five-dot setup opens the gaze preview when it finishes. **Learn head correction**, **Validate adjustment**, and **Recenter with one dot** are available from Results. A calibration recording continues through validation so its ZIP includes an independent score.

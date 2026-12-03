@@ -1,20 +1,30 @@
 import type { FacePerspectiveInput } from "./face-perspective.types"
-import type { Point, RemoteObservation } from "./remote-eye-tracking.types"
+import type {
+  Point,
+  RemoteMode,
+  RemoteObservation,
+} from "./remote-eye-tracking.types"
 
 export const MIN_FACE_SCALE = 0.025
 
-const NOMINAL_VERTICAL_FOV = (63 * Math.PI) / 180
+const NOMINAL_FOV = (63 * Math.PI) / 180
 // Approximate projected setback from the canthi to the center of rotation,
 // expressed as a fraction of eye width. Five gaze dots fit only screen axes.
 const EYE_CENTER_SETBACK = 0.16
 
-export function webcamFocalLength(imageHeight: number): number {
-  return imageHeight / (2 * Math.tan(NOMINAL_VERTICAL_FOV / 2))
+export function webcamFocalLength(
+  { width, height }: Pick<RemoteObservation, "width" | "height">,
+  mode: RemoteMode
+): number {
+  // A quarter turn exchanges the phone camera axes but preserves its optics.
+  const reference = mode === "mobile" ? Math.min(width, height) : height
+  return reference / (2 * Math.tan(NOMINAL_FOV / 2))
 }
 
 /** Approximate eye direction and project it to the camera plane up to scale. */
 export function webcamGeometryPoint(
-  observation: RemoteObservation
+  observation: RemoteObservation,
+  mode: RemoteMode = "webcam"
 ): Point | null {
   const { pose, vectors, width, height } = observation
   const right = vectors?.rightEye
@@ -36,7 +46,7 @@ export function webcamGeometryPoint(
   if (frontal < 0.5 || fz < 0.5) {
     return null
   }
-  const focal = webcamFocalLength(height)
+  const focal = webcamFocalLength(observation, mode)
   const distance = frontal / pose.scale
   // Camera-bearing term accounts for perspective as the eyes translate.
   const headX = fx + ((pose.x - 0.5) * width * fz) / focal

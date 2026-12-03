@@ -1,3 +1,4 @@
+import { isRgbMode } from "./remote-eye-tracking.types"
 import {
   analyzeBasePointCalibration,
   PERSONAL_TARGETS,
@@ -63,7 +64,7 @@ export function createAdaptiveCalibration(
   refineAfterHead = false,
   quickWebcam = false
 ): AdaptiveCalibrationState {
-  const quick = mode === "webcam" && quickWebcam && !headMovement
+  const quick = isRgbMode(mode) && quickWebcam && !headMovement
   return {
     mode,
     headMovement,
@@ -448,7 +449,7 @@ export function finishAdaptiveCapture(
     const next = { ...state, training, candidate: fit.model }
     if (!fit.model) {
       const faceClipped =
-        state.mode === "webcam" &&
+        isRgbMode(state.mode) &&
         fit.issue === "insufficient-response" &&
         training.filter(({ observation }) => isFaceClipped(observation))
           .length >

@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react"
 import type { RemoteMode, RemoteSettings } from "./remote-eye-tracking.types"
 import { RemoteSession, type SessionState } from "./session"
 import {
+  PHONE_CAMERA_POSITIONS,
   WEBCAM_POSITIONS,
   WEBCAM_TILTS,
   type WebcamPlacement,
@@ -11,9 +19,60 @@ const UNKNOWN_PLACEMENT: WebcamPlacement = {
   tilt: "unspecified",
 }
 
-export function useWebcamPlacement(cameraIdentity: string) {
+function readPhoneRotation(): number | null {
+  const angle =
+    window.screen?.orientation?.angle ?? Reflect.get(window, "orientation")
+  return typeof angle === "number" && Number.isFinite(angle)
+    ? ((angle % 360) + 360) % 360
+    : null
+}
+
+const noRotation = () => null
+
+export function usePhoneRotation(enabled: boolean, onRotate: () => void) {
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (!enabled) {
+        return () => {}
+      }
+      let previous = readPhoneRotation()
+      const changed = () => {
+        const current = readPhoneRotation()
+        if (previous === current) {
+          return
+        }
+        previous = current
+        onRotate()
+        notify()
+      }
+      const orientation = window.screen?.orientation
+      orientation?.addEventListener?.("change", changed)
+      window.addEventListener("orientationchange", changed)
+      window.addEventListener("resize", changed)
+      return () => {
+        orientation?.removeEventListener?.("change", changed)
+        window.removeEventListener("orientationchange", changed)
+        window.removeEventListener("resize", changed)
+      }
+    },
+    [enabled, onRotate]
+  )
+  return useSyncExternalStore(
+    subscribe,
+    enabled ? readPhoneRotation : noRotation,
+    noRotation
+  )
+}
+
+export function useWebcamPlacement(
+  cameraIdentity: string,
+  phoneRotation?: number | null
+) {
+  const mobile = phoneRotation !== undefined
+  const positions = mobile ? PHONE_CAMERA_POSITIONS : WEBCAM_POSITIONS
+  const suffix = mobile ? `.mobile.${phoneRotation ?? "unknown"}` : ""
   const key = cameraIdentity
-    ? `gazecore.webcam-placement.v1.${cameraIdentity}`
+    ? `gazecore.webcam-placement.v1.${cameraIdentity}${suffix}`
     : ""
   const saved = useMemo(() => {
     try {
@@ -23,7 +82,7 @@ export function useWebcamPlacement(cameraIdentity: string) {
         )
         if (
           value &&
-          Object.hasOwn(WEBCAM_POSITIONS, value.position) &&
+          Object.hasOwn(positions, value.position) &&
           Object.hasOwn(WEBCAM_TILTS, value.tilt)
         ) {
           return {
@@ -36,7 +95,7 @@ export function useWebcamPlacement(cameraIdentity: string) {
       // An unavailable preference store does not prevent calibration.
     }
     return UNKNOWN_PLACEMENT
-  }, [key])
+  }, [key, positions])
   const [selection, setSelection] = useState({ key, value: saved })
   const placement = selection.key === key ? selection.value : saved
   function setPlacement(value: WebcamPlacement) {
@@ -49,7 +108,7 @@ export function useWebcamPlacement(cameraIdentity: string) {
       // The selection remains available for this session.
     }
   }
-  return { placement, setPlacement }
+  return { placement, positions, setPlacement }
 }
 
 export function useRemoteTracker(

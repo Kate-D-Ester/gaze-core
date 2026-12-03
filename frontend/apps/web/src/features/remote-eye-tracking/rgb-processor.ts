@@ -187,16 +187,13 @@ export async function createRgbProcessor(
     )
   }
   let directionLoadError: string | undefined
-  const nativeModel =
-    mode === "webcam"
-      ? await loadNativeGazeModel(NATIVE_GAZE_ASSETS).catch(
-          (error: unknown) => {
-            directionLoadError =
-              error instanceof Error ? error.message : String(error)
-            return null
-          }
-        )
-      : null
+  const nativeModel = await loadNativeGazeModel(NATIVE_GAZE_ASSETS).catch(
+    (error: unknown) => {
+      directionLoadError =
+        error instanceof Error ? error.message : String(error)
+      return null
+    }
+  )
   let disposed = false
   let busy = false
   let lastTimestamp = -Infinity

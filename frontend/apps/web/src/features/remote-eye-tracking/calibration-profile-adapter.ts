@@ -1,3 +1,4 @@
+import { isRgbMode } from "./remote-eye-tracking.types"
 import {
   hasOnlyKeys,
   isFiniteNumber,
@@ -370,7 +371,7 @@ export function isRemoteCalibration(
     !hasValidWebcamFixations(value) ||
     ((value.webcamGeometry !== undefined ||
       value.webcamDirection !== undefined) &&
-      (value.mode !== "webcam" ||
+      (!isRgbMode(value.mode) ||
         value.inputKind !== "base-point" ||
         value.targetCount !== 5 ||
         value.motionFit !== undefined ||

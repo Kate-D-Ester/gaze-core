@@ -619,7 +619,7 @@ export function predictRemoteGaze(
       webcamGeometry &&
       (movement > 0 || webcamGeometry.axis || webcamFixations)
     ) {
-      const projected = webcamGeometryPoint(observation)
+      const projected = webcamGeometryPoint(observation, calibration.mode)
       if (projected) {
         geometricPoint = projectRemoteMapping(webcamGeometry, projected)
         corrected = blendScreenPoints(
@@ -638,7 +638,7 @@ export function predictRemoteGaze(
         calibration.poseBounds.min[3]!,
         Math.min(imageX, calibration.poseBounds.max[3]!)
       )
-      const focal = webcamFocalLength(observation.height)
+      const focal = webcamFocalLength(observation, calibration.mode)
       // Approximate the moving eye origin from lateral image displacement.
       // Retain half the projection because the network already uses head pose.
       const lateral =

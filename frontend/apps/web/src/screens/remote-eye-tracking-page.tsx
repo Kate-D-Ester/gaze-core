@@ -52,7 +52,7 @@ import { CameraResolutionControls } from "@/features/eye-tracking/components/cam
 import { applyGazeOffset } from "@/features/eye-tracking/gaze-offset"
 import { useCameraSourcePreferences } from "@/features/eye-tracking/use-camera-source-preferences"
 import {
-  WEBCAM_POSITIONS,
+  isRgbMode,
   WEBCAM_TILTS,
   type WebcamPlacement,
 } from "@/features/remote-eye-tracking/remote-eye-tracking.types"
@@ -94,6 +94,7 @@ import type {
   ValidationResult,
 } from "@/features/remote-eye-tracking/remote-eye-tracking.types"
 import {
+  usePhoneRotation,
   useRemoteTracker,
   useWebcamPlacement,
 } from "@/features/remote-eye-tracking/use-remote-tracker"
@@ -196,15 +197,18 @@ export function RemoteEyeTrackingPage() {
   const [selecting, setSelecting] = useState(false)
   const [dragStart, setDragStart] = useState<Point | null>(null)
   const [headMovementEnabled, setHeadMovementEnabled] = useState(true)
-  const quickWebcam = mode === "webcam"
-  const includeHeadMovement = !quickWebcam && headMovementEnabled
+  const fiveDotSetup = isRgbMode(mode)
+  const mobile = mode === "mobile"
+  const positionLabel = mobile ? "Selfie camera position" : "Webcam position"
+  const tiltLabel = mobile ? "Phone tilt" : "Webcam tilt"
+  const includeHeadMovement = !fiveDotSetup && headMovementEnabled
   const [calibration, setCalibration] = useState<RemoteCalibration | null>(null)
   const { offset, setOffset } = useGazeAdjustment(calibration)
   const [lastRecenter, setLastRecenter] =
     useState<WebcamRecenterAdjustment | null>(null)
   const { alignment, setAlignment } = useSessionAlignment(calibration)
   const neutralHead =
-    quickWebcam && calibration && lastRecenter?.model === calibration
+    fiveDotSetup && calibration && lastRecenter?.model === calibration
       ? lastRecenter.neutral
       : null
   const [movementAxis, setMovementAxis] = useState<HeadCheckAxis>("x")
@@ -307,6 +311,10 @@ export function RemoteEyeTrackingPage() {
     setStep(nextStep)
     setNotice(ready && !replaying ? "Setup changed. Calibrate again." : "")
   }, [clearCalibration, ready, replaying])
+  const phoneRotation = usePhoneRotation(
+    mobile && ready && !replaying,
+    invalidateCalibration
+  )
   const observation = tracker.observation
   useEffect(() => {
     if (observation) {
@@ -315,10 +323,10 @@ export function RemoteEyeTrackingPage() {
   }, [observation, recordObservation])
   const valid = ready && !!observation && validObservation(observation)
   const faceClipped =
-    mode === "webcam" && valid && !replaying ? isFaceClipped(observation) : null
+    fiveDotSetup && valid && !replaying ? isFaceClipped(observation) : null
   const calibrationSignalReady =
     valid && (!observation?.baseModelVersion || hasRgbBasePoint(observation))
-  const presenceEpoch = mode === "webcam" ? tracker.webcamPresenceEpoch : 0
+  const presenceEpoch = fiveDotSetup ? tracker.webcamPresenceEpoch : 0
   const [captureStart, setCaptureStart] = useState({
     kind: capture,
     presenceEpoch,
@@ -334,11 +342,12 @@ export function RemoteEyeTrackingPage() {
     setStep(calibration ? 5 : 3)
   }
   const cameraIdentity = useCameraIdentity(tracker.cameraDeviceId ?? deviceId)
-  const { placement, setPlacement } = useWebcamPlacement(
-    quickWebcam ? cameraIdentity : ""
+  const { placement, positions, setPlacement } = useWebcamPlacement(
+    fiveDotSetup ? cameraIdentity : "",
+    mobile ? phoneRotation : undefined
   )
   const hasPlacement =
-    quickWebcam &&
+    fiveDotSetup &&
     (placement.position !== "unspecified" || placement.tilt !== "unspecified")
   let observedVersion = calibration?.featureVersion ?? ""
   if (valid && observation) {
@@ -377,6 +386,7 @@ export function RemoteEyeTrackingPage() {
         roi,
         irRollCompensation,
         viewport: [screenGeometry.width, screenGeometry.height],
+        ...(mobile && phoneRotation !== null && { phoneRotation }),
         ...(hasPlacement && { webcamPlacement: placement }),
       }),
       geometryId: null,
@@ -394,6 +404,8 @@ export function RemoteEyeTrackingPage() {
     screenGeometry.width,
     screenGeometry.height,
     screenGeometry.aspectRatio,
+    mobile,
+    phoneRotation,
     hasPlacement,
     placement,
   ])
@@ -478,14 +490,12 @@ export function RemoteEyeTrackingPage() {
     validation !== null &&
     offset.some((value, index) => value !== validationOffset[index])
   useEffect(() => {
-    const referenceWidth = calibration ? viewport.width : window.innerWidth
-    const referenceHeight = calibration ? viewport.height : window.innerHeight
     const invalidate = () => {
       if (
-        !mode ||
+        !calibration ||
         capture ||
-        (window.innerWidth === referenceWidth &&
-          window.innerHeight === referenceHeight)
+        (window.innerWidth === viewport.width &&
+          window.innerHeight === viewport.height)
       ) {
         return
       }
@@ -498,6 +508,8 @@ export function RemoteEyeTrackingPage() {
         setShowGaze(false)
       }
     }
+    // An empty setup has nothing to invalidate. On rotation a late resize
+    // must allow a compatible saved profile to load in the new viewport.
     window.addEventListener("resize", invalidate)
     document.addEventListener("visibilitychange", hidden)
     // Capture can end while resized even when saved profiles are unavailable.
@@ -835,7 +847,7 @@ export function RemoteEyeTrackingPage() {
       )
       return
     }
-    const validateNext = !quickWebcam || recording.status === "recording"
+    const validateNext = !fiveDotSetup || recording.status === "recording"
     setShowGaze(!validateNext)
     setCalibration(result.model)
     if (capture === "head" && !result.refinement?.accepted) {
@@ -896,10 +908,11 @@ export function RemoteEyeTrackingPage() {
       mode,
       method: observation?.method,
       viewport,
+      ...(mobile && { phoneRotation }),
       camera: { width: observation?.width, height: observation?.height },
       calibration,
       validation,
-      ...(mode === "webcam" && {
+      ...(fiveDotSetup && {
         headMovementCheck: movementReport,
         webcamPlacement: placement,
       }),
@@ -911,7 +924,7 @@ export function RemoteEyeTrackingPage() {
       sphereDiagnostic,
       validationSamples,
       gazeOffset: offset,
-      ...(quickWebcam && { webcamHeadCenter: neutralHead }),
+      ...(fiveDotSetup && { webcamHeadCenter: neutralHead }),
       sessionAlignment: alignment,
       validationOffset,
       previousTrackingSession,
@@ -967,8 +980,9 @@ export function RemoteEyeTrackingPage() {
         !recording.start(video, {
           mode,
           protocolVersion: 1,
+          ...(mobile && { phoneRotation }),
           headMovementEnabled: includeHeadMovement,
-          ...(quickWebcam && { webcamPlacement: placement }),
+          ...(fiveDotSetup && { webcamPlacement: placement }),
           roi,
           threshold,
           irRollCompensation,
@@ -1030,11 +1044,10 @@ export function RemoteEyeTrackingPage() {
   const signalLabel =
     observationStatus(observation?.reason) ??
     (replaying ? "Waiting for a video frame" : "Waiting for camera")
-  const pausedGazeLabel =
-    mode === "webcam"
-      ? (observationStatus(observation?.reason) ??
-        "Waiting for fresh eye tracking")
-      : "Paused"
+  const pausedGazeLabel = fiveDotSetup
+    ? (observationStatus(observation?.reason) ??
+      "Waiting for fresh eye tracking")
+    : "Paused"
   const referenceTracking =
     mode === "ir" &&
     (observation?.pose?.kind === "eye-reference" ||
@@ -1317,16 +1330,18 @@ export function RemoteEyeTrackingPage() {
             )}
           </section>
           <section className={`remote-controls ${RemoteControlsStyles}`}>
-            {quickWebcam && !replaying && observation?.webcamDirectionError && (
-              <details className={RemoteDetailsStyles}>
-                <summary>Gaze-direction model unavailable</summary>
-                <p>
-                  Tracking is using appearance and available eye landmarks. Stop
-                  and start the camera to retry the model.
-                </p>
-                <p>{observation.webcamDirectionError}</p>
-              </details>
-            )}
+            {fiveDotSetup &&
+              !replaying &&
+              observation?.webcamDirectionError && (
+                <details className={RemoteDetailsStyles}>
+                  <summary>Gaze-direction model unavailable</summary>
+                  <p>
+                    Tracking is using appearance and available eye landmarks.
+                    Stop and start the camera to retry the model.
+                  </p>
+                  <p>{observation.webcamDirectionError}</p>
+                </details>
+              )}
             {tracker.error && (
               <div
                 className={`remote-alert ${RemoteAlertStyles} error`}
@@ -1581,18 +1596,19 @@ export function RemoteEyeTrackingPage() {
                 <h2>Calibration</h2>
                 <p>Follow the dot.</p>
                 {cameraResolution}
-                {quickWebcam && (
+                {fiveDotSetup && (
                   <>
                     <p>
-                      Keep the lens centered above or below the display you are
-                      looking at. Keep both eyes visible as you turn.
+                      {mobile
+                        ? "Rest your phone in the orientation you’ll use. Choose the edge with the selfie camera."
+                        : "Keep the lens centered above or below the display you are looking at. Keep both eyes visible as you turn."}
                     </p>
                     <label className={RemoteFieldStyles}>
                       <span className={RemoteFieldLabelStyles}>
-                        Webcam position
+                        {positionLabel}
                       </span>
                       <select
-                        aria-label="Webcam position"
+                        aria-label={positionLabel}
                         value={placement.position}
                         onChange={(event) => {
                           setPlacement({
@@ -1603,21 +1619,19 @@ export function RemoteEyeTrackingPage() {
                           clearCalibration()
                         }}
                       >
-                        {Object.entries(WEBCAM_POSITIONS).map(
-                          ([key, label]) => (
-                            <option key={key} value={key}>
-                              {label}
-                            </option>
-                          )
-                        )}
+                        {Object.entries(positions).map(([key, label]) => (
+                          <option key={key} value={key}>
+                            {label}
+                          </option>
+                        ))}
                       </select>
                     </label>
                     <label className={RemoteFieldStyles}>
                       <span className={RemoteFieldLabelStyles}>
-                        Webcam tilt
+                        {tiltLabel}
                       </span>
                       <select
-                        aria-label="Webcam tilt"
+                        aria-label={tiltLabel}
                         value={placement.tilt}
                         onChange={(event) => {
                           setPlacement({
@@ -1646,7 +1660,7 @@ export function RemoteEyeTrackingPage() {
                     onClick={() => setStep(5)}
                   />
                 )}
-                {!quickWebcam && (
+                {!fiveDotSetup && (
                   <label
                     className={`remote-checkbox ${RemoteCheckboxStyles}`}
                     title="After 9 dots, five fixed-target holds learn head-motion error while you keep looking at each dot."
@@ -1686,13 +1700,13 @@ export function RemoteEyeTrackingPage() {
                 <div className={`remote-actions ${RemoteActionsStyles}`}>
                   <Hint
                     label={
-                      quickWebcam
+                      fiveDotSetup
                         ? "Five setup dots"
                         : "Nine setup dots at the center, corners and edges"
                     }
                   >
                     <Crosshair size={16} />
-                    <span>{quickWebcam ? 5 : 9}</span>
+                    <span>{fiveDotSetup ? 5 : 9}</span>
                   </Hint>
                   <IconButton
                     label="Start calibration"
@@ -1771,10 +1785,10 @@ export function RemoteEyeTrackingPage() {
                   assessment={assessment}
                 />
                 {activeCalibration &&
-                  (mode === "webcam" || headSamples.length > 0) &&
+                  (fiveDotSetup || headSamples.length > 0) &&
                   !hasRemoteHeadCompensation(activeCalibration) && (
                     <p className={`remote-muted ${RemoteMutedStyles}`}>
-                      {quickWebcam
+                      {fiveDotSetup
                         ? "Automatic head compensation is off. The five setup dots did not produce a reliable head correction."
                         : "Head compensation was not learned. Use Learn head correction if gaze shifts when you move."}
                     </p>
@@ -1805,7 +1819,7 @@ export function RemoteEyeTrackingPage() {
                     ? `${(point[0] * 100).toFixed(1)}%, ${(point[1] * 100).toFixed(1)}%`
                     : pausedGazeLabel}
                 </div>
-                {mode === "webcam" && (
+                {fiveDotSetup && (
                   <div
                     className={`remote-actions flex-wrap ${RemoteActionsStyles}`}
                   >
@@ -1879,7 +1893,7 @@ export function RemoteEyeTrackingPage() {
                     icon={Download}
                     onClick={exportResults}
                   />
-                  {!quickWebcam && (
+                  {!fiveDotSetup && (
                     <IconButton
                       label="Learn head correction"
                       icon={Move3D}
@@ -1888,7 +1902,7 @@ export function RemoteEyeTrackingPage() {
                     />
                   )}
                 </div>
-                {mode === "webcam" && (
+                {fiveDotSetup && (
                   <HeadMovementCheckControls
                     axis={movementAxis}
                     changeAxis={setMovementAxis}
@@ -1962,7 +1976,7 @@ export function RemoteEyeTrackingPage() {
           mode={mode}
           latest={latest}
           headMovement={includeHeadMovement}
-          quickWebcam={quickWebcam}
+          quickWebcam={fiveDotSetup}
           faceClipped={faceClipped}
           headCalibration={headCalibration}
           onTargetEvent={
@@ -2029,7 +2043,7 @@ export function RemoteEyeTrackingPage() {
               : undefined
           }
           stabilize={false}
-          profile={mode === "webcam" ? "remote-webcam" : "remote-stable"}
+          profile={fiveDotSetup ? "remote-webcam" : "remote-stable"}
           maxAgeMs={mode === "ir" ? GAZE_BUBBLE_MAX_AGE_MS : undefined}
           point={point}
           timestamp={observation?.timestamp ?? null}
@@ -2040,7 +2054,7 @@ export function RemoteEyeTrackingPage() {
           }
           verified={accuracyVerified}
           resetKey={activeCalibration}
-          trackingEpoch={quickWebcam ? tracker.webcamTrackingEpoch : undefined}
+          trackingEpoch={fiveDotSetup ? tracker.webcamTrackingEpoch : undefined}
           offset={offset}
           markerClassName="remote-live-dot"
         />

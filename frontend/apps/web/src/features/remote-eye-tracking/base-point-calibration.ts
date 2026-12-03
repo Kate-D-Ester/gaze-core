@@ -1,3 +1,4 @@
+import { isRgbMode } from "./remote-eye-tracking.types"
 import { fitScreenCoordinates } from "../eye-tracking/calibration-least-squares"
 import { pointDistance } from "../../lib/tracking-math"
 import {
@@ -211,7 +212,7 @@ function fitWebcamFixations(
     const cues: Point[] = []
     const estimates: Point[] = []
     for (const { observation } of group) {
-      const geometry = webcamGeometryPoint(observation)
+      const geometry = webcamGeometryPoint(observation, model.mode)
       const direction = observation.webcamDirection
       if (
         !geometry ||
@@ -312,7 +313,7 @@ export function analyzeBasePointCalibration(
   const frameGroups = groups.map((group) =>
     group.map((sample) => sample.observation.basePoint!)
   )
-  const fiveDotWebcam = mode === "webcam" && targets.length === 5
+  const fiveDotWebcam = isRgbMode(mode) && targets.length === 5
   let fitted = fitBasePointSpatial(points, targets, frameGroups)
   if (!fitted) {
     return failedFit("insufficient-response", targets)
@@ -337,7 +338,12 @@ export function analyzeBasePointCalibration(
     fitted = alternate
   }
   const geometry = fiveDotWebcam
-    ? fitWebcamReadout(groups, targets, webcamGeometryPoint, 0.35)
+    ? fitWebcamReadout(
+        groups,
+        targets,
+        (observation) => webcamGeometryPoint(observation, mode),
+        0.35
+      )
     : undefined
   const direction = fiveDotWebcam
     ? fitWebcamReadout(

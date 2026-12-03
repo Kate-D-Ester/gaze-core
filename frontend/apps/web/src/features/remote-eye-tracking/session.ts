@@ -1,3 +1,4 @@
+import { isRgbMode } from "./remote-eye-tracking.types"
 import type {
   RemoteMode,
   RemoteResponse,
@@ -343,7 +344,7 @@ export class RemoteSession {
     this.update({ status: "error", error: message })
   }
   private startWorker(mode: RemoteMode, generation: number): void {
-    this.liveWebcam = mode === "webcam" && this.state.source === "camera"
+    this.liveWebcam = isRgbMode(mode) && this.state.source === "camera"
     this.update({ status: "loading" })
     const worker = this.env.worker()
     this.worker = worker

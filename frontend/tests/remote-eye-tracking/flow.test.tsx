@@ -114,6 +114,7 @@ test.each([
   [true, "", "Webcam-based eye tracker"],
   [false, "fixture-ir", "IR webcam-based eye tracker"],
   [true, "fixture-mobile", "Mobile eye tracker"],
+  [true, "fixture-mobile-profile", "Mobile eye tracker"],
   [true, "fixture-webcam-recording", "Webcam-based eye tracker"],
   [false, "fixture-ir-partial", "IR webcam-based eye tracker", false, true],
   [false, "fixture-ir-refinement", "IR webcam-based eye tracker", true],
@@ -126,8 +127,12 @@ test.each([
     includeHeadMovement = false,
     partialIrPupils = false
   ) => {
-    const isWebcam = modeTitle === "Webcam-based eye tracker"
-    const reloadProfile = networkReadings && cameraId === "fixture-webcam"
+    const mobile = modeTitle === "Mobile eye tracker"
+    const fiveDotSetup = mobile || modeTitle === "Webcam-based eye tracker"
+    const cameraPosition = mobile ? "left-center" : "top-center"
+    const reloadProfile =
+      networkReadings &&
+      (cameraId === "fixture-webcam" || cameraId === "fixture-mobile-profile")
     const cancelValidationPrompt = cameraId === "fixture-ir"
     const irRefinement = cameraId === "fixture-ir-refinement"
     const recordingMode =
@@ -153,6 +158,17 @@ test.each([
           return new DOMRect(x - 14, y - 14, 28, 28)
         })
       : null
+    const orientationDescriptor = Object.getOwnPropertyDescriptor(
+      window.screen,
+      "orientation"
+    )
+    const rotation = Object.assign(new EventTarget(), { angle: 90 })
+    if (mobile) {
+      Object.defineProperty(window.screen, "orientation", {
+        configurable: true,
+        value: rotation,
+      })
+    }
     window.localStorage.clear()
     let clock = 100,
       id = 0,
@@ -400,10 +416,10 @@ test.each([
               ]
             : undefined,
           baseModelVersion:
-            networkReadings || isWebcam ? "blazegaze-v1" : undefined,
+            networkReadings || fiveDotSetup ? "blazegaze-v1" : undefined,
           method: "Simulated processor boundary",
           webcamDirectionError:
-            recordingMode === "webcam"
+            recordingMode === "webcam" || recordingMode === "mobile"
               ? "Fixture model unavailable"
               : undefined,
           processingMs: 1,
@@ -552,21 +568,21 @@ test.each([
       const headMovementOption = host.querySelector<HTMLInputElement>(
         'input[aria-label="Include head movement"]'
       )
-      if (isWebcam) {
+      if (fiveDotSetup) {
         expect(host.textContent).not.toContain("Full 9-dot setup")
         expect(headMovementOption).toBeNull()
         const placement = host.querySelector<HTMLSelectElement>(
-          '[aria-label="Webcam position"]'
+          `[aria-label="${mobile ? "Selfie camera position" : "Webcam position"}"]`
         )
         expect(placement?.value).toBe("unspecified")
-        if (recordingMode === "webcam") {
+        if (recordingMode === "webcam" || recordingMode === "mobile") {
           expect(host.textContent).toContain("Gaze-direction model unavailable")
-          placement!.value = "top-center"
+          placement!.value = cameraPosition
           await act(async () =>
             placement!.dispatchEvent(new Event("change", { bubbles: true }))
           )
           const tilt = host.querySelector<HTMLSelectElement>(
-            '[aria-label="Webcam tilt"]'
+            `[aria-label="${mobile ? "Phone tilt" : "Webcam tilt"}"]`
           )!
           tilt.value = "aligned"
           await act(async () =>
@@ -609,8 +625,8 @@ test.each([
         )
         expect(recorder.start.mock.calls[0]![1]).toMatchObject({
           mode: recordingMode,
-          ...(isWebcam && {
-            webcamPlacement: { position: "top-center", tilt: "aligned" },
+          ...(fiveDotSetup && {
+            webcamPlacement: { position: cameraPosition, tilt: "aligned" },
           }),
         })
       } else {
@@ -620,7 +636,7 @@ test.each([
       await act(async () => window.dispatchEvent(new Event("resize")))
       expect(host.querySelector(".remote-calibration")).not.toBeNull()
       let validationPromptShown = false
-      if (isWebcam && !recordingMode) {
+      if (fiveDotSetup && !recordingMode) {
         for (
           let frame = 0;
           frame < 250 && host.querySelector(".remote-calibration");
@@ -843,12 +859,12 @@ test.each([
         expect((await exportResult()).accuracyVerified).toBe(true)
         return
       }
-      expect(initialResult.samples).toHaveLength(isWebcam ? 90 : 162)
-      if (isWebcam) {
+      expect(initialResult.samples).toHaveLength(fiveDotSetup ? 90 : 162)
+      if (fiveDotSetup) {
         expect(initialResult.headSamples).toEqual([])
-        if (recordingMode === "webcam") {
+        if (recordingMode === "webcam" || recordingMode === "mobile") {
           expect(initialResult.webcamPlacement).toEqual({
-            position: "top-center",
+            position: cameraPosition,
             tilt: "aligned",
           })
         }
@@ -999,7 +1015,7 @@ test.each([
         await tick()
       expect(host.textContent).toContain("Mean target error")
       expect(host.textContent).toContain("5 targets")
-      if (!isWebcam) {
+      if (!fiveDotSetup) {
         // Head-only retries keep the spatial grid and independent accuracy result.
         await click("Learn head correction")
         expect(
@@ -1078,7 +1094,7 @@ test.each([
       expect(host.textContent).toContain(
         "100% of attempts produced a prediction"
       )
-      if (isWebcam) {
+      if (fiveDotSetup) {
         expect(host.textContent).not.toContain("Use Learn head correction")
       } else if (includeHeadMovement) {
         expect(host.textContent).not.toContain(
@@ -1296,7 +1312,7 @@ test.each([
           alignment: current.sessionAlignment,
           context: {
             version: 1,
-            tracker: "webcam",
+            tracker: mobile ? "mobile" : "webcam",
             featureVersion: current.calibration.featureVersion,
             cameraIdentity,
             width: 640,
@@ -1308,6 +1324,7 @@ test.each([
               roi: { x: 0, y: 0, width: 1, height: 1 },
               irRollCompensation: false,
               viewport: [window.innerWidth, window.innerHeight],
+              ...(mobile && { phoneRotation: rotation.angle }),
             }),
             geometryId: null,
           },
@@ -1328,6 +1345,55 @@ test.each([
         )
         expect(host.querySelector(".remote-calibration")).toBeNull()
         expect(host.textContent).toContain("Loaded · saved calibration")
+        if (mobile) {
+          const flip = async (angle: number) => {
+            rotation.angle = angle
+            await act(async () => rotation.dispatchEvent(new Event("change")))
+            await tick()
+          }
+          expect((await exportResult()).phoneRotation).toBe(90)
+          await click("Recenter with one dot")
+          await flip(270)
+          expect(host.querySelector(".remote-calibration")).toBeNull()
+          expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
+            "Calibration"
+          )
+          expect(
+            host.querySelector('[aria-label="Recenter with one dot"]')
+          ).toBeNull()
+          const size = [window.innerWidth, window.innerHeight] as const
+          const dimensions = ["innerWidth", "innerHeight"] as const
+          const descriptors = dimensions.map((key) =>
+            Object.getOwnPropertyDescriptor(window, key)
+          )
+          const resize = async (width: number, height: number) => {
+            for (const [index, key] of dimensions.entries()) {
+              Object.defineProperty(window, key, {
+                configurable: true,
+                value: [width, height][index],
+              })
+            }
+            await act(async () => window.dispatchEvent(new Event("resize")))
+            await tick()
+          }
+          try {
+            await resize(size[1], size[0])
+            await flip(90)
+            expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
+              "Calibration"
+            )
+            await resize(...size)
+          } finally {
+            dimensions.forEach((key, index) => {
+              const original = descriptors[index]
+              if (original) Object.defineProperty(window, key, original)
+              else Reflect.deleteProperty(window, key)
+            })
+          }
+          expect((await exportResult()).calibration).toEqual(
+            current.calibration
+          )
+        }
         const saved = readCalibrationProfiles()
         restingYaw = 0.025
         gazeError = 0.035
@@ -1386,7 +1452,7 @@ test.each([
         "Validation"
       )
       expect(host.textContent).toContain(
-        `${isWebcam ? 90 : 162} synchronized samples`
+        `${fiveDotSetup ? 90 : 162} synchronized samples`
       )
       await click("Quick check")
       await click("Continue")
@@ -1479,6 +1545,7 @@ test.each([
       HTMLVideoElement.prototype.play = originalPlay
       HTMLVideoElement.prototype.pause = originalPause
       for (const [object, key, descriptor] of [
+        [window.screen, "orientation", orientationDescriptor],
         [navigator, "mediaDevices", mediaDescriptor],
         [globalThis, "isSecureContext", secureDescriptor],
         [HTMLVideoElement.prototype, "srcObject", sourceDescriptor],
