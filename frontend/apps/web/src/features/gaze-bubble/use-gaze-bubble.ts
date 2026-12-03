@@ -38,6 +38,7 @@ export function useGazeBubble({
   stabilize,
   profile,
   resetKey,
+  trackingEpoch,
   offset,
   maxAgeMs,
 }: UseGazeBubbleOptions) {
@@ -51,7 +52,17 @@ export function useGazeBubble({
   const store = useMemo(
     () => createStore(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [resetKey, width, height, scale, offsetX, offsetY, stabilize, profile]
+    [
+      resetKey,
+      trackingEpoch,
+      width,
+      height,
+      scale,
+      offsetX,
+      offsetY,
+      stabilize,
+      profile,
+    ]
   )
   const state = useSyncExternalStore(
     store.subscribe,
@@ -74,17 +85,23 @@ export function useGazeBubble({
       profile,
       maxAgeMs: maxAge,
     }
-    const refresh = () => store.update(sample, options, performance.now())
+    let expiry: ReturnType<typeof setTimeout> | undefined
+    function refresh(expiring = false) {
+      const now = performance.now()
+      store.update(sample, options, now)
+      if (sample && (!expiring || profile === "remote-webcam")) {
+        // An early timer must still expire the original frame on time.
+        const remaining = sample.timestamp + maxAge - now
+        if (
+          Number.isFinite(remaining) &&
+          remaining >= 0 &&
+          remaining <= maxAge
+        ) {
+          expiry = setTimeout(() => refresh(true), remaining + 1)
+        }
+      }
+    }
     refresh()
-    if (!sample) {
-      return
-    }
-    // Use the original source time. A redraw cannot extend sample freshness.
-    const remaining = sample.timestamp + maxAge - performance.now()
-    if (!Number.isFinite(remaining) || remaining < 0 || remaining > maxAge) {
-      return
-    }
-    const expiry = setTimeout(refresh, remaining + 1)
     return () => clearTimeout(expiry)
   }, [
     store,

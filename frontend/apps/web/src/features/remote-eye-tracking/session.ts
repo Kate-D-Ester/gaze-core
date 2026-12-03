@@ -15,6 +15,8 @@ const initialState = (): SessionState => ({
   status: "idle",
   error: "",
   observation: null,
+  webcamTrackingEpoch: 0,
+  webcamPresenceEpoch: 0,
   devices: [],
   cameraAccess: "idle",
   cameraError: "",
@@ -22,6 +24,16 @@ const initialState = (): SessionState => ({
   source: null,
   sourceName: "",
 })
+const WEBCAM_PRESENCE_GAP_MS = 1000
+
+function webcamFacePresent(observation: SessionState["observation"]): boolean {
+  return (
+    !!observation &&
+    (observation.reason === "blink" ||
+      (!observation.reason && !!observation.feature))
+  )
+}
+
 function cameraDevices(): MediaDevices {
   const devices = globalThis.navigator?.mediaDevices
   if (!globalThis.isSecureContext || !devices) {
@@ -111,6 +123,8 @@ export class RemoteSession {
   private removeMediaEvents: (() => void) | undefined
   private resetReplay: (() => void) | undefined
   private lastResult = 0
+  private liveWebcam = false
+  private lastWebcamFaceAt: number | null = null
   private resizedAt = -Infinity
   private lastCapture: RemoteFrameTiming | null = null
   private lastVideoTime = -1
@@ -140,6 +154,30 @@ export class RemoteSession {
   private update(patch: Partial<SessionState>): void {
     if (this.disposed) {
       return
+    }
+    if (this.liveWebcam && patch.observation !== undefined) {
+      const observation = patch.observation
+      const time = observation?.timestamp ?? performance.now()
+      const present = webcamFacePresent(observation)
+      const expired =
+        this.lastWebcamFaceAt !== null &&
+        time - this.lastWebcamFaceAt >= WEBCAM_PRESENCE_GAP_MS
+      if (
+        (!present && webcamFacePresent(this.state.observation)) ||
+        (present && expired)
+      ) {
+        patch.webcamTrackingEpoch = this.state.webcamTrackingEpoch + 1
+      }
+      if (
+        this.lastWebcamFaceAt !== null &&
+        (expired || observation?.reason === "multiple-faces")
+      ) {
+        patch.webcamPresenceEpoch = this.state.webcamPresenceEpoch + 1
+        this.lastWebcamFaceAt = null
+      }
+      if (present) {
+        this.lastWebcamFaceAt = time
+      }
     }
     this.state = { ...this.state, ...patch }
     this.notify(this.state)
@@ -242,6 +280,8 @@ export class RemoteSession {
     this.resetReplay?.()
   }
   private clearTracking(): void {
+    this.liveWebcam = false
+    this.lastWebcamFaceAt = null
     this.env.cancelFrame(this.frameId)
     if (this.initTimer) {
       clearTimeout(this.initTimer)
@@ -303,6 +343,7 @@ export class RemoteSession {
     this.update({ status: "error", error: message })
   }
   private startWorker(mode: RemoteMode, generation: number): void {
+    this.liveWebcam = mode === "webcam" && this.state.source === "camera"
     this.update({ status: "loading" })
     const worker = this.env.worker()
     this.worker = worker

@@ -17,6 +17,7 @@ export type UseGazeBubbleOptions = {
   profile?: GazeBubbleProfile
   maxAgeMs?: number
   resetKey?: unknown
+  trackingEpoch?: number
   offset?: Point
 }
 export type GazeBubbleStore = {

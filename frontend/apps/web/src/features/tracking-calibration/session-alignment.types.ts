@@ -3,6 +3,9 @@ import type {
   ValidationPoint,
 } from "./validation-metrics.types"
 export type AlignmentPoint = ValidationPoint
+export type CenterRecenterResult =
+  | { status: "adjusted"; offset: AlignmentPoint }
+  | { status: "aligned" | "unstable" | "too-far" }
 export type AlignmentSample = {
   predicted: AlignmentPoint
   target: AlignmentPoint

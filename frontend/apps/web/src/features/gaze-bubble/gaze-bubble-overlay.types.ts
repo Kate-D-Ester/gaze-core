@@ -23,6 +23,8 @@ export type GazeBubbleOverlayProps = {
   showUncertainty?: boolean
   verified?: boolean
   resetKey?: unknown
+  /** Changes when tracking continuity breaks, even if the loss frame was not displayed. */
+  trackingEpoch?: number
   offset?: Point
   fixed?: boolean
   stabilize?: boolean

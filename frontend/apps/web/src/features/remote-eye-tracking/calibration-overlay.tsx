@@ -22,6 +22,10 @@ import type {
   RemoteCalibrationOverlayProps,
   RemoteTargetEvent,
 } from "./calibration-overlay.types"
+import {
+  HEAD_CHECK_MOVEMENTS,
+  HEAD_CHECK_PHASES,
+} from "./head-motion-calibration"
 import { observationStatus } from "./observation-status"
 import { IconButton } from "./remote-controls"
 import type { RemoteObservation } from "./remote-eye-tracking.types"
@@ -176,6 +180,7 @@ export function RemoteCalibrationOverlay({
   latest,
   targets: customTargets,
   repairTargets,
+  movementAxis,
   comfortableHold = false,
   trainingTargets,
   captureViewport,
@@ -269,7 +274,10 @@ export function RemoteCalibrationOverlay({
       }
       const now = performance.now()
       if (burstStarted !== null) {
-        if (now - burstStarted < SCREEN_TARGET_POP_MS) {
+        const sameDot =
+          movementAxis &&
+          index % HEAD_CHECK_PHASES.length !== HEAD_CHECK_PHASES.length - 1
+        if (!sameDot && now - burstStarted < SCREEN_TARGET_POP_MS) {
           animation = requestAnimationFrame(tick)
           return
         }
@@ -290,9 +298,15 @@ export function RemoteCalibrationOverlay({
         )
       }
       const observation = latest.current
+      const stage = movementAxis
+        ? HEAD_CHECK_PHASES[index % HEAD_CHECK_PHASES.length]
+        : undefined
+      const captureFrom =
+        started + (stage?.settleMs ?? SCREEN_CAPTURE_SETTLE_MS)
       if (
         observation &&
-        observation.timestamp >= started + SCREEN_CAPTURE_SETTLE_MS &&
+        observation.timestamp >= captureFrom &&
+        (!stage || now - observation.timestamp <= SCREEN_FRAME_MAX_AGE_MS) &&
         observation.timestamp > session.current.lastAttempt &&
         observation.timestamp <= now &&
         attempts.length < 36000
@@ -306,12 +320,8 @@ export function RemoteCalibrationOverlay({
       }
       if (
         measuring &&
-        now - started >= SCREEN_CAPTURE_SETTLE_MS &&
-        now -
-          Math.max(
-            started + SCREEN_CAPTURE_SETTLE_MS,
-            session.current.lastAttempt
-          ) >=
+        now >= captureFrom &&
+        now - Math.max(captureFrom, session.current.lastAttempt) >=
           MISSING_FRAME_INTERVAL_MS
       ) {
         session.current.lastAttempt = now
@@ -321,14 +331,19 @@ export function RemoteCalibrationOverlay({
           observation: missingObservation(now),
         })
       }
-      collector.add(observation, now)
+      if (!stage) {
+        collector.add(observation, now)
+      }
       const measurementFinished =
         measuring && now - started >= SCREEN_VALIDATION_TIMEOUT_MS
-      const targetComplete = collector.complete || measurementFinished
+      const targetComplete = stage
+        ? now - started >= stage.durationMs
+        : collector.complete || measurementFinished
       if (
         targetComplete &&
         burstStarted === null &&
         fixationGuide &&
+        !stage &&
         !measuring
       ) {
         fixationGuide.record(targets[index]!, collector.samples)
@@ -351,11 +366,13 @@ export function RemoteCalibrationOverlay({
       const nextProgress: CaptureProgress = {
         index,
         count: collector.samples.length,
-        fraction: collector.progress,
+        fraction: stage
+          ? Math.min(1, (now - started) / stage.durationMs)
+          : collector.progress,
         reason:
           captureInstruction(observation, now) || fixationGuide?.reason || "",
         timedOut,
-        bursting: targetComplete,
+        bursting: targetComplete && (!stage || stage.name === "hold"),
         viewportChanged: false,
       }
       setProgress((previous) => {
@@ -402,6 +419,13 @@ export function RemoteCalibrationOverlay({
         }
         setProgress({ ...initialProgress(), index })
         animation = requestAnimationFrame(tick)
+        return
+      }
+      if (movementAxis) {
+        // A pause between paired postures can invalidate their difference.
+        finished = true
+        cancelAnimationFrame(animation)
+        callbacks.current.onCancel()
         return
       }
       // Before any accepted reading, browser chrome/layout can safely settle.
@@ -451,6 +475,7 @@ export function RemoteCalibrationOverlay({
     retry,
     targets,
     comfortableHold,
+    movementAxis,
     repairTargets,
     collectionOptions,
     fixationGuide,
@@ -517,8 +542,26 @@ export function RemoteCalibrationOverlay({
   if (progress.bursting) {
     instruction = ""
   }
+  const movementStage =
+    movementAxis && HEAD_CHECK_PHASES[progress.index % HEAD_CHECK_PHASES.length]
+  if (movementAxis && movementStage && !progress.bursting) {
+    // Keep the motion cue visible through brief blinks or missing frames.
+    if (movementStage.name === "neutral") {
+      instruction = "Face forward in your starting position. Look at the dot."
+    }
+    if (movementStage.name === "move") {
+      instruction =
+        HEAD_CHECK_MOVEMENTS[movementAxis].cue + " Keep looking at the dot."
+    }
+    if (movementStage.name === "hold") {
+      instruction = "Hold that head position. Keep looking at the dot."
+    }
+  }
   let captureAction: ReactNode = null
   let feedbackLabel = `${label} · ${progress.index + 1}/${targets.length}`
+  if (movementAxis) {
+    feedbackLabel = `Head movement · Dot ${Math.floor(progress.index / HEAD_CHECK_PHASES.length) + 1} of ${targets.length / HEAD_CHECK_PHASES.length}`
+  }
   if (progress.viewportChanged) {
     feedbackLabel = "Paused"
     instruction = "Window size changed. Restore its size to continue."
@@ -555,6 +598,7 @@ export function RemoteCalibrationOverlay({
       />
     )
   }
+  const dialogLabel = calibration ? "Gaze validation" : "Gaze calibration"
   // A classic scrollbar can shrink a fixed inset box, while the calibration
   // and gaze coordinates use the full viewport width.
   return (
@@ -564,7 +608,7 @@ export function RemoteCalibrationOverlay({
       style={{ width: "100vw" }}
       role="dialog"
       aria-modal="true"
-      aria-label={calibration ? "Gaze validation" : "Gaze calibration"}
+      aria-label={movementAxis ? "Head movement check" : dialogLabel}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           onCancel()

@@ -1,4 +1,5 @@
 import { alignGazePoint } from "../tracking-calibration/session-alignment"
+import { pointDistance } from "../../lib/tracking-math"
 import type { SessionAlignment } from "../tracking-calibration/session-alignment.types"
 import { applyGazeOffset } from "../eye-tracking/gaze-offset"
 import { evaluateValidation } from "../tracking-calibration/validation-metrics"
@@ -12,6 +13,7 @@ import {
   inferIrSphereObservation,
 } from "./ir-perspective"
 import { applyRemoteHeadCorrection } from "./head-motion-calibration"
+import { webcamFocalLength, webcamGeometryPoint } from "./face-perspective"
 import {
   personalizedFeatures,
   personalizedFeatureVersion,
@@ -28,6 +30,7 @@ import type {
   RemotePoseSupportScope,
   PersonalizedInputKind,
   ValidationResult,
+  WebcamFixation,
 } from "./remote-eye-tracking.types"
 import {
   SCREEN_CALIBRATION_TARGETS,
@@ -36,6 +39,8 @@ import {
 export const CALIBRATION_TARGETS = SCREEN_CALIBRATION_TARGETS
 export const VALIDATION_TARGETS = SCREEN_ACCURACY_TARGETS
 const MIN_QUALITY = 0.45
+const MAX_AUTOMATIC_WEBCAM_CORRECTION = 0.35
+const WEBCAM_HORIZONTAL_AGREEMENT = 0.18
 const VALIDATION_POSE_MARGINS = [0.06, 0.06, 0.06, 0.025, 0.025, Math.log(1.08)]
 // Normalized screen distance, used only for fitting support, never as verified accuracy.
 export const MAX_SPATIAL_FIT_ERROR = 0.24
@@ -464,13 +469,15 @@ export function remotePoseBounds(
     min: calibration.poseBounds.min.map((value, axis) =>
       Math.min(
         value,
-        calibration.headCorrection?.poseBounds.min[axis] ?? Infinity
+        calibration.headCorrection?.poseBounds.min[axis] ?? Infinity,
+        calibration.motionFit?.movingReadout?.poseBounds.min[axis] ?? Infinity
       )
     ),
     max: calibration.poseBounds.max.map((value, axis) =>
       Math.max(
         value,
-        calibration.headCorrection?.poseBounds.max[axis] ?? -Infinity
+        calibration.headCorrection?.poseBounds.max[axis] ?? -Infinity,
+        calibration.motionFit?.movingReadout?.poseBounds.max[axis] ?? -Infinity
       )
     ),
   }
@@ -483,11 +490,17 @@ export function poseSupported(
   if (!pose || pose.kind !== calibration.poseKind || pose.scale <= 0) {
     return false
   }
+  const vector = poseVector(pose)
+  if (
+    scope === "calibration" &&
+    (calibration.webcamGeometry || calibration.webcamDirection)
+  ) {
+    return nearestPoseDistance(vector, calibration.poseSamples) <= 4.5
+  }
   let margins = [0.15, 0.15, 0.15, 0.06, 0.06, Math.log(1.25)]
   if (scope === "validation" || calibration.inputKind === "base-point") {
     margins = VALIDATION_POSE_MARGINS
   }
-  const vector = poseVector(pose)
   const bounds = remotePoseBounds(calibration)
   const insideBounds = vector.every(
     (value, axis) =>
@@ -502,6 +515,7 @@ export function poseSupported(
   const supportSamples = [
     ...calibration.poseSamples,
     ...(calibration.headCorrection?.poseSamples ?? []),
+    ...(calibration.motionFit?.movingReadout?.poseSamples ?? []),
   ]
   return supportSamples.some(
     (sample) =>
@@ -578,13 +592,214 @@ export function predictRemoteGaze(
   observation: RemoteObservation
 ): Point | null {
   const point = predictRemoteGazeWithoutHeadCorrection(calibration, observation)
-  if (!point || !calibration.headCorrection) {
+  if (!point) {
     return point
+  }
+  if (calibration.motionFit?.movingReadout) {
+    return applyWebcamMovingReadout(
+      point,
+      observation,
+      calibration.poseSamples,
+      calibration.motionFit.movingReadout
+    )
+  }
+  if (!calibration.headCorrection) {
+    const { webcamGeometry, webcamDirection, webcamFixations } = calibration
+    if ((!webcamGeometry && !webcamDirection) || !observation.pose) {
+      return point
+    }
+    const distance = nearestPoseDistance(
+      poseVector(observation.pose),
+      calibration.poseSamples
+    )
+    const movement = Math.min(1, Math.max(0, (distance - 1.5) / 1.5))
+    let corrected = point
+    let geometricPoint: Point | null = null
+    if (
+      webcamGeometry &&
+      (movement > 0 || webcamGeometry.axis || webcamFixations)
+    ) {
+      const projected = webcamGeometryPoint(observation)
+      if (projected) {
+        geometricPoint = projectRemoteMapping(webcamGeometry, projected)
+        corrected = blendScreenPoints(
+          point,
+          geometricPoint,
+          webcamGeometry.axis ? 0.45 : 0.45 * movement,
+          MAX_AUTOMATIC_WEBCAM_CORRECTION,
+          webcamGeometry.axis
+        )
+      }
+    }
+    if (webcamDirection && observation.webcamDirection?.length === 2) {
+      const [x, y] = observation.webcamDirection
+      const imageX = observation.pose.x
+      const calibratedX = Math.max(
+        calibration.poseBounds.min[3]!,
+        Math.min(imageX, calibration.poseBounds.max[3]!)
+      )
+      const focal = webcamFocalLength(observation.height)
+      // Approximate the moving eye origin from lateral image displacement.
+      // Retain half the projection because the network already uses head pose.
+      const lateral =
+        (0.5 * movement * (imageX - calibratedX) * observation.width) / focal
+      const shift = Number.isFinite(lateral)
+        ? Math.max(-0.15, Math.min(0.15, lateral))
+        : 0
+      const measured = projectRemoteMapping(webcamDirection, [x, y])
+      let directionalPoint = measured
+      if (shift !== 0) {
+        const translated = projectRemoteMapping(webcamDirection, [x + shift, y])
+        const geometryX =
+          webcamGeometry?.axis === "vertical" ? undefined : geometricPoint?.[0]
+        // Preserve agreement between the two pose-aware estimates when the
+        // appearance estimate is far from both.
+        const preserveAgreement =
+          geometryX !== undefined &&
+          Math.abs(directionalPoint[0] - geometryX) <=
+            WEBCAM_HORIZONTAL_AGREEMENT &&
+          Math.abs(point[0] - geometryX) > MAX_AUTOMATIC_WEBCAM_CORRECTION &&
+          Math.abs(point[0] - directionalPoint[0]) >
+            MAX_AUTOMATIC_WEBCAM_CORRECTION &&
+          Math.abs(translated[0] - geometryX) >
+            Math.abs(directionalPoint[0] - geometryX)
+        if (!preserveAgreement) {
+          directionalPoint = translated
+        }
+      }
+      corrected = blendScreenPoints(
+        corrected,
+        directionalPoint,
+        webcamDirection.axis ? 0.5 + 0.25 * movement : 0.25 + 0.5 * movement,
+        MAX_AUTOMATIC_WEBCAM_CORRECTION,
+        webcamDirection.axis
+      )
+      if (webcamFixations && geometricPoint && movement < 1) {
+        corrected = correctWebcamFixation(
+          corrected,
+          [geometricPoint[0], measured[1]],
+          webcamFixations,
+          1 - movement,
+          Boolean(webcamGeometry?.axis)
+        )
+      }
+    }
+    return corrected
   }
   return applyRemoteHeadCorrection(
     calibration.headCorrection,
     observation.pose!,
     point
+  )
+}
+
+function blendScreenPoints(
+  point: Point,
+  candidate: Point,
+  weight: number,
+  maximumCorrection: number,
+  axis?: "horizontal" | "vertical" | "both"
+): Point {
+  const dx = axis === "vertical" ? 0 : candidate[0] - point[0]
+  const dy = axis === "horizontal" ? 0 : candidate[1] - point[1]
+  const correction = Math.hypot(dx, dy)
+  if (!Number.isFinite(correction)) {
+    return point
+  }
+  const blend = Math.min(weight, maximumCorrection / correction)
+  return [point[0] + blend * dx, point[1] + blend * dy]
+}
+
+function fixationWeight(distance: number, radius: number): number {
+  const t = Math.max(0, 1 - distance / radius)
+  return t * t * (3 - 2 * t)
+}
+
+/** Correct local gain only where the current eyes and pose have calibration support. */
+function correctWebcamFixation(
+  point: Point,
+  cue: Point,
+  fixations: WebcamFixation[],
+  poseWeight: number,
+  independentHorizontal: boolean
+): Point {
+  for (const anchor of fixations) {
+    const distance = pointDistance(cue, anchor.cue)
+    if (!(distance < anchor.radius)) {
+      continue
+    }
+    const support = fixationWeight(distance, anchor.radius)
+    const withinFixation = fixationWeight(distance, anchor.spread)
+    const { baseline, target } = anchor
+    const measuredBias = Math.max(
+      Math.abs(baseline[1] - target[1]),
+      Math.abs(anchor.cue[1] - target[1])
+    )
+    // Limit gain reduction to the vertical bias actually measured at this dot.
+    const reduceOvershoot = (y: number) =>
+      y - Math.sign(y - 0.5) * Math.min(measuredBias, 0.1 * Math.abs(y - 0.5))
+    const x = point[0] + withinFixation * (target[0] - baseline[0])
+    const y =
+      reduceOvershoot(point[1]) +
+      withinFixation * (target[1] - reduceOvershoot(baseline[1]))
+    const candidate: Point = [
+      (x + cue[0] + support * (target[0] - anchor.cue[0])) / 2,
+      (y + cue[1] + support * (target[1] - anchor.cue[1])) / 2,
+    ]
+    // A coupled iris fit supplies location, but only independent iris X can revise X at rest.
+    return blendScreenPoints(
+      point,
+      candidate,
+      poseWeight * Math.min(1, 2 * support),
+      MAX_AUTOMATIC_WEBCAM_CORRECTION,
+      independentHorizontal ? "both" : "vertical"
+    )
+  }
+  return point
+}
+
+function nearestPoseDistance(pose: number[], samples: number[][]): number {
+  let nearest = Infinity
+  for (const sample of samples) {
+    let squared = 0
+    for (const [axis, margin] of VALIDATION_POSE_MARGINS.entries()) {
+      squared += ((pose[axis]! - sample[axis]!) / margin) ** 2
+    }
+    nearest = Math.min(nearest, squared)
+  }
+  return Math.sqrt(nearest)
+}
+
+/** Weight the moving readout from this frame's pose, without temporal state. */
+export function applyWebcamMovingReadout(
+  point: Point,
+  observation: RemoteObservation,
+  restingPoses: number[][],
+  mapping: NonNullable<
+    NonNullable<RemoteCalibration["motionFit"]>["movingReadout"]
+  >
+): Point {
+  if (!observation.pose || observation.feature?.length !== RGB_FEATURE_COUNT) {
+    return point
+  }
+  const pose = poseVector(observation.pose)
+  const distance = nearestPoseDistance(pose, restingPoses)
+  if (distance <= 1.5) {
+    return point
+  }
+  const support = nearestPoseDistance(pose, mapping.poseSamples)
+  const weight = Math.max(
+    0,
+    Math.min(1, (distance - 1.5) / 1.5, (4.5 - support) / 1.5)
+  )
+  if (!(weight > 0)) {
+    return point
+  }
+  return blendScreenPoints(
+    point,
+    projectRemoteMapping(mapping, observation.feature),
+    weight,
+    0.5
   )
 }
 export function evaluateRemoteValidation(

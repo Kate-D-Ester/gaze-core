@@ -116,6 +116,7 @@ export function GazeBubbleOverlay({
   showUncertainty = true,
   verified = false,
   resetKey,
+  trackingEpoch,
   offset,
   fixed = true,
   stabilize = true,
@@ -175,6 +176,7 @@ export function GazeBubbleOverlay({
     stabilize,
     profile,
     resetKey,
+    trackingEpoch,
     offset,
     maxAgeMs,
   })
@@ -341,6 +343,7 @@ export function GazeBubbleOverlay({
           timestamp={timestamp}
           offset={offset ?? [0, 0]}
           resetKey={resetKey}
+          trackingEpoch={trackingEpoch}
           imageSize={imageSize}
           options={correction}
         />

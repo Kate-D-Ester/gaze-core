@@ -1,5 +1,5 @@
 import { Crosshair, RotateCcw, X } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { EyeActionButton } from "../eye-tracking/components/eye-action-button"
 import { correctionTarget, GazeCorrectionSampler } from "./gaze-correction"
 import type { GazeCorrectionLayerProps } from "./gaze-correction-layer.types"
@@ -10,6 +10,7 @@ export function GazeCorrectionLayer({
   timestamp,
   offset,
   resetKey,
+  trackingEpoch,
   imageSize,
   options,
 }: GazeCorrectionLayerProps) {
@@ -49,6 +50,11 @@ export function GazeCorrectionLayer({
       setMessage("")
     }
   }
+  useLayoutEffect(() => {
+    if (trackingEpoch !== undefined) {
+      sampler.current.clear()
+    }
+  }, [trackingEpoch])
   useEffect(() => {
     sampler.current.clear()
   }, [resetKey, offsetX, offsetY, imageWidth, imageHeight, request])

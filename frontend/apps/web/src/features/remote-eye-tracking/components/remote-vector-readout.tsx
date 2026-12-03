@@ -14,6 +14,7 @@ export function RemoteVectorReadout({
   afterHeadCorrection,
   headCorrectionActive,
   jointMotion = false,
+  automaticWebcam = false,
   rigidSpheres = false,
 }: RemoteVectorReadoutProps) {
   let correctionLabel = "Learned head correction off"
@@ -24,6 +25,9 @@ export function RemoteVectorReadout({
   if (jointMotion) {
     correctionHint =
       "Eye and head features fitted together using the motion hold. Normalized screen X, Y; manual offsets and return alignment are not included. This is not an independent accuracy measurement."
+  }
+  if (automaticWebcam) {
+    correctionLabel = "Automatic head compensation"
   }
   if (rigidSpheres) {
     correctionLabel = "Head-anchored eye spheres on"

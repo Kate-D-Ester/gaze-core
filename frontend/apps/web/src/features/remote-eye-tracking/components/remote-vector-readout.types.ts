@@ -7,5 +7,6 @@ export type RemoteVectorReadoutProps = {
   afterHeadCorrection: Point | null
   headCorrectionActive: boolean
   jointMotion?: boolean
+  automaticWebcam?: boolean
   rigidSpheres?: boolean
 }

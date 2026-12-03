@@ -1,4 +1,21 @@
-import type { Point } from "./remote-eye-tracking.types"
+import type { Point, RemoteObservation } from "./remote-eye-tracking.types"
+
+export const WEBCAM_FRAMING_HINT =
+  "Move back slightly or adjust your position until your whole face is in view."
+
+/** The RGB face box is in camera pixels and may extend beyond the image. */
+export function isFaceClipped(observation: RemoteObservation): boolean | null {
+  const { faceBox, width, height } = observation
+  if (!faceBox || observation.reason || !(width > 0 && height > 0)) {
+    return null
+  }
+  return (
+    faceBox.x < 0 ||
+    faceBox.y < 0 ||
+    faceBox.x + faceBox.width > width ||
+    faceBox.y + faceBox.height > height
+  )
+}
 
 /** Turn detector status codes into setup guidance without changing the raw exported observation. */
 export function observationStatus(

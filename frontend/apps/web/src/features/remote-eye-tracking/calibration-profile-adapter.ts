@@ -5,8 +5,15 @@ import {
   isRecord,
   isVector,
 } from "../tracking-calibration/runtime-validation"
-import type { RemoteCalibration } from "./remote-eye-tracking.types"
-import { RGB_BASE_MODEL_VERSION } from "./rgb-model-version"
+import { pointDistance } from "../../lib/tracking-math"
+import type {
+  RemoteCalibration,
+  WebcamFixation,
+} from "./remote-eye-tracking.types"
+import {
+  RGB_BASE_MODEL_VERSION,
+  WEBCAM_DIRECTION_VERSION,
+} from "./rgb-model-version"
 import { RGB_FEATURE_COUNT } from "./rgb-features"
 import { isIrSphereModel } from "./ir-perspective"
 import {
@@ -40,7 +47,11 @@ function isPoseSupport(value: Record<string, unknown>): boolean {
   )
 }
 
-function isHeadCorrection(value: unknown): boolean {
+function isHeadCorrection(
+  value: unknown,
+  mode: unknown,
+  poseKind: unknown
+): boolean {
   if (
     !isRecord(value) ||
     !hasOnlyKeys(value, [
@@ -56,11 +67,16 @@ function isHeadCorrection(value: unknown): boolean {
       "sampleCount",
       "durationMs",
       "maxCorrection",
+      "screenGradient",
     ]) ||
     !isVector(value.reference, 6) ||
     !isVector(value.scale, 6) ||
     !value.scale.every((scale) => scale > 0) ||
     !isMatrix(value.coefficients, 2, 6) ||
+    (value.screenGradient !== undefined &&
+      (mode !== "webcam" ||
+        poseKind !== "face" ||
+        !isMatrix(value.screenGradient, 4, 6))) ||
     !Array.isArray(value.observedAxes) ||
     value.observedAxes.length < 1 ||
     value.observedAxes.length > 6 ||
@@ -74,7 +90,7 @@ function isHeadCorrection(value: unknown): boolean {
   }
   const axes = value.observedAxes
   if (
-    !value.coefficients.every((row) =>
+    ![...value.coefficients, ...(value.screenGradient ?? [])].every((row) =>
       row.every((coefficient, axis) => axes.includes(axis) || coefficient === 0)
     )
   ) {
@@ -105,6 +121,72 @@ function isHeadCorrection(value: unknown): boolean {
   )
 }
 
+function isWebcamReadout(value: unknown, version: string): boolean {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, [
+      "version",
+      "axis",
+      "featureMean",
+      "featureScale",
+      "coefficients",
+    ]) &&
+    value.version === version &&
+    (value.axis === undefined ||
+      value.axis === "both" ||
+      value.axis === "horizontal" ||
+      value.axis === "vertical") &&
+    isVector(value.featureMean, 2) &&
+    isVector(value.featureScale, 2) &&
+    value.featureScale.every((scale) => scale > 0) &&
+    isMatrix(value.coefficients, 2, 3)
+  )
+}
+
+function isWebcamFixation(value: unknown): value is WebcamFixation {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, ["target", "cue", "baseline", "radius", "spread"]) &&
+    isVector(value.target, 2) &&
+    value.target.every((v) => v >= 0 && v <= 1) &&
+    isVector(value.cue, 2) &&
+    isVector(value.baseline, 2) &&
+    isFiniteNumber(value.radius) &&
+    isFiniteNumber(value.spread) &&
+    value.spread > 0 &&
+    value.spread <= value.radius
+  )
+}
+
+function hasValidWebcamFixations(model: Record<string, unknown>): boolean {
+  const anchors = model.webcamFixations
+  if (anchors === undefined) {
+    return true
+  }
+  if (
+    !isRecord(model.webcamGeometry) ||
+    model.webcamGeometry.axis === "vertical" ||
+    !isRecord(model.webcamDirection) ||
+    model.webcamDirection.axis === "horizontal" ||
+    !Array.isArray(anchors) ||
+    anchors.length !== 5 ||
+    !anchors.every(isWebcamFixation)
+  ) {
+    return false
+  }
+  return anchors.every((a, i) =>
+    anchors.every(
+      (b, j) =>
+        i === j ||
+        2 * a.radius <=
+          Math.min(
+            pointDistance(a.target, b.target),
+            pointDistance(a.cue, b.cue)
+          )
+    )
+  )
+}
+
 function isMotionFit(value: unknown): boolean {
   if (
     !isRecord(value) ||
@@ -116,6 +198,7 @@ function isMotionFit(value: unknown): boolean {
       "observedAxes",
       "sampleCount",
       "durationMs",
+      "movingReadout",
     ]) ||
     value.version !== "joint-motion-v1" ||
     !Array.isArray(value.observedAxes) ||
@@ -135,10 +218,32 @@ function isMotionFit(value: unknown): boolean {
   ) {
     return false
   }
+  const readout = value.movingReadout
+  if (
+    readout !== undefined &&
+    !(
+      isRecord(readout) &&
+      hasOnlyKeys(readout, [
+        "featureMean",
+        "featureScale",
+        "coefficients",
+        "poseSamples",
+        "poseBounds",
+      ]) &&
+      isVector(readout.featureMean, RGB_FEATURE_COUNT) &&
+      isVector(readout.featureScale, RGB_FEATURE_COUNT) &&
+      readout.featureScale.every((scale) => scale > 0) &&
+      isMatrix(readout.coefficients, 2, RGB_FEATURE_COUNT + 1) &&
+      isPoseSupport(readout)
+    )
+  ) {
+    return false
+  }
   return (
     (value.baselineMotionRms as number) - (value.motionRms as number) >=
       0.003 &&
-    (value.motionRms as number) <= (value.baselineMotionRms as number) * 0.75 &&
+    (value.motionRms as number) <=
+      (value.baselineMotionRms as number) * (readout ? 0.88 : 0.75) &&
     (value.motionRms as number) <= 0.24 &&
     (value.spatialRms as number) <= 0.24 &&
     Number.isInteger(value.sampleCount) &&
@@ -160,6 +265,9 @@ export function isRemoteCalibration(
       "spatialBasis",
       "headCorrection",
       "motionFit",
+      "webcamGeometry",
+      "webcamFixations",
+      "webcamDirection",
       "sphereModel",
       "baseModelVersion",
       "featureVersion",
@@ -259,16 +367,42 @@ export function isRemoteCalibration(
         value.motionFit === undefined ||
         value.headCorrection !== undefined ||
         value.baseModelVersion !== undefined)) ||
+    !hasValidWebcamFixations(value) ||
+    ((value.webcamGeometry !== undefined ||
+      value.webcamDirection !== undefined) &&
+      (value.mode !== "webcam" ||
+        value.inputKind !== "base-point" ||
+        value.targetCount !== 5 ||
+        value.motionFit !== undefined ||
+        value.headCorrection !== undefined ||
+        (value.webcamGeometry !== undefined &&
+          !isWebcamReadout(value.webcamGeometry, "webcam-geometry-v1")) ||
+        (value.webcamDirection !== undefined &&
+          !isWebcamReadout(
+            value.webcamDirection,
+            WEBCAM_DIRECTION_VERSION
+          )))) ||
     !isVector(value.featureMean, dimension) ||
     !isVector(value.featureScale, dimension) ||
     !value.featureScale.every((scale) => scale > 0) ||
     !isMatrix(value.coefficients, 2, coefficientCount) ||
     (value.headCorrection !== undefined &&
-      !isHeadCorrection(value.headCorrection)) ||
+      !isHeadCorrection(value.headCorrection, value.mode, value.poseKind)) ||
     (value.motionFit !== undefined &&
       (!isMotionFit(value.motionFit) ||
-        value.headCorrection !== undefined ||
-        value.inputKind === "base-point"))
+        (value.headCorrection !== undefined &&
+          !(
+            value.mode === "webcam" &&
+            isRecord(value.headCorrection) &&
+            value.headCorrection.screenGradient !== undefined
+          )) ||
+        (isRecord(value.motionFit) &&
+        value.motionFit.movingReadout !== undefined
+          ? value.mode !== "webcam" ||
+            value.poseKind !== "face" ||
+            value.baseModelVersion !== RGB_BASE_MODEL_VERSION ||
+            value.headCorrection !== undefined
+          : value.inputKind === "base-point")))
   ) {
     return false
   }

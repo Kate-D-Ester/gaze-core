@@ -19,9 +19,17 @@ import type { RgbBackend } from "./rgb-backend.types"
 import { createRgbEyePatchPlan, sampleRgbEyePatch } from "./rgb-eye-patch"
 import { reusableRgbGeometry } from "./rgb-geometry-history"
 import type { RgbGeometryHistory } from "./rgb-geometry-history.types"
+import type { RgbEyelidHistory } from "./rgb-features.types"
 import { RGB_BASE_MODEL_VERSION } from "./rgb-model-version"
 import { refineRgbIrisOffsets } from "./rgb-iris-features"
 import { buildTrackingVectors } from "./tracking-vectors"
+import {
+  nativeGazeSlopes,
+  nativeHeadAngles,
+  planNativeGazeReadback,
+  sampleNativeEye,
+} from "../../../../../research/gaze-3d/browser/native-gaze-input"
+import { loadNativeGazeModel } from "../../../../../research/gaze-3d/browser/native-gaze-model"
 import {
   createRgbAppearanceReadout,
   runRgbAppearanceReadout,
@@ -36,6 +44,7 @@ export const RGB_METHODS = {
   webcam: "Local BlazeGaze + iris + desktop head pose",
 } as const
 const ASSETS = "/models/remote-eye-tracking"
+const NATIVE_GAZE_ASSETS = "/vision-runtime/gaze-direction"
 /** Loads and checks the pretrained three-input model before exposing a processor. */
 export async function loadRgbAppearanceModel(
   source: string | tf.io.IOHandler
@@ -177,12 +186,24 @@ export async function createRgbProcessor(
       "Unable to read camera pixels for local eye appearance inference"
     )
   }
+  let directionLoadError: string | undefined
+  const nativeModel =
+    mode === "webcam"
+      ? await loadNativeGazeModel(NATIVE_GAZE_ASSETS).catch(
+          (error: unknown) => {
+            directionLoadError =
+              error instanceof Error ? error.message : String(error)
+            return null
+          }
+        )
+      : null
   let disposed = false
   let busy = false
   let lastTimestamp = -Infinity
   let physicalHistory: RgbGeometryHistory | null = null
+  const eyelidHistory: RgbEyelidHistory = []
   let previousSize = ""
-  const method = `${RGB_METHODS[mode]} (${delegate}/${backend})`
+  const method = `${RGB_METHODS[mode]} (${delegate}/${backend})${nativeModel ? " + gaze direction" : ""}`
   return {
     async process(
       frame: ImageBitmap,
@@ -204,6 +225,7 @@ export async function createRgbProcessor(
         pose: null,
         basePoint: null,
         method,
+        webcamDirectionError: directionLoadError,
         processingMs: performance.now() - start,
         timing,
       })
@@ -231,11 +253,15 @@ export async function createRgbProcessor(
           canvas.width = width
           canvas.height = height
           physicalHistory = null
+          eyelidHistory.length = 0
           previousSize = size
         }
         const landmarksStart = performance.now()
         const result = landmarker.detectForVideo(frame, timestamp)
-        const geometry = inspectRgbFace(result, width, height)
+        const geometry = inspectRgbFace(result, width, height, {
+          eyelidHistory,
+          timestamp,
+        })
         timing.landmarksMs = performance.now() - landmarksStart
         const previous = reusableRgbGeometry(physicalHistory, {
           timestamp,
@@ -247,11 +273,19 @@ export async function createRgbProcessor(
           physicalHistory = null
         }
         if (!geometry.valid) {
+          if (geometry.reason !== "blink") {
+            eyelidHistory.length = 0
+          }
           return empty(geometry.reason)
         }
         const patchPlanStart = performance.now()
         const plan = createRgbEyePatchPlan(width, height, geometry.landmarks)
-        const rect = plan.sourceRect
+        const vectors = buildTrackingVectors(geometry)
+        const nativeCrops =
+          nativeModel && plan.sourceRect
+            ? planNativeGazeReadback(vectors, plan.sourceRect, width, height)
+            : null
+        const rect = nativeCrops?.readback ?? plan.sourceRect
         const readbackStart = performance.now()
         let pixels: ImageData | null = null
         if (rect) {
@@ -291,12 +325,33 @@ export async function createRgbProcessor(
         )
         timing.geometryMs = performance.now() - geometryStart
         const appearanceStart = performance.now()
-        const appearance = await runRgbAppearanceReadout(
+        const appearanceRead = runRgbAppearanceReadout(
           readout!,
           patch,
           input.headVector,
           input.faceOrigin
         )
+        let nativeRead: Promise<Point | null> | null = null
+        let directionError = directionLoadError
+        if (nativeModel && nativeCrops && pixels) {
+          const headAnglesDegrees = nativeHeadAngles(geometry.pose)
+          const leftEye = sampleNativeEye(pixels, origin, nativeCrops.left)
+          const rightEye = sampleNativeEye(pixels, origin, nativeCrops.right)
+          if (headAnglesDegrees && leftEye && rightEye) {
+            nativeRead = nativeModel
+              .predict({ headAnglesDegrees, leftEye, rightEye })
+              .then(({ vector }) => nativeGazeSlopes(vector))
+              .catch((error: unknown) => {
+                directionError =
+                  error instanceof Error ? error.message : String(error)
+                return null
+              })
+          }
+        }
+        const [appearance, direction] = await Promise.all([
+          appearanceRead,
+          nativeRead,
+        ])
         timing.appearanceMs = performance.now() - appearanceStart
         const basePoint = appearance.point
         const feature = buildRgbFeatures(mode, geometry, basePoint)
@@ -328,16 +383,19 @@ export async function createRgbProcessor(
           pose: geometry.pose,
           basePoint,
           baseModelVersion: RGB_BASE_MODEL_VERSION,
+          webcamDirection: direction ?? undefined,
+          webcamDirectionError: directionError,
           appearanceEmbedding: appearance.embedding ?? undefined,
           appearanceVersion: RGB_EMBEDDING_VERSION,
           irisRefinement,
-          vectors: buildTrackingVectors(geometry),
+          vectors,
           method,
           processingMs: performance.now() - start,
           timing,
         }
       } catch (error) {
         physicalHistory = null
+        eyelidHistory.length = 0
         return empty(
           `RGB inference failed: ${error instanceof Error ? error.message : String(error)}`
         )
@@ -351,7 +409,9 @@ export async function createRgbProcessor(
       }
       disposed = true
       physicalHistory = null
+      eyelidHistory.length = 0
       model.dispose()
+      void nativeModel?.dispose().catch(() => undefined)
       landmarker.close()
       canvas.width = canvas.height = 0
       const gl = visionCanvas.getContext("webgl2")

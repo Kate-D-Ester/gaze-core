@@ -23,7 +23,8 @@ export const REMOTE_MODES: readonly RemoteModeOption[] = [
     short: "Webcam",
     icon: Camera,
     hint: "Use a laptop or USB webcam.",
-    preparation: "Place the camera above your screen. Keep both eyes visible.",
+    preparation:
+      "Center the lens above or below the display you are tracking. Keep both eyes visible.",
   },
   {
     id: "ir",

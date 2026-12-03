@@ -1,6 +1,56 @@
 import type { FacePerspectiveInput } from "./face-perspective.types"
+import type { Point, RemoteObservation } from "./remote-eye-tracking.types"
 
 export const MIN_FACE_SCALE = 0.025
+
+const NOMINAL_VERTICAL_FOV = (63 * Math.PI) / 180
+// Approximate projected setback from the canthi to the center of rotation,
+// expressed as a fraction of eye width. Five gaze dots fit only screen axes.
+const EYE_CENTER_SETBACK = 0.16
+
+export function webcamFocalLength(imageHeight: number): number {
+  return imageHeight / (2 * Math.tan(NOMINAL_VERTICAL_FOV / 2))
+}
+
+/** Approximate eye direction and project it to the camera plane up to scale. */
+export function webcamGeometryPoint(
+  observation: RemoteObservation
+): Point | null {
+  const { pose, vectors, width, height } = observation
+  const right = vectors?.rightEye
+  const left = vectors?.leftEye
+  const face = vectors?.face
+  if (
+    pose?.kind !== "face" ||
+    pose.yaw === null ||
+    pose.scale < MIN_FACE_SCALE ||
+    !face ||
+    right?.source !== "iris-landmarks" ||
+    left?.source !== "iris-landmarks" ||
+    !(width > 0 && height > 0)
+  ) {
+    return null
+  }
+  const frontal = Math.cos(pose.yaw)
+  const [fx, fy, fz] = face.direction
+  if (frontal < 0.5 || fz < 0.5) {
+    return null
+  }
+  const focal = webcamFocalLength(height)
+  const distance = frontal / pose.scale
+  // Camera-bearing term accounts for perspective as the eyes translate.
+  const headX = fx + ((pose.x - 0.5) * width * fz) / focal
+  const headY = fy + ((pose.y - 0.5) * height * fz) / focal
+  const projected: Point = [
+    distance *
+      ((frontal * (right.camera[0] + left.camera[0])) / 2 +
+        EYE_CENTER_SETBACK * headX),
+    distance *
+      ((frontal * (right.camera[1] + left.camera[1])) / 2 +
+        EYE_CENTER_SETBACK * headY),
+  ]
+  return projected.every(Number.isFinite) ? projected : null
+}
 
 /** Undo tangent-plane foreshortening after canthus-based roll normalization.
  * This is a head-relative image feature, not an eyeball radius or metric gaze ray.

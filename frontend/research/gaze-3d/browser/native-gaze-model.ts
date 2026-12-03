@@ -12,14 +12,14 @@ const MODEL_SHA256 =
 const OUTPUT_NAME = "gaze_vector/sink_port_0"
 
 /** Experimental raw-vector runner. Its result intentionally cannot be passed to the camera-ray projector. */
-export async function loadNativeGazeModel(): Promise<NativeGazeModel> {
-  const response = await fetch(`${ASSETS}/model.onnx`, {
-    signal: AbortSignal.timeout(30000),
+export async function loadNativeGazeModel(
+  assets = ASSETS
+): Promise<NativeGazeModel> {
+  const response = await fetch(`${assets}/model.onnx`, {
+    signal: AbortSignal.timeout(12000),
   })
   if (!response.ok) {
-    throw new Error(
-      "The experimental 3D gaze model is unavailable. Prepare its local assets first."
-    )
+    throw new Error("The local gaze-direction model is unavailable.")
   }
   const bytes = await response.arrayBuffer()
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
@@ -27,12 +27,12 @@ export async function loadNativeGazeModel(): Promise<NativeGazeModel> {
     value.toString(16).padStart(2, "0")
   ).join("")
   if (checksum !== MODEL_SHA256) {
-    throw new Error("The experimental 3D gaze model failed its integrity check")
+    throw new Error("The gaze-direction model failed its integrity check")
   }
   const ort = await import("onnxruntime-web/wasm")
   ort.env.wasm.numThreads = 1
   ort.env.wasm.proxy = false
-  ort.env.wasm.wasmPaths = `${ASSETS}/runtime/`
+  ort.env.wasm.wasmPaths = `${assets}/runtime/`
   const session = await ort.InferenceSession.create(bytes, {
     executionProviders: ["wasm"],
     graphOptimizationLevel: "all",

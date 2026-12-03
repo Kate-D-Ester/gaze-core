@@ -1,7 +1,8 @@
 import type { Point } from "../eye-tracking/eye-tracking.types"
 
 export type GazeBubbleSample = { point: Point; timestamp: number }
-export type GazeBubbleProfile = "remote-adaptive" | "remote-stable"
+export type GazeBubbleProfile =
+  "remote-adaptive" | "remote-stable" | "remote-webcam"
 export type GazeBubbleOptions = {
   width: number
   height: number
@@ -26,6 +27,7 @@ export type GazeBubbleState = {
   motion: "stable" | "moving"
 }
 export type GazeEdgeIndicator = { left: number; top: number; angle: number }
+export type GazeCursorPlacement = { point: Point; edge: boolean }
 export type GazeImageSize = { width: number; height: number }
 export type GazeView = GazeImageSize & {
   left: number

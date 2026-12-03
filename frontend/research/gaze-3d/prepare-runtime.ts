@@ -3,20 +3,24 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 const researchRoot = import.meta.dirname
-const destination = path.join(researchRoot, "models/runtime")
-const modulePath = fileURLToPath(import.meta.resolve("onnxruntime-web/wasm"))
-const distribution = path.dirname(modulePath)
-await mkdir(destination, { recursive: true })
-for (const file of [
-  "ort-wasm-simd-threaded.mjs",
-  "ort-wasm-simd-threaded.wasm",
-]) {
-  await cp(path.join(distribution, file), path.join(destination, file))
+export async function prepareNativeGazeRuntime(
+  destination: string
+): Promise<void> {
+  const modulePath = fileURLToPath(import.meta.resolve("onnxruntime-web/wasm"))
+  const distribution = path.dirname(modulePath)
+  await mkdir(destination, { recursive: true })
+  await Promise.all([
+    ...["ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"].map(
+      (file) => cp(path.join(distribution, file), path.join(destination, file))
+    ),
+    cp(
+      path.join(researchRoot, "models/RUNTIME-LICENSE"),
+      path.join(destination, "LICENSE")
+    ),
+  ])
 }
-await cp(
-  path.join(researchRoot, "models/RUNTIME-LICENSE"),
-  path.join(destination, "LICENSE")
-)
-console.log(
-  "Prepared the pinned experimental 3D gaze WASM runtime. Existing trackers are unchanged."
-)
+
+if (import.meta.main) {
+  await prepareNativeGazeRuntime(path.join(researchRoot, "models/runtime"))
+  console.log("Prepared the pinned gaze-direction WASM runtime.")
+}

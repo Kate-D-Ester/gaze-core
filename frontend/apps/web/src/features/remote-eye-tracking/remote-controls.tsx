@@ -112,10 +112,7 @@ export function SetupHelp({ preparation }: SetupHelpProps) {
           Phone camera access needs HTTPS. Keep the device in place and use even
           front lighting.
         </p>
-        <p>
-          Follow each dot. The head-movement pass records gentle turns or shifts
-          while you keep looking at the target.
-        </p>
+        <p>Look at the center of each setup dot until it advances.</p>
         <p>
           Tracking stays on this device. Results are calibrated 2D screen gaze;
           validate accuracy for your setup. IR eye regions and thresholds are

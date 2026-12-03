@@ -5,6 +5,7 @@ import type {
   GazeBubbleProfile,
   GazeBubbleSample,
   GazeBubbleState,
+  GazeCursorPlacement,
   GazeEdgeIndicator,
   GazeImageSize,
   GazeView,
@@ -13,6 +14,7 @@ import type {
 
 export const GAZE_BUBBLE_MAX_AGE_MS = 350
 const REMOTE_MAX_AGE_MS = 1000
+const WEBCAM_POSITION_TIME_MS = 100
 // Reference: Newn et al. (CHI PLAY 2017), Tobii Gaze Trace's 150px radius.
 // Adopted in CSS pixels; not a verified Eye Tracker 5/Ghost default.
 const MAX_DIAMETER_PX = 300
@@ -24,7 +26,10 @@ export function getGazeBubbleMaxAge(
   profile?: GazeBubbleProfile,
   maxAgeMs?: number
 ) {
-  const defaultAge = profile ? REMOTE_MAX_AGE_MS : GAZE_BUBBLE_MAX_AGE_MS
+  const defaultAge =
+    profile && profile !== "remote-webcam"
+      ? REMOTE_MAX_AGE_MS
+      : GAZE_BUBBLE_MAX_AGE_MS
   const age = maxAgeMs ?? defaultAge
   if (profile && Number.isFinite(age)) {
     return Math.min(age, REMOTE_MAX_AGE_MS)
@@ -49,7 +54,7 @@ export function getGazeCursorPlacement(
   bubble: GazeBubbleState,
   width: number,
   height: number
-): { point: Point; edge: boolean } {
+): GazeCursorPlacement {
   if (!outsideView(bubble.center)) {
     return { point: bubble.center, edge: false }
   }
@@ -253,10 +258,16 @@ export class GazeBubbleProcessor {
   }
 
   private advance(current: PixelSample, options: GazeBubbleOptions) {
-    if (options.profile === "remote-stable") {
+    if (
+      options.profile === "remote-stable" ||
+      options.profile === "remote-webcam"
+    ) {
       this.center = this.remoteStable.advance(
         current,
-        Math.min(options.width, options.height)
+        Math.min(options.width, options.height),
+        options.profile === "remote-webcam"
+          ? WEBCAM_POSITION_TIME_MS
+          : undefined
       )
       return
     }

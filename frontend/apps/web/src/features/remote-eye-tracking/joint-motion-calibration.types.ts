@@ -2,6 +2,7 @@ import type {
   CalibrationSample,
   PersonalizedInputKind,
   RemoteCalibration,
+  RemotePoseSupport,
 } from "./remote-eye-tracking.types"
 
 /** Held-out empirical motion learning, not a physical 3D calibration or accuracy certificate. */
@@ -13,6 +14,7 @@ export type RemoteMotionFit = {
   observedAxes: number[]
   sampleCount: number
   durationMs: number
+  movingReadout?: RemoteMapping & RemotePoseSupport
 }
 
 export type RemoteMapping = Pick<
@@ -30,6 +32,7 @@ export type MotionFitReadings = {
   grid: CalibrationSample[]
   motion: CalibrationSample[]
   kind: PersonalizedInputKind | null
+  baselineLocations: Map<string, number>
   baselineBlocks: number[]
   observedAxes: number[]
   durationMs: number

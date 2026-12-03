@@ -35,6 +35,7 @@ test("correction is opt-in, updates actual offsets, cancels with Escape and reje
   let offset: Point = [0, 0]
   let changes = 0
   let request = 0
+  let trackingEpoch = 0
   const render = async (point: Point = [0.4, 0.6]) => {
     await act(async () =>
       root.render(
@@ -42,6 +43,7 @@ test("correction is opt-in, updates actual offsets, cancels with Escape and reje
           point,
           timestamp: now,
           resetKey: calibration,
+          trackingEpoch,
           offset,
           imageSize: { width: 600, height: 800 },
           fixed: false,
@@ -87,6 +89,14 @@ test("correction is opt-in, updates actual offsets, cancels with Escape and reje
     await clickTarget(40, 280)
     expect(changes).toBe(0)
     expect(host.textContent).toContain("Click inside the camera image")
+    // A single fresh sample after a batched loss cannot complete the previous hold.
+    trackingEpoch++
+    now += 40
+    await render()
+    await clickTarget(420, 280)
+    expect(changes).toBe(0)
+    expect(host.textContent).toContain("Wait for live gaze")
+    await sampleHold()
     await clickTarget(420, 280)
     expect(changes).toBe(1)
     expect(offset[0]).toBeCloseTo(0.1)

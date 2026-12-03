@@ -91,6 +91,49 @@ const flush = async () => {
   await Promise.resolve()
 }
 
+test("webcam returns retain loss markers even if the UI skips intermediate observations", async () => {
+  const f = fixture()
+  const originalNow = performance.now
+  let clock = 100
+  performance.now = () => clock
+  try {
+    const start = f.session.start("webcam")
+    f.resolve()
+    await start
+    f.ready()
+    const observe = (time: number, reason: string | null = null) => {
+      clock = time
+      f.worker.onmessage?.({
+        data: {
+          type: "result",
+          observation: {
+            timestamp: time,
+            reason,
+            feature: reason ? null : [0.5],
+          },
+        },
+      } as MessageEvent)
+      const state = f.states.at(-1)!
+      return [state.webcamTrackingEpoch, state.webcamPresenceEpoch]
+    }
+    expect(observe(100)).toEqual([0, 0])
+    expect(observe(210, "blink")).toEqual([0, 0])
+    expect(observe(320)).toEqual([0, 0])
+    expect(observe(400, "face-not-found")).toEqual([1, 0])
+    expect(observe(480)).toEqual([1, 0])
+    expect(observe(600, "face-not-found")).toEqual([2, 0])
+    expect(observe(1550, "face-not-found")).toEqual([2, 1])
+    expect(observe(1980, "face-not-found")).toEqual([2, 1])
+    expect(observe(2050)).toEqual([2, 1])
+    expect(observe(2180, "multiple-faces")).toEqual([3, 2])
+    expect(observe(2250)).toEqual([3, 2])
+    expect(observe(4000)).toEqual([4, 3])
+  } finally {
+    f.session.stop()
+    performance.now = originalNow
+  }
+})
+
 test.each(["ir", "webcam", "mobile"] as const)(
   "%s preserves the camera exposure time instead of making delayed pixels look fresh",
   async (mode) => {

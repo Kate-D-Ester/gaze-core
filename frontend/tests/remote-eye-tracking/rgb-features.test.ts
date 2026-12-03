@@ -8,6 +8,7 @@ import {
 } from "../../apps/web/src/features/remote-eye-tracking/rgb-features"
 
 import { face } from "./face-fixture"
+import type { RgbEyelidHistory } from "../../apps/web/src/features/remote-eye-tracking/rgb-features.types"
 
 function validGeometry(result = face(), width = 640, height = 480) {
   const geometry = inspectRgbFace(result, width, height)
@@ -215,6 +216,71 @@ describe("RGB observations", () => {
       closed.faceLandmarks[0][index].y = 0.42
     }
     expect(inspectRgbFace(closed, 640, 480)).toMatchObject({
+      valid: false,
+      reason: "blink",
+    })
+  })
+
+  test("keeps a narrow visible iris during downward gaze with a turned head", () => {
+    const downward = face(0.4)
+    const eye = downward.faceLandmarks[0]
+    for (const [index, x, y] of [
+      [385, 0.59, 0.4185],
+      [386, 0.61, 0.418],
+      [387, 0.63, 0.4185],
+      [380, 0.59, 0.4275],
+      [374, 0.61, 0.428],
+      [373, 0.63, 0.4275],
+    ]) {
+      eye[index] = { x, y, z: 0 }
+    }
+    downward.faceBlendshapes = [
+      {
+        categories: [
+          { categoryName: "eyeBlinkLeft", score: 0.71 },
+          { categoryName: "eyeLookDownLeft", score: 0.67 },
+        ],
+      },
+    ]
+    expect(validGeometry(downward).quality).toBeGreaterThan(0.45)
+
+    const eyelidHistory: RgbEyelidHistory = []
+    expect(
+      inspectRgbFace(face(0.4), 640, 480, {
+        eyelidHistory,
+        timestamp: 1000,
+      }).valid
+    ).toBe(true)
+    expect(
+      inspectRgbFace(downward, 640, 480, {
+        eyelidHistory,
+        timestamp: 1033,
+      })
+    ).toMatchObject({ valid: false, reason: "blink" })
+    expect(
+      inspectRgbFace(downward, 640, 480, {
+        eyelidHistory,
+        timestamp: 1400,
+      }).valid
+    ).toBe(true)
+
+    const partialBlink = structuredClone(downward)
+    for (const index of [385, 386, 387, 380, 374, 373]) {
+      const lid = partialBlink.faceLandmarks[0][index]
+      lid.y = 0.42 + 0.81 * (lid.y - 0.42)
+    }
+    expect(validGeometry(partialBlink).quality).toBeGreaterThan(0.45)
+    expect(
+      inspectRgbFace(partialBlink, 640, 480, {
+        eyelidHistory,
+        timestamp: 1433,
+      })
+    ).toMatchObject({ valid: false, reason: "blink" })
+
+    for (let index = 473; index < 478; index++) {
+      eye[index].y -= 0.004
+    }
+    expect(inspectRgbFace(downward, 640, 480)).toMatchObject({
       valid: false,
       reason: "blink",
     })

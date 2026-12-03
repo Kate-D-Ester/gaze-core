@@ -87,7 +87,11 @@ export class StableGazeFilter {
     this.pending = null
   }
 
-  advance(sample: AdaptiveGazeSample, shorterEdge: number): Point {
+  advance(
+    sample: AdaptiveGazeSample,
+    shorterEdge: number,
+    positionTimeMs = STABLE_POSITION_TIME_MS
+  ): Point {
     const point: Point = [
       sample.point[0] / shorterEdge,
       sample.point[1] / shorterEdge,
@@ -110,7 +114,7 @@ export class StableGazeFilter {
       MAX_JUMP_RADIUS,
       Math.max(MIN_JUMP_RADIUS, 2.5 * this.noise)
     )
-    const positionAlpha = -Math.expm1(-elapsed / STABLE_POSITION_TIME_MS)
+    const positionAlpha = -Math.expm1(-elapsed / positionTimeMs)
     if (innovation > gate) {
       const previous = this.pending
       if (

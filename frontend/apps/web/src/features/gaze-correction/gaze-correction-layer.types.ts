@@ -7,6 +7,7 @@ export type GazeCorrectionLayerProps = {
   timestamp: number | null
   offset: Point
   resetKey?: unknown
+  trackingEpoch?: number
   imageSize?: GazeImageSize
   options: GazeCorrectionOptions
 }

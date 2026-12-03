@@ -8,6 +8,7 @@ import {
 import type { Point } from "./remote-eye-tracking.types"
 import type {
   RgbFaceGeometry,
+  RgbEyelidHistory,
   RgbFaceInspection,
   RgbFaceInspectionOptions,
   RgbFaceResult,
@@ -24,6 +25,76 @@ export type {
 /** Structural subset shared by MediaPipe results and deterministic geometry fixtures. */
 export const RGB_FEATURE_COUNT = 29
 const reject = (reason: string): RgbFaceInspection => ({ valid: false, reason })
+
+function lidAtIris(lid: Point[]): number {
+  let before: Point = [-Infinity, 0]
+  let after: Point = [Infinity, 0]
+  for (const point of lid) {
+    if (point[0] <= 0 && point[0] > before[0]) {
+      before = point
+    }
+    if (point[0] >= 0 && point[0] < after[0]) {
+      after = point
+    }
+  }
+  if (!Number.isFinite(before[0] + after[0])) {
+    return NaN
+  }
+  if (before[0] === after[0]) {
+    return before[1]
+  }
+  return (
+    before[1] + (after[1] - before[1]) * (-before[0] / (after[0] - before[0]))
+  )
+}
+
+/** Measure the opening at the iris in axes aligned to the eye corners. */
+function visibleIrisOpening(
+  landmarks: Point[],
+  indices: (typeof RGB_EYE_INDICES)[number],
+  along: Point,
+  radius: number
+): number {
+  const center = landmarks[indices.iris]
+  const project = (index: number): Point => {
+    const [x, y] = landmarks[index]
+    const dx = x - center[0]
+    const dy = y - center[1]
+    return [dx * along[0] + dy * along[1], dy * along[0] - dx * along[1]]
+  }
+  const [, u1, u2, , l2, l1] = indices.lids
+  const [upper, lower] = indices.lidCenters
+  const top = lidAtIris([...indices.corners, u1, upper, u2].map(project))
+  const bottom = lidAtIris([...indices.corners, l1, lower, l2].map(project))
+  // Iris landmarks can still be predicted behind a closed lid. Require space
+  // on both sides of the center and measure the gap relative to the iris size.
+  if (!(top <= -0.08 * radius && bottom >= 0.08 * radius)) {
+    return 0
+  }
+  return (bottom - top) / radius
+}
+
+function eyelidIsClosing(
+  history: RgbEyelidHistory,
+  eye: number,
+  aperture: number,
+  timestamp: number
+): boolean {
+  // Compare with a brief window of the same eye to distinguish closure from a
+  // steady narrow opening. Old measurements expire when the gaze settles.
+  const recent = (history[eye] ?? []).filter(
+    (reading) =>
+      reading.timestamp < timestamp && timestamp - reading.timestamp <= 160
+  )
+  const reference = recent.reduce(
+    (peak, reading) => Math.max(peak, reading.aperture),
+    aperture
+  )
+  recent.push({ aperture, timestamp })
+  history[eye] = recent
+  return aperture < 0.84 * reference
+}
+
 /** No invalid observation carries features or cached landmarks from an earlier frame. */
 export function inspectRgbFace(
   result: RgbFaceResult,
@@ -32,6 +103,8 @@ export function inspectRgbFace(
   {
     requireIris = true,
     allowPartialEyes = false,
+    eyelidHistory,
+    timestamp,
   }: RgbFaceInspectionOptions = {}
 ): RgbFaceInspection {
   if (!(width > 0 && height > 0 && Number.isFinite(width + height))) {
@@ -53,20 +126,7 @@ export function inspectRgbFace(
     return reject("invalid-landmarks")
   }
   const landmarks: Point[] = normalized.map((p) => [p.x * width, p.y * height])
-  // The IR pipeline validates visible pupil pixels; RGB blink predictions can
-  // reject partially open NIR eyes before their measured rim is examined.
   const blendshapes = result.faceBlendshapes[0]?.categories ?? []
-  const blink =
-    !allowPartialEyes &&
-    blendshapes.some(
-      (category) =>
-        (category.categoryName === "eyeBlinkLeft" ||
-          category.categoryName === "eyeBlinkRight") &&
-        category.score > 0.5
-    )
-  if (blink) {
-    return reject("blink")
-  }
   const eyes: RgbFaceGeometry["eyes"] = []
   const offsets: number[] = []
   const eyeReferences: Point[] = []
@@ -96,24 +156,52 @@ export function inspectRgbFace(
     }
     const [p1, p2, p3, p4, p5, p6] = indices.lids.map((i) => landmarks[i])
     const ear = (distance(p2, p6) + distance(p3, p5)) / (2 * distance(p1, p4))
+    const dx = (b[0] - a[0]) / eyeWidth
+    const dy = (b[1] - a[1]) / eyeWidth
+    const side = eye === 0 ? "Right" : "Left"
     const blinkScore = blendshapes.find(
-      (category) =>
-        category.categoryName === (eye === 0 ? "eyeBlinkRight" : "eyeBlinkLeft")
+      (category) => category.categoryName === `eyeBlink${side}`
     )?.score
-    // Downward gaze narrows an open eye. With an available open-eye estimate,
-    // use aperture only to reject collapsed lids; retain the conservative EAR
-    // fallback when that eye has no usable estimate. Quality still falls with EAR.
     const estimatedOpen =
       blinkScore !== undefined &&
       Number.isFinite(blinkScore) &&
       blinkScore >= 0 &&
       blinkScore <= 0.5
+    const modelBlink = !allowPartialEyes && (blinkScore ?? 0) > 0.5
     const minimumAperture = allowPartialEyes || estimatedOpen ? 0.08 : 0.2
-    if (!Number.isFinite(ear) || ear < minimumAperture) {
+    if (!Number.isFinite(ear)) {
       return reject("blink")
     }
-    const dx = (b[0] - a[0]) / eyeWidth
-    const dy = (b[1] - a[1]) / eyeWidth
+    const closing =
+      eyelidHistory &&
+      timestamp !== undefined &&
+      eyelidIsClosing(eyelidHistory, eye, ear, timestamp)
+    // Downward gaze and foreshortening narrow the projected opening. Resolve
+    // ambiguous RGB scores only with evidence local to the visible iris.
+    // Facial IR uses its existing pupil-pixel checks and partial-eye policy.
+    let lidQuality = ear / (allowPartialEyes ? 0.15 : 0.3)
+    let visibleOpen = false
+    if (
+      requireIris &&
+      !allowPartialEyes &&
+      blinkScore !== undefined &&
+      blinkScore >= 0 &&
+      blinkScore <= 0.85 &&
+      !(modelBlink && closing) &&
+      (modelBlink || ear < 0.15)
+    ) {
+      const opening = visibleIrisOpening(landmarks, indices, [dx, dy], radius)
+      const lookDownScore = blendshapes.find(
+        (category) => category.categoryName === `eyeLookDown${side}`
+      )?.score
+      visibleOpen = opening >= ((lookDownScore ?? 0) >= 0.35 ? 0.48 : 0.75)
+      if (visibleOpen) {
+        lidQuality = Math.max(lidQuality, opening)
+      }
+    }
+    if (!visibleOpen && (modelBlink || ear < minimumAperture)) {
+      return reject("blink")
+    }
     const ix = center[0] - (a[0] + b[0]) / 2
     const iy = center[1] - (a[1] + b[1]) / 2
     offsets.push(
@@ -122,12 +210,7 @@ export function inspectRgbFace(
     )
     eyes.push({ center, radius, reticleRadius: eyeWidth / 2 })
     eyeReferences.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])
-    quality = Math.min(
-      quality,
-      radius / 4,
-      eyeWidth / 30,
-      ear / (allowPartialEyes ? 0.15 : 0.3)
-    )
+    quality = Math.min(quality, radius / 4, eyeWidth / 30, lidQuality)
   }
   const matrix = result.facialTransformationMatrixes[0]
   if (

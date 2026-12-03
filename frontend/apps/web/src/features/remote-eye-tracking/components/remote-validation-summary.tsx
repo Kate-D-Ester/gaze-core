@@ -7,6 +7,7 @@ import type { RemoteValidationSummaryProps } from "./remote-validation-summary.t
 export function RemoteValidationSummary({
   validation,
   adjustedSinceValidation,
+  previousTrackingSession = false,
   assessment,
   outsideCheckedPose = false,
 }: RemoteValidationSummaryProps) {
@@ -14,6 +15,10 @@ export function RemoteValidationSummary({
   if (outsideCheckedPose && assessment.status === "checked") {
     message =
       "Outside your accuracy-checked head range. Gaze remains available."
+  }
+  if (previousTrackingSession) {
+    message =
+      "Previous accuracy check. Your calibration is available. Use the three-dot check to measure accuracy from your current position."
   }
   return (
     <>

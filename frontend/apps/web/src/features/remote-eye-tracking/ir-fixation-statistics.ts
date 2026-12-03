@@ -1,6 +1,6 @@
 import type { Point } from "./remote-eye-tracking.types"
 
-function median(values: number[]): number {
+export function median(values: number[]): number {
   const sorted = [...values].sort((first, second) => first - second)
   const middle = Math.floor(sorted.length / 2)
   if (sorted.length % 2) {

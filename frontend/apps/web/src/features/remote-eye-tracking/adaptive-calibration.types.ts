@@ -14,6 +14,7 @@ export type HeadCaptureInterval = { first: number; last: number }
 export type AdaptiveCalibrationFailure = {
   fitIssue: BasePointFitIssue
   targets: Point[]
+  faceClipped?: boolean
 }
 export type AdaptiveCalibrationResult = {
   model: RemoteCalibration
@@ -42,6 +43,7 @@ export type AdaptiveHeadCalibration = {
 export type AdaptiveCalibrationState = {
   mode: RemoteMode
   headMovement: boolean
+  quickWebcam?: boolean
   phase: "personal" | "head" | "refinement" | "complete" | "failed"
   refineAfterHead?: boolean
   refinementSamples?: CalibrationSample[]

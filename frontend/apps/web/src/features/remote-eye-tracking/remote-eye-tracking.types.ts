@@ -2,11 +2,32 @@ import type { RemoteHeadCorrection } from "./head-motion-calibration.types"
 import type { ValidationTargetMetrics } from "../tracking-calibration/validation-metrics.types"
 import type { RemoteTrackingVectors } from "./tracking-vectors.types"
 import type { RgbIrisRefinement } from "./rgb-iris-refinement.types"
-import type { RemoteMotionFit } from "./joint-motion-calibration.types"
+import type {
+  RemoteMapping,
+  RemoteMotionFit,
+} from "./joint-motion-calibration.types"
 import type {
   IrSphereModel,
   IrSphereObservation,
 } from "./ir-face-features.types"
+import type { WEBCAM_DIRECTION_VERSION } from "./rgb-model-version"
+
+export const WEBCAM_POSITIONS = {
+  unspecified: "Unspecified",
+  "top-center": "Above the display, centered",
+  "bottom-center": "Below the display, centered",
+  "off-center": "Off-center or on a separate stand",
+} as const
+export const WEBCAM_TILTS = {
+  unspecified: "Unspecified",
+  aligned: "Aligned with the display",
+  down: "Tilted down",
+  up: "Tilted up",
+} as const
+export type WebcamPlacement = {
+  position: keyof typeof WEBCAM_POSITIONS
+  tilt: keyof typeof WEBCAM_TILTS
+}
 
 export type RemoteMode = "mobile" | "webcam" | "ir"
 export type Point = [number, number]
@@ -22,6 +43,7 @@ export type HeadPose = {
   y: number
   scale: number
 }
+export type WebcamHeadAngles = Record<"yaw" | "pitch" | "roll", number>
 export type RemoteProcessingTiming = {
   captureMs?: number
   endToEndMs?: number
@@ -51,6 +73,9 @@ export type RemoteObservation = {
   pose: HeadPose | null
   basePoint: Point | null
   baseModelVersion?: string
+  /** Model-relative gaze slopes for screen fitting. These are not metric rays. */
+  webcamDirection?: Point
+  webcamDirectionError?: string
   appearanceEmbedding?: number[]
   appearanceVersion?: string
   irisRefinement?: RgbIrisRefinement
@@ -107,6 +132,19 @@ export type PersonalizedInputKind =
   | "binocular"
   | "binocular-camera"
   | "binocular-perspective"
+export type WebcamReadout = RemoteMapping & {
+  /** A constrained fit used when the coupled horizontal/vertical fit fails. */
+  axis?: "horizontal" | "vertical" | "both"
+}
+export type WebcamFixation = {
+  target: Point
+  /** Median of the calibrated iris horizontal and gaze-direction vertical coordinates. */
+  cue: Point
+  /** Median of the existing combined estimate on the same frames. */
+  baseline: Point
+  radius: number
+  spread: number
+}
 export type RemoteCalibration = {
   sphereModel?: IrSphereModel
   inputKind?: "base-point" | PersonalizedInputKind
@@ -114,6 +152,9 @@ export type RemoteCalibration = {
   spatialBasis?: "affine" | "quadratic"
   headCorrection?: RemoteHeadCorrection
   motionFit?: RemoteMotionFit
+  webcamGeometry?: WebcamReadout & { version: "webcam-geometry-v1" }
+  webcamFixations?: WebcamFixation[]
+  webcamDirection?: WebcamReadout & { version: typeof WEBCAM_DIRECTION_VERSION }
   baseModelVersion?: string
   featureVersion?: string
   mode: RemoteMode

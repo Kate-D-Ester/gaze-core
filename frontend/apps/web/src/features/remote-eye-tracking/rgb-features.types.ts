@@ -38,7 +38,11 @@ export type RgbPixels = {
 export type RgbFaceInspectionOptions = {
   requireIris?: boolean
   allowPartialEyes?: boolean
+  timestamp?: number
+  eyelidHistory?: RgbEyelidHistory
 }
+
+export type RgbEyelidHistory = { aperture: number; timestamp: number }[][]
 
 export type RgbPhysicalModel = { faceWidthCm: number; depth: number }
 

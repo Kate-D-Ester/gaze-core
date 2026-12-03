@@ -24,6 +24,19 @@ function randomNoise() {
   }
 }
 
+test("the webcam cursor settles a small step within 350 ms", () => {
+  const processor = new GazeBubbleProcessor()
+  const webcam = { ...remote, profile: "remote-webcam" as const }
+  processor.update(sample(600, 400, 0), webcam, 0)
+  let result = processor.update(sample(640, 400, 50), webcam, 50)!
+  for (let timestamp = 100; timestamp <= 350; timestamp += 50) {
+    result = processor.update(sample(640, 400, timestamp), webcam, timestamp)!
+  }
+  expect(result.center[0] * 1200).toBeGreaterThan(638)
+  expect(result.center[0] * 1200).toBeLessThan(640)
+  expect(processor.update(sample(640, 400, 350), webcam, 701)).toBeNull()
+})
+
 function fixationMetrics(fps: number) {
   const processor = new GazeBubbleProcessor()
   const noise = randomNoise()

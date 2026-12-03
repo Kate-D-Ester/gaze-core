@@ -4,6 +4,8 @@ import { act, createElement, Profiler } from "../../apps/web/node_modules/react"
 import { createRoot } from "../../apps/web/node_modules/react-dom/client"
 import { RemoteCalibrationOverlay } from "../../apps/web/src/features/remote-eye-tracking/calibration-overlay"
 import { AdaptiveCalibrationOverlay } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration-overlay"
+import { finishAdaptiveCapture } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
+import type { HeadFitRequest } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration-overlay.types"
 import type { AdaptiveCalibrationOverlayProps } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration-overlay.types"
 import type { RemoteObservation } from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
 import type {
@@ -23,6 +25,12 @@ const cancel = mock(() => {})
 const host = document.createElement("div")
 let root: ReturnType<typeof createRoot>
 let restoreClock = () => {}
+let deliverFit: (reply: () => void) => void
+let lastFitRequest: HeadFitRequest | null = null
+let declineFit = false
+let failFit: () => void
+const closeFit = mock(() => {})
+let restoreWorker: () => void
 
 function recordTargets() {
   // Happy DOM has no layout engine. Give the actual rendered dot a measurable
@@ -42,6 +50,43 @@ function recordTargets() {
 }
 
 beforeEach(() => {
+  const originalWorker = globalThis.Worker
+  lastFitRequest = null
+  declineFit = false
+  deliverFit = (reply) => queueMicrotask(reply)
+  closeFit.mockClear()
+  globalThis.Worker = class {
+    onmessage: ((event: MessageEvent) => void) | null = null
+    terminate = closeFit
+    postMessage(request: HeadFitRequest) {
+      lastFitRequest = request
+      const listener = this.onmessage
+      failFit = () =>
+        listener?.({ data: { type: "head-fit-error" } } as MessageEvent)
+      const { state, samples, viewport, attempts } = structuredClone(request)
+      deliverFit(() => {
+        const next = finishAdaptiveCapture(
+          state,
+          declineFit ? [] : samples,
+          viewport,
+          attempts
+        )
+        const result = next.result!
+        listener?.({
+          data: {
+            type: "head-fit-result",
+            result: {
+              ...result,
+              model: result.headCorrectionUpdated ? result.model : null,
+            },
+          },
+        } as MessageEvent)
+      })
+    }
+  } as unknown as typeof Worker
+  restoreWorker = () => {
+    globalThis.Worker = originalWorker
+  }
   now = 0
   frames.clear()
   latest.current = null
@@ -73,6 +118,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   restoreClock()
+  restoreWorker()
 })
 
 async function render(props: Partial<RemoteCalibrationOverlayProps> = {}) {
@@ -665,6 +711,47 @@ async function renderUnified(
   )
 }
 
+test("five-dot setup gives live framing advice and explains a rejected fit", async () => {
+  const accepted = mock<AdaptiveCalibrationOverlayProps["onComplete"]>(() => {})
+  async function show(faceClipped: boolean) {
+    await act(async () =>
+      root.render(
+        createElement(AdaptiveCalibrationOverlay, {
+          latest,
+          mode: "webcam",
+          headMovement: false,
+          quickWebcam: true,
+          faceClipped,
+          onComplete: accepted,
+          onCancel: cancel,
+        })
+      )
+    )
+  }
+  await show(true)
+  expect(host.textContent).toContain("Move back slightly")
+  await start()
+  for (
+    let i = 0;
+    i < 200 && !host.textContent?.includes("Retry 5 setup dots");
+    i++
+  ) {
+    const dot = host.querySelector<HTMLElement>(".remote-target")
+    const x = parseFloat(dot?.style.left ?? "50") / 100
+    await tick(100, null, true, false, 0.5 - (x - 0.03) / 1.1, true)
+  }
+  expect(host.textContent).toContain("Couldn’t map your gaze to the dots")
+  expect(host.textContent).toContain("Move back slightly")
+  expect(accepted).not.toHaveBeenCalled()
+  await show(false)
+  expect(host.textContent).not.toContain("Move back slightly")
+  await start()
+  for (let i = 0; i < 200 && !accepted.mock.calls.length; i++) {
+    await tick(100, null, true, false, 0, true)
+  }
+  expect(accepted.mock.calls[0]?.[0].model.targetCount).toBe(5)
+})
+
 test("target labels distinguish adaptive setup, head hold and independent validation", async () => {
   const capture = recordTargets()
   const accepted = mock<AdaptiveCalibrationOverlayProps["onComplete"]>(() => {})
@@ -803,6 +890,87 @@ test.each(["webcam", "mobile"] as const)(
     expect(result.accuracyVerified).toBe(false)
     await tick(21000, null, true, true)
     expect(accepted).toHaveBeenCalledTimes(1)
+  }
+)
+
+test.each([
+  "cancel",
+  "resize",
+  "unmount",
+  "worker-error",
+  "completed",
+  "unchanged",
+] as const)(
+  "a pending webcam head fit handles %s and discards stale replies",
+  async (action) => {
+    const accepted = mock<AdaptiveCalibrationOverlayProps["onComplete"]>(
+      () => {}
+    )
+    let reply: (() => void) | undefined
+    declineFit = action === "unchanged"
+    deliverFit = (deliver) => {
+      reply = deliver
+    }
+    await renderUnified(accepted, true)
+    await start()
+    for (
+      let n = 0;
+      n < 350 && !host.textContent?.includes("Head compensation");
+      n++
+    )
+      await tick(100, null, true)
+    for (let n = 0; n < 800 && !reply; n++) await tick(100, null, true, true)
+    expect(host.textContent).toContain("Fitting head compensation")
+    expect(accepted).not.toHaveBeenCalled()
+    expect(reply).toBeDefined()
+    const nextAccepted = mock<AdaptiveCalibrationOverlayProps["onComplete"]>(
+      () => {}
+    )
+    const originalHeight = Object.getOwnPropertyDescriptor(
+      window,
+      "innerHeight"
+    )
+    try {
+      if (action === "cancel") {
+        await act(() =>
+          host
+            .querySelector<HTMLButtonElement>('[aria-label="Cancel capture"]')!
+            .click()
+        )
+        expect(cancel).toHaveBeenCalledTimes(1)
+      } else if (action === "resize") {
+        Object.defineProperty(window, "innerHeight", {
+          configurable: true,
+          value: window.innerHeight + 40,
+        })
+        await act(() => window.dispatchEvent(new Event("resize")))
+        expect(host.textContent).toContain("Viewport changed")
+      } else if (action === "unmount") {
+        await act(() => root.render(null))
+      } else if (action === "worker-error") {
+        await act(() => failFit())
+        expect(host.textContent).toContain(
+          "Head compensation could not be fitted"
+        )
+      } else {
+        await renderUnified(nextAccepted, true)
+      }
+      await act(() => reply!())
+      expect(accepted).not.toHaveBeenCalled()
+      expect(nextAccepted).toHaveBeenCalledTimes(
+        action === "completed" || action === "unchanged" ? 1 : 0
+      )
+      if (action === "unchanged") {
+        const result = nextAccepted.mock.calls[0]![0]
+        expect(result.headCorrectionUpdated).toBe(false)
+        expect(result.model).toBe(lastFitRequest!.state.candidate!)
+      }
+      expect(closeFit).toHaveBeenCalledTimes(1)
+    } finally {
+      if (originalHeight)
+        Object.defineProperty(window, "innerHeight", originalHeight)
+      else Reflect.deleteProperty(window, "innerHeight")
+    }
   }
 )
 

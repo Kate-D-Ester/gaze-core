@@ -3,11 +3,49 @@ import type {
   RemoteRequest,
   RemoteResponse,
 } from "./remote-eye-tracking.types"
+import type {
+  HeadFitRequest,
+  HeadFitResponse,
+} from "./adaptive-calibration-overlay.types"
 let processor: RemoteProcessor | null = null
 let processing = false
-const respond = (response: RemoteResponse) => self.postMessage(response)
-self.onmessage = async (event: MessageEvent<RemoteRequest>) => {
+const respond = (response: RemoteResponse | HeadFitResponse) =>
+  self.postMessage(response)
+self.onmessage = async (
+  event: MessageEvent<RemoteRequest | HeadFitRequest>
+) => {
   const request = event.data
+  if (request.type === "fit-head") {
+    try {
+      const { finishAdaptiveCapture } = await import("./adaptive-calibration")
+      const { state, samples, viewport, attempts } = request
+      const { result } = finishAdaptiveCapture(
+        state,
+        samples,
+        viewport,
+        attempts
+      )
+      if (!result) {
+        respond({ type: "head-fit-error" })
+        return
+      }
+      respond({
+        type: "head-fit-result",
+        result: {
+          model: result.headCorrectionUpdated ? result.model : null,
+          headCorrectionUpdated: result.headCorrectionUpdated,
+          headMovementLearned: result.headMovementLearned,
+          viewport: result.viewport,
+          accuracyVerified: result.accuracyVerified,
+          validation: result.validation,
+          sphereDiagnostic: result.sphereDiagnostic,
+        },
+      })
+    } catch {
+      respond({ type: "head-fit-error" })
+    }
+    return
+  }
   if (request.type === "init") {
     try {
       processor?.dispose()

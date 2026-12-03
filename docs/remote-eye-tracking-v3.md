@@ -1,5 +1,47 @@
 # Remote eye tracking V3
 
+## Webcam setup and cursor response — 3 December 2026
+
+Webcam setup starts with five dots at the center and corners. The browser checks each location against a fit that withheld that location. If the five-dot fit has too much error, setup keeps the five collected dots and offers four edge dots to complete the grid. **Full 9-dot setup** opens that grid directly. Standard five-dot setup opens the gaze preview when it finishes. **Learn head correction**, **Validate adjustment**, and **Recenter with one dot** are available from Results. A calibration recording continues through validation so its ZIP includes an independent score.
+
+In a physical webcam export, both head-motion fits rejected the recorded holds. The export had no active head correction. A five-dot fit alone would have raised error on the separate validation run from 125.9 to 142.8 CSS pixels RMS. The shorter setup therefore requests the four edge dots on this capture and reproduces the original nine-dot result. In a display-only replay of 149 exported observations, the median gap between the mapped gaze estimate and the displayed cursor fell from 61 to 27 CSS pixels with the faster webcam filter. A simulated 40-pixel step at 30 FPS settled within two pixels in about 267 ms, down from 833 ms. This measures display response. The export’s live trace has no fixed-target labels, so it cannot measure accuracy or recovery time while the wearer moved.
+
+## Webcam eye visibility — 2 December 2026
+
+For RGB tracking, GazeCore compares an ambiguous blink score with the upper and lower lid contours around each iris. It measures the opening in the eye’s own image axes and scales it by iris size. This keeps trackable eyes during downward gaze or a head turn when the projected eye opening narrows. A closure that sharply reduces the opening relative to its recent width still counts as a blink. The 160 ms reference window expires across a gap and clears on loss of usable face geometry.
+
+Production Chrome replay recovered all 576 previously unusable open-eye frames in the original head-turn recordings. A separate four-person confirmation sample produced usable gaze on 946 of 1,563 open-eye frames, up from 880. Both versions detected all 17 labeled blink episodes in that sample. The update allowed gaze on 62 of 243 frames within the labeled blink intervals, up from 33, and missed one labeled interval midpoint. Some steep downward views still yielded few or no usable readings. [Gaze4HRI recording protocol](https://gazeforhri.github.io/)
+
+## Webcam head-motion compensation — 2 December 2026
+
+**Learn head correction** in webcam Results uses the existing five moving-head fixations. During each hold, keep your eyes on the dot as you turn, tilt, and lean. The estimator can now learn how the error changes across the display as the head moves. This covers cases where a change in distance or roll sends gaze on opposite sides of the screen in different directions. It uses your personal calibration and the current frame's eye and head estimates. The one-dot recenter remains available for a uniform offset.
+
+The fit estimates motion slopes from changes within each fixation. It compares a uniform correction with a screen-dependent one. The latter describes how head pose changes screen translation, scale and cross-axis coupling. Live prediction inverts the fitted distortion around the original calibration pose and bounds its magnitude. The new fit must improve held-out motion, generalize to a whole moving fixation left out of training, and preserve the original spatial holds when those observations are available. The joint webcam estimator also checks held-out moving locations before it can qualify. A failed retry retains the active model. Compatible older profiles still load, and a saved joint webcam model can learn the additional term from qualified motion holds.
+
+In simulations using the production 29-feature webcam path, mixed-motion RMS error changed from 15.19 to 5.57 CSS pixels at 1920 × 1080 and from 59.28 to 8.90 at 2560 × 1600. These measure gaze on new targets and motion trajectories given simulated eye/head measurements. Physical webcam accuracy still requires labeled human movement. All 815 available predictions in the five-person RGB replay matched the previous tracker when there were no labeled motion holds to learn from. **Check head movement** measures drift independently of fitting and reports usable coverage. [Compensation regression tests](../frontend/tests/remote-eye-tracking/head-motion-calibration.test.ts) · [Model selection tests](../frontend/tests/remote-eye-tracking/joint-motion-calibration.test.ts)
+
+Both models returned a gaze point on every simulated frame. The number of moving frames inside the selected model’s calibrated head range changed from 2,628 to 549 out of 2,628 on the top camera and from 648 to 1,737 on the bottom camera. The RMS comparisons above include every frame. A gaze preview outside the calibrated range carries more uncertainty.
+
+The browser fits the webcam correction in a dedicated worker while the camera continues reporting frames. A production Chromium run with simulated eye and head measurements completed the nine-dot setup, five moving-head holds and independent five-dot validation automatically. Across 24 additional pose and target combinations, RMS error fell from 35.18 to 0.76 CSS pixels. The gaze marker disappeared during a 1.65-second absence and returned to the same displayed coordinates at the same simulated pose. Reloading and reselecting the learned profile also restored those coordinates. A separate desktop and phone-width browser check covered applying, undoing and canceling a one-dot recenter.
+
+### Checks on real recordings
+
+Five people in Brown’s Eye of the Typer dataset viewed the same desktop targets in two recordings 15–23 minutes apart. A per-person webcam map fitted on early frames of the first recording was frozen before scoring. Across the 38 of 45 target pairs with enough synchronized readings, the median target-relative displacement was 5.92 cm for GazeCore and 1.05 cm for the Tobii Pro X3-120. After subtracting the Tobii displacement vector separately for each pair, the median remaining displacement was 5.44 cm. Even among the 18 pairs where the reference moved at most 1 cm, it was 5.26 cm. The recordings contain natural changes of posture, and other changes between recordings could contribute to the drift. [Brown dataset and protocol](https://webgazer.cs.brown.edu/data/)
+
+The Gaze4HRI head-orientation experiment provides an additional check before personal calibration. GazeCore processed 1,804 original RGB frames from two people looking at two fixed tabletop targets with their head forward, left, and right. For the first person, three measurable same-target head turns shifted the raw gaze estimate by 4.37–7.96 times the distance between the two gaze estimates with the head forward. In the fourth comparison the turned hold failed the quality check. For the second person one target produced accepted readings in all three poses. On the other target GazeCore flagged every one of the 440 dataset-labeled open-eye frames as a blink. Overall 1,166 of 1,742 labeled open-eye frames passed. These measurements cover settled poses and the webcam input to the screen mapping. A physical comparison of the learned screen correction still needs the same person’s spatial calibration, five motion-training holds, and a separate movement check. [Gaze4HRI experiment](https://gazeforhri.github.io/) · [Authors’ analysis and annotation code](https://github.com/GazeForHRI/Gaze4HRI)
+
+## Returning to the RGB webcam tracker — 1 December 2026
+
+On the remote trial route, choose **Webcam-based eye tracker**. Calibrate once for your camera and screen. Save a named profile to reuse it across visits. In the same live session, the tracker keeps the current model when you step away and uses fresh eye measurements when you return. After a sustained absence or an ambiguous face detection, Results labels the last accuracy check as previous. Choose the matching profile if someone else uses the camera.
+
+If gaze drifts after loading a webcam profile, choose **Recenter with one dot** in Results. Settle into your usual head position and look at the center dot until it disappears. A stable hold sets the session’s neutral yaw, pitch and roll and corrects a small horizontal or vertical drift in the combined gaze estimate. Camera-relative pose continues to drive head compensation. **Undo recenter** restores the previous head reference and gaze offset. **Three-dot check** and **Validate adjustment** measure accuracy at other positions. The saved profile can be reused on the next visit.
+
+**Check head movement** in webcam Results measures one selected movement across the center and four peripheral dots. At each dot, hold a neutral posture, follow the movement cue and stay in the new position. The cursor is hidden during capture. The report gives the shift from the neutral median in CSS pixels, absolute error after settling, P95 target error during the move cue and the fraction of usable attempts. It flags missing readings, unsteady holds and movements too small to measure. The last completed check for this calibration is included in **Export results**, with its viewport, offsets and synchronized eye/head observations. Target IDs count the neutral, move and hold phases in order at each dot. The check measures the active mapping without fitting it or changing its accuracy-verification status.
+
+The implementation uses GazeCore’s browser-local estimator and personal calibration. Eyeware documents a five-dot initial setup and a one-dot action that also resets the neutral head pose for a game camera. Its published 1.5° figure applies to ideal conditions, with lower accuracy at the screen edges. Tobii Eye Tracker 5 uses active near-infrared illumination. These are reference behaviors and hardware conditions for comparison. [Beam setup](https://beam.eyeware.tech/get-started/) · [Beam recenter control](https://beam.eyeware.tech/hotkeys/) · [Beam performance specification](https://beam.eyeware.tech/developers/) · [Tobii hardware specifications](https://help.tobii.com/hc/en-us/articles/360012483818-Specifications-for-Eye-Tracker-5)
+
+An offline replay on five archived RGB webcam clips compared a center adjustment with the existing mapping. All five first center holds exceeded the scatter limit, so the guarded adjustment kept the prior offset in every case. On the two reserved participants, applying an unrestricted full-hold offset changed target-balanced RMS error on the next four targets from 8.65 to 8.47 cm and from 11.10 to 8.06 cm. Off-screen predictions increased from 0 to 1 and from 17 to 26 respectively. That diagnostic uses more center samples than the live minimum. The clips contain instructed fixations. Physical leave-and-return accuracy, reacquisition time and next-day performance still require labeled wearer sessions.
+
 ## Uncertainty, perimeter and rotation follow-up — 9 October 2026
 
 Remote live gaze again shows the bounded uncertainty region, with a separate
@@ -193,24 +235,35 @@ turning off Auto. Manual eye region selection remains available for close-up cam
 
 ## Head-aware calibration
 
+Webcam setup uses five gaze dots. Sit comfortably and look at each dot. The
+browser fits the display mappings from those fixations and applies head
+compensation automatically to each frame using both eyes, head orientation
+and relative eye position. When the pretrained Intel gaze-direction model
+qualifies on the five dots, its mapped gaze receives more weight as head
+position changes. The geometric estimate remains available on frames with
+missing gaze-direction readings. Results offers optional one-dot recentering and a separate
+fixed-target head-movement check. That check measures drift without updating
+the mapping. A recording export also captures a separate five-dot accuracy
+check. Saved legacy profiles remain readable. A fresh five-dot setup fits the
+automatic mapping for an existing profile.
+
+Mobile and IR use the longer setup:
+
 1. Select a camera before Start (use Discover cameras if browser permission hides the choices), then check measured pupils and live head/reference motion.
 2. Follow nine screen targets. Each target retains 18 fresh eye/pose frames after
    a 700 ms settling period; blinking, lost faces/references, and stale frames do
    not advance capture. Head motion is **not** rejected or averaged into a single
    target feature.
-3. The recommended second pass repeats all nine targets with gentle head turns
-   or shifts while fixating. This helps separate eye motion from head motion and
-   expands observed pose coverage. It does not require identical poses across
-   targets or estimate new labels from live predictions.
+3. The optional motion pass uses five fixed targets and guided head movement.
+   Use the current target as the fixation reference throughout each hold.
 4. Fit a standardized, target-balanced ridge mapping locally. Regularization is
    selected by holding out entire target groups, including their repeated passes.
    Constant inputs, insufficient screen coverage, and poor held-out fits fail.
 5. Validate on five new locations. Results separately report mean/RMS/95th
    percentile pixel error and within-target jitter. Validation frames do not train
    the calibration. Export retains raw synchronized samples and model parameters.
-6. Every live prediction checks the current head/reference range. Outside the
-   observed joint poses plus a small neighborhood, output pauses and offers labeled recalibration.
-   Separate axis bounds and proximity to actual sampled pose combinations are checked. This envelope is a conservative extrapolation check, not an accuracy guarantee.
+6. The accuracy status reflects measured head/reference positions. Gaze with
+   valid eye readings remains available at other head positions.
 
 The screen mapping is invalidated by camera/ROI/threshold changes, screen resize
 or orientation, and hiding the page. Backgrounding releases the camera. Stop,

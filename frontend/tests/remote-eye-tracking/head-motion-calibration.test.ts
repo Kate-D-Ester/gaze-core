@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test"
 import {
+  createHeadCalibration,
+  finishAdaptiveCapture,
+} from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
+import {
   poseSupported,
   predictRemoteGaze,
   predictRemoteGazeWithoutHeadCorrection,
@@ -20,6 +24,79 @@ import type {
   RemoteCalibration,
   RemoteObservation,
 } from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
+
+import * as motionCheck from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
+
+test("fixed-target check distinguishes movement error, settled drift and unobserved movement", () => {
+  expect(typeof motionCheck.scoreHeadMovementCheck).toBe("function")
+  const target: Point = [0.5, 0.5]
+  const attempts: CalibrationSample[] = []
+  for (let stage = 0; stage < 3; stage++) {
+    for (let frame = 0; frame < 10; frame++) {
+      const obs = observation(
+        [0, 0, 0, 0, 0, 0],
+        target,
+        stage * 2000 + frame * 100
+      )
+      obs.pose!.x = stage === 0 ? 0.5 : 0.58
+      obs.basePoint = [stage === 0 ? 0.51 : stage === 1 ? 0.65 : 0.55, 0.5]
+      if (stage === 1 && frame === 4) obs.reason = "blink"
+      attempts.push({ targetId: stage, target, observation: obs })
+    }
+  }
+  const score = (axis: "x" | "yaw", input = attempts) =>
+    motionCheck.scoreHeadMovementCheck(
+      axis,
+      input,
+      { width: 1000, height: 800 },
+      (obs) => obs.basePoint
+    ).targets[0]!
+  const lateral = score("x")
+  expect(lateral.status).toBe("measured")
+  expect(lateral.driftPx).toBeCloseTo(40)
+  expect(lateral.moveP95Px).toBeCloseTo(150)
+  expect(lateral.heldErrorPx).toBeCloseTo(50)
+  expect(lateral.validFraction).toBeCloseTo(29 / 30)
+  expect(score("yaw").status).toBe("movement-too-small")
+  expect(score("x", attempts.slice(0, 22)).status).toBe("insufficient-data")
+  expect(score("x", []).driftPx).toBeNull()
+  const blindMove = attempts.map((s) => ({
+    ...s,
+    observation: {
+      ...s.observation,
+      reason:
+        s.targetId === 1 && s.observation.timestamp % 200
+          ? "blink"
+          : s.observation.reason,
+    },
+  }))
+  expect(score("x", blindMove).status).toBe("insufficient-data")
+  const lateMove = attempts.map((s) => ({
+    ...s,
+    observation: {
+      ...s.observation,
+      pose: {
+        ...s.observation.pose!,
+        x: s.targetId === 1 ? 0.5 : s.observation.pose!.x,
+      },
+    },
+  }))
+  expect(score("x", lateMove).status).toBe("motion-missed")
+  const rolling = attempts.map((s) => ({
+    ...s,
+    observation: {
+      ...s.observation,
+      pose: {
+        ...s.observation.pose!,
+        roll: s.targetId === 2 && s.observation.timestamp % 200 ? 0.4 : 0,
+      },
+    },
+  }))
+  expect(score("x", rolling).status).toBe("unsteady")
+  for (const s of attempts.slice(20))
+    s.observation.pose!.x += s.observation.timestamp % 200 === 0 ? 0.09 : -0.09
+  expect(score("x").status).toBe("unsteady")
+})
 
 const reference = [0.1, -0.05, 0.03, 0.5, 0.5, Math.log(0.2)]
 const slopes = [
@@ -250,6 +327,115 @@ test("residual compensation learns motion at every fixation without replacing th
       Math.hypot(predicted[0] - target[0], predicted[1] - target[1])
     ).toBeLessThan(0.003)
   }
+})
+
+test("webcam compensation preserves eye-only excursions while depth and roll move fixed edge targets", () => {
+  const frozen = calibration()
+  // A camera measuring eye direction at a fixed assumed distance sees a scaled,
+  // rotated display when the observer moves in depth and rolls their head.
+  function camera(target: Point, roll: number, logScale: number, time = 0) {
+    const frame = observation([0, 0, roll, 0, 0, logScale], target, time)
+    const x = target[0] - 0.5,
+      y = target[1] - 0.5
+    frame.basePoint = [
+      0.5 + Math.exp(logScale) * (x * Math.cos(roll) - y * Math.sin(roll)),
+      0.5 + Math.exp(logScale) * (y * Math.cos(roll) + x * Math.sin(roll)),
+    ]
+    return frame
+  }
+  const training = motionTargets.flatMap((target, targetId) =>
+    Array.from({ length: 120 }, (_, i) => ({
+      target,
+      targetId,
+      observation: camera(
+        target,
+        0.18 * Math.sin(i / 9),
+        0.14 * Math.cos(i / 13),
+        targetId * 10000 + i * 50
+      ),
+    }))
+  )
+  const fitted = fitRemoteHeadCorrection(frozen, training)
+  expect(fitted).not.toBeNull()
+  const saved = JSON.parse(JSON.stringify(fitted))
+  expect(isRemoteCalibration(saved)).toBe(true)
+  const edge: Point = [0.86, 0.17]
+  const other: Point = [0.21, 0.79]
+  // Unseen fixation locations and a new path through the captured pose range.
+  for (let i = 0; i < 40; i++) {
+    const roll = 0.14 * Math.cos(i / 8),
+      depth = 0.1 * Math.sin(i / 6)
+    const p = predictRemoteGaze(saved, camera(edge, roll, depth))!
+    const q = predictRemoteGaze(saved, camera(other, roll, depth))!
+    expect(Math.hypot(p[0] - edge[0], p[1] - edge[1])).toBeLessThan(0.025)
+    expect(
+      Math.hypot(
+        p[0] - q[0] - (edge[0] - other[0]),
+        p[1] - q[1] - (edge[1] - other[1])
+      )
+    ).toBeLessThan(0.04)
+  }
+  expect(predictRemoteGaze(saved, camera(edge, 0, 0))).toEqual(
+    predictRemoteGaze(frozen, camera(edge, 0, 0))
+  )
+  expect(fitRemoteHeadCorrection(saved, training)).toBeNull()
+  for (const gradient of [
+    [],
+    [[1]],
+    Array.from({ length: 4 }, () => [0, 0, Infinity, 0, 0, 0]),
+    Array.from({ length: 4 }, () => [3, 0, 0, 0, 0, 0]),
+  ]) {
+    expect(
+      isRemoteCalibration({
+        ...saved,
+        headCorrection: { ...saved.headCorrection, screenGradient: gradient },
+      })
+    ).toBe(false)
+  }
+
+  // A loaded joint model has its spatial coefficients but no original grid frames.
+  const legacyJoint: RemoteCalibration = {
+    ...frozen,
+    inputKind: undefined,
+    baseModelVersion: undefined,
+    spatialBasis: undefined,
+    motionFit: {
+      version: "joint-motion-v1",
+      spatialRms: 0.015,
+      motionRms: 0.02,
+      baselineMotionRms: 0.05,
+      observedAxes: [2, 5],
+      sampleCount: 600,
+      durationMs: 60000,
+    },
+  }
+  expect(isRemoteCalibration(legacyJoint)).toBe(true)
+  const complete = motionTargets.flatMap((target, targetId) =>
+    Array.from({ length: 121 }, (_, i) => {
+      const obs = camera(
+        target,
+        0.18 * Math.sin(i / 9),
+        0.14 * Math.cos(i / 13),
+        targetId * 20000 + i * 100
+      )
+      obs.feature = obs.basePoint
+      obs.pose!.yaw = 0.12 * Math.sin(i / 5)
+      obs.pose!.pitch = 0.1 * Math.cos(i / 8)
+      obs.pose!.x += 0.04 * Math.sin(i / 11)
+      obs.pose!.y += 0.03 * Math.cos(i / 6)
+      return { target, targetId, observation: obs }
+    })
+  )
+  const run = finishAdaptiveCapture(
+    createHeadCalibration(legacyJoint, []),
+    complete,
+    { width: 1440, height: 900 }
+  )
+  expect(run.result!.headCorrectionUpdated).toBe(true)
+  expect(run.result!.model.motionFit).toEqual(legacyJoint.motionFit)
+  expect(
+    isRemoteCalibration(JSON.parse(JSON.stringify(run.result!.model)))
+  ).toBe(true)
 })
 
 test("different fixation offsets cannot be mistaken for head-motion slopes", () => {

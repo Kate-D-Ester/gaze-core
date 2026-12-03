@@ -1,5 +1,10 @@
 import { fitScreenCoordinates } from "../eye-tracking/calibration-least-squares"
 import { applyAffineMapping } from "../eye-tracking/calibration-mapping"
+import { fixationMedian } from "../remote-eye-tracking/ir-fixation-statistics"
+import {
+  SCREEN_COMFORTABLE_HOLD,
+  SCREEN_FRAME_MAX_AGE_MS,
+} from "./screen-calibration-protocol"
 import { evaluateValidation } from "./validation-metrics"
 import type {
   ValidationReading,
@@ -9,10 +14,79 @@ import type {
   AlignmentMethod,
   AlignmentPoint,
   AlignmentSample,
+  CenterRecenterResult,
   PersonalResidualResult,
   ReturnCheckResult,
   SessionAlignment,
 } from "./session-alignment.types"
+export const RECENTER_TARGETS: AlignmentPoint[] = [[0.5, 0.5]]
+export const RECENTER_HOLD = {
+  ...SCREEN_COMFORTABLE_HOLD,
+  minimumSamples: 8,
+  resetOnInvalid: true,
+}
+
+/** A center fixation can identify a translation for this session. */
+export function evaluateCenterRecenter(
+  readings: ValidationReading[],
+  { width, height }: ValidationViewport,
+  offset: AlignmentPoint
+): CenterRecenterResult {
+  const diagonal = Math.hypot(width, height)
+  if (
+    !Number.isFinite(diagonal) ||
+    width <= 0 ||
+    height <= 0 ||
+    !offset.every(Number.isFinite) ||
+    readings.length < RECENTER_HOLD.minimumSamples
+  ) {
+    return { status: "unstable" }
+  }
+
+  const points: AlignmentPoint[] = []
+  let previous = readings[0]!.timestamp
+  for (const reading of readings) {
+    const gap = reading.timestamp - previous
+    if (
+      reading.reason ||
+      !reading.point?.every(Number.isFinite) ||
+      reading.target[0] !== 0.5 ||
+      reading.target[1] !== 0.5 ||
+      !Number.isFinite(gap) ||
+      (points.length > 0 && gap <= 0) ||
+      gap > SCREEN_FRAME_MAX_AGE_MS
+    ) {
+      return { status: "unstable" }
+    }
+    points.push(reading.point)
+    previous = reading.timestamp
+  }
+  if (previous - readings[0]!.timestamp < RECENTER_HOLD.minimumDurationMs) {
+    return { status: "unstable" }
+  }
+  const [x, y] = fixationMedian(points)
+  const jitter = Math.sqrt(
+    points.reduce(
+      (sum, point) =>
+        sum + ((point[0] - x) * width) ** 2 + ((point[1] - y) * height) ** 2,
+      0
+    ) / points.length
+  )
+  if (jitter > Math.max(8, diagonal * 0.015)) {
+    return { status: "unstable" }
+  }
+  const dx = 0.5 - x
+  const dy = 0.5 - y
+  const shift = Math.hypot(dx * width, dy * height)
+  if (shift <= Math.max(4, diagonal * 0.005, jitter)) {
+    return { status: "aligned" }
+  }
+  const next: AlignmentPoint = [offset[0] + dx, offset[1] + dy]
+  if (shift > diagonal * 0.1 || next.some((value) => Math.abs(value) > 1)) {
+    return { status: "too-far" }
+  }
+  return { status: "adjusted", offset: next }
+}
 export const RETURN_CHECK_TARGETS: AlignmentPoint[] = [
   [0.3, 0.35],
   [0.7, 0.35],

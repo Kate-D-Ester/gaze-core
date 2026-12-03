@@ -4,6 +4,7 @@ import {
 } from "./base-point-calibration"
 import type { BasePointFitResult } from "./base-point-calibration.types"
 import { hasRgbBasePoint } from "./base-point-input"
+import { isFaceClipped } from "./observation-status"
 import {
   fitRemoteCalibration,
   fitPersonalizedCalibration,
@@ -18,6 +19,7 @@ import {
 } from "./head-motion-calibration"
 import {
   fitJointRemoteMotion,
+  fitWebcamMovingReadout,
   hasRemoteHeadCompensation,
 } from "./joint-motion-calibration"
 import { RGB_FEATURE_COUNT } from "./rgb-features"
@@ -51,19 +53,25 @@ export const REMOTE_HEAD_HOLD = {
   minimumDurationMs: 12000,
 } as const
 export const HEAD_HOLD_DURATION_MS = REMOTE_HEAD_HOLD.minimumDurationMs
+const WEBCAM_QUICK_TARGETS = PERSONAL_TARGETS.filter(
+  ([x, y]) => (x === 0.5) === (y === 0.5)
+)
 
 export function createAdaptiveCalibration(
   mode: RemoteMode,
   headMovement: boolean,
-  refineAfterHead = false
+  refineAfterHead = false,
+  quickWebcam = false
 ): AdaptiveCalibrationState {
+  const quick = mode === "webcam" && quickWebcam && !headMovement
   return {
     mode,
     headMovement,
+    quickWebcam: quick,
     refineAfterHead,
     phase: "personal",
     training: [],
-    setupTargets: PERSONAL_TARGETS,
+    setupTargets: quick ? WEBCAM_QUICK_TARGETS : PERSONAL_TARGETS,
     failure: null,
     candidate: null,
     result: null,
@@ -113,13 +121,27 @@ export function retryAdaptiveCalibration(
 /** Recollect only a missing hold; never discard the other completed locations. */
 function replaceRecapturedHolds(
   previous: CalibrationSample[],
-  collected: CalibrationSample[]
+  collected: CalibrationSample[],
+  preserveTargetIds = false
 ): CalibrationSample[] {
   const targets = new Set(collected.map((sample) => sample.target.join(",")))
   const retained = previous.filter(
     (sample) => !targets.has(sample.target.join(","))
   )
-  return [...retained, ...collected]
+  if (!preserveTargetIds || previous.length === 0) {
+    return [...retained, ...collected]
+  }
+  // The overlay numbers a partial retry from zero. Preserve the original dot IDs in exports.
+  const originalIds = new Map(
+    previous.map((s) => [s.target.join(","), s.targetId])
+  )
+  const replacements = collected.map((sample) => {
+    const id = originalIds.get(sample.target.join(","))
+    return id !== undefined && id !== sample.targetId
+      ? { ...sample, targetId: id }
+      : sample
+  })
+  return [...retained, ...replacements]
 }
 
 function fitFeatureCalibration(
@@ -415,14 +437,33 @@ export function finishAdaptiveCapture(
     }
   }
   if (state.phase === "personal") {
-    const training = replaceRecapturedHolds(state.training, collected)
-    const fit = fitSpatialCalibration(state.mode, training)
+    const training = replaceRecapturedHolds(
+      state.training,
+      collected,
+      state.quickWebcam
+    )
+    const fit = state.quickWebcam
+      ? analyzeBasePointCalibration(state.mode, training, WEBCAM_QUICK_TARGETS)
+      : fitSpatialCalibration(state.mode, training)
     const next = { ...state, training, candidate: fit.model }
     if (!fit.model) {
+      const faceClipped =
+        state.mode === "webcam" &&
+        fit.issue === "insufficient-response" &&
+        training.filter(({ observation }) => isFaceClipped(observation))
+          .length >
+          training.length / 2
       return {
         ...next,
         phase: "failed",
-        failure: { fitIssue: fit.issue, targets: fit.retryTargets },
+        failure: {
+          fitIssue: fit.issue,
+          targets:
+            state.quickWebcam && faceClipped
+              ? WEBCAM_QUICK_TARGETS
+              : fit.retryTargets,
+          faceClipped,
+        },
       }
     }
     if (state.headMovement) {
@@ -475,9 +516,32 @@ export function finishAdaptiveCapture(
       sphereDiagnostic = value
     }
   )
-  if (!corrected && !state.candidate.motionFit) {
+  const jointRms = corrected?.motionFit?.motionRms
+  if (state.mode === "webcam" && (jointRms === undefined || jointRms > 0.003)) {
+    const residual = fitRemoteHeadCorrection(
+      state.candidate,
+      headAttempts,
+      state.training
+    )
+    const fit = residual?.headCorrection
+    if (
+      fit &&
+      (!corrected ||
+        (fit.screenGradient &&
+          jointRms !== undefined &&
+          fit.correctedRms < jointRms * 0.9 - 0.001))
+    ) {
+      corrected = residual
+    }
+  } else if (!corrected && !state.candidate.motionFit) {
     corrected = fitRemoteHeadCorrection(state.candidate, headAttempts)
   }
+  corrected ??= fitWebcamMovingReadout(
+    state.candidate,
+    state.training,
+    headAttempts,
+    viewport.width / viewport.height
+  )
   const model = corrected ?? state.candidate
   if (state.refineAfterHead && canRefineIrPosture(model, state.training)) {
     return {

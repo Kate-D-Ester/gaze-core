@@ -83,7 +83,7 @@ test("changing the camera concept replaces its instructions and motion reference
       .click()
   )
   expect(host.textContent).toContain("Live head tracking")
-  expect(host.textContent).toContain("camera above your screen")
+  expect(host.textContent).toContain("Center the lens above or below the display")
 })
 test("legacy tracker aliases permanently redirect to canonical Next routes", async () => {
   expect(await nextConfig.redirects?.()).toEqual([

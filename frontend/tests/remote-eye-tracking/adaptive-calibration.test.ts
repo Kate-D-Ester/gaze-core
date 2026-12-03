@@ -10,6 +10,7 @@ import {
 } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
 import {
   CALIBRATION_TARGETS,
+  poseSupported,
   predictRemoteGaze,
 } from "../../apps/web/src/features/remote-eye-tracking/calibration"
 import type {
@@ -35,6 +36,372 @@ const personal: Point[] = [
   [0.04, 0.5],
 ]
 const viewport = { width: 1200, height: 800 }
+
+test("five webcam dots complete an accurate affine setup without a head pass", () => {
+  let state = createAdaptiveCalibration("webcam", false, false, true)
+  const targets = adaptiveCalibrationTargets(state)
+  expect(targets).toHaveLength(5)
+  state = finishAdaptiveCapture(state, capture(targets), viewport)
+  expect(state.result?.model).toMatchObject({
+    inputKind: "base-point",
+    spatialBasis: "affine",
+    targetCount: 5,
+  })
+  expect(state.result?.accuracyVerified).toBe(false)
+  expect(isRemoteCalibration(state.result!.model)).toBe(true)
+})
+
+test("a failed webcam fit reports persistent clipping from the captured face boxes", () => {
+  const setup = createAdaptiveCalibration("webcam", false, false, true)
+  const samples = capture(setup.setupTargets)
+  const box = { x: 100, y: 100, width: 250, height: 400 }
+  for (const { observation } of samples) observation.faceBox = box
+  expect(finishAdaptiveCapture(setup, samples, viewport).phase).toBe("complete")
+
+  for (const { observation } of samples) observation.basePoint = [0.5, 0.5]
+  const failed = finishAdaptiveCapture(setup, samples, viewport)
+  expect(failed.failure?.fitIssue).toBe("insufficient-response")
+  expect(failed.failure?.faceClipped).toBe(true)
+  expect(failed.result).toBeNull()
+
+  for (const { observation } of samples.slice(1)) observation.faceBox = null
+  expect(
+    finishAdaptiveCapture(setup, samples, viewport).failure?.faceClipped
+  ).not.toBe(true)
+})
+
+function geometricSample(target: Point, yaw: number, index: number) {
+  const reading = capture([target])[index]!
+  const observation = reading.observation
+  observation.pose = {
+    kind: "face",
+    yaw,
+    pitch: 0,
+    roll: 0,
+    x: 0.5,
+    y: 0.5,
+    scale: 0.12,
+  }
+  const direction: [number, number, number] = [Math.sin(yaw), 0, Math.cos(yaw)]
+  const ocular: Point = [
+    ((target[0] - 0.5) * 0.12) / Math.cos(yaw) ** 2 - 0.16 * Math.tan(yaw),
+    ((target[1] - 0.5) * 0.12) / Math.cos(yaw) ** 2,
+  ]
+  const view = {
+    source: "iris-landmarks" as const,
+    origin: [0, 0] as Point,
+    center: [0, 0] as Point,
+    eyeWidth: 50,
+    camera: ocular,
+    local: ocular,
+  }
+  observation.vectors = {
+    coordinateSpace: "camera-image-x-right-y-down-z-toward-camera",
+    face: { origin: [0, 0], direction },
+    leftEye: { ...view, side: "left" },
+    rightEye: { ...view, side: "right" },
+  }
+  observation.basePoint = [target[0] + yaw * 0.85, target[1]]
+  return reading
+}
+
+test("five stationary dots activate geometric compensation without motion labels", () => {
+  const state = createAdaptiveCalibration("webcam", false, false, true)
+  const recorded = state.setupTargets.flatMap((target) =>
+    Array.from({ length: 18 }, (_, index) => geometricSample(target, 0, index))
+  )
+  const result = finishAdaptiveCapture(state, recorded, viewport).result!
+  expect(result.model.webcamGeometry).toBeDefined()
+  expect(isRemoteCalibration(result.model)).toBe(true)
+  expect(result.headSamples).toEqual([])
+  const model = result.model
+  const look = (point: Point, yaw: number) =>
+    predictRemoteGaze(model, geometricSample(point, yaw, 0).observation)!
+  expect(look([0.53, 0.61], 0)[0]).toBeCloseTo(0.53, 6)
+  expect(look([0.53, 0.61], 0.2)[0] - 0.53).toBeLessThan(0.11)
+  expect(look([0.8, 0.61], 0.2)[0] - look([0.25, 0.61], 0.2)[0]).toBeCloseTo(
+    0.55,
+    3
+  )
+  const moved = geometricSample([0.53, 0.61], 0.2, 0).observation
+  expect(poseSupported(model, moved.pose)).toBe(true)
+  expect(poseSupported(model, moved.pose, "validation")).toBe(false)
+  expect(predictRemoteGaze(model, { ...moved, vectors: undefined })).toEqual(
+    predictRemoteGaze({ ...model, webcamGeometry: undefined }, moved)
+  )
+  expect(predictRemoteGaze(model, { ...moved, reason: "blink" })).toBeNull()
+  expect(
+    isRemoteCalibration({
+      ...model,
+      webcamGeometry: { ...model.webcamGeometry, version: "unknown" },
+    })
+  ).toBe(false)
+})
+
+test("five fixations correct vertical overshoot while preserving the measured edges and fallback", () => {
+  const setup = createAdaptiveCalibration("webcam", false, false, true)
+  function paired(target: Point, frame = 0) {
+    const sample = geometricSample(target, 0, frame)
+    sample.observation.webcamDirection = [target[0] - 0.5, target[1] - 0.5]
+    return sample
+  }
+  const training = setup.setupTargets.flatMap((target) =>
+    Array.from({ length: 18 }, (_, i) => paired(target, i))
+  )
+  const result = finishAdaptiveCapture(setup, training, viewport).result!
+  const model = result.model
+  expect(model.webcamFixations).toHaveLength(5)
+  expect(result.headSamples).toEqual([])
+  const baseline = { ...model, webcamFixations: undefined }
+  for (const target of setup.setupTargets) {
+    const point = predictRemoteGaze(model, paired(target).observation)!
+    expect(point[0]).toBeCloseTo(target[0], 6)
+    expect(point[1]).toBeCloseTo(target[1], 6)
+  }
+  for (const y of [0.12, 0.88]) {
+    const reading = paired([0.12, y]).observation
+    expect(predictRemoteGaze(model, reading)![1]).toBeCloseTo(y, 6)
+    reading.basePoint![1] += y < 0.5 ? -0.08 : 0.08
+    const corrected = predictRemoteGaze(model, reading)!
+    const previous = predictRemoteGaze(baseline, reading)!
+    expect(Math.abs(corrected[1] - y)).toBeLessThan(Math.abs(previous[1] - y))
+    expect(corrected[0]).toBeCloseTo(previous[0], 6)
+    const missing = { ...reading, webcamDirection: undefined }
+    expect(predictRemoteGaze(model, missing)).toEqual(
+      predictRemoteGaze(baseline, missing)
+    )
+    const turned = { ...reading, pose: { ...reading.pose!, pitch: 0.25 } }
+    expect(predictRemoteGaze(model, turned)).toEqual(
+      predictRemoteGaze(baseline, turned)
+    )
+  }
+  const midpoint = paired([0.5, 0.04]).observation
+  midpoint.basePoint![1] -= 0.05
+  expect(predictRemoteGaze(model, midpoint)).toEqual(
+    predictRemoteGaze(baseline, midpoint)
+  )
+  expect(isRemoteCalibration(JSON.parse(JSON.stringify(model)))).toBe(true)
+  expect(isRemoteCalibration(baseline)).toBe(true)
+  const anchors = model.webcamFixations!
+  expect(
+    isRemoteCalibration({ ...model, webcamFixations: anchors.slice(1) })
+  ).toBe(false)
+  expect(
+    isRemoteCalibration({
+      ...model,
+      webcamFixations: anchors.map((a) => ({ ...a, radius: -1 })),
+    })
+  ).toBe(false)
+  expect(isRemoteCalibration({ ...model, webcamGeometry: undefined })).toBe(
+    false
+  )
+})
+
+test("a weak five-dot webcam fit only retries the original setup dots", () => {
+  const setup = createAdaptiveCalibration("webcam", false, false, true)
+  const targets = adaptiveCalibrationTargets(setup)
+  const samples = capture(targets)
+  for (const sample of samples.filter((row) => row.targetId === 1)) {
+    sample.observation.basePoint![0] += 0.6
+  }
+  const result = finishAdaptiveCapture(setup, samples, viewport)
+  if (result.failure) {
+    expect(
+      adaptiveCalibrationTargets(result).every((target) =>
+        targets.includes(target)
+      )
+    ).toBe(true)
+  } else {
+    expect(result.result?.model.targetCount).toBe(5)
+  }
+  expect(result.training).toEqual(samples)
+})
+
+test("five-dot webcam setup recovers when cross-axis terms exaggerate corner errors", () => {
+  const setup = createAdaptiveCalibration("webcam", false, false, true)
+  const samples = capture(setup.setupTargets)
+  const centers: Point[] = [
+    [0.48, 0.3],
+    [0.08, 0.15],
+    [0.83, 0.08],
+    [0.19, 0.6],
+    [0.74, 0.69],
+  ]
+  for (const s of samples) s.observation.basePoint = centers[s.targetId]!
+  const result = finishAdaptiveCapture(setup, samples, viewport).result
+  expect(result?.model.targetCount).toBe(5)
+  expect(result!.model.coefficients[0]![2]).toBe(0)
+  expect(result!.model.coefficients[1]![1]).toBe(0)
+  expect(isRemoteCalibration(result!.model)).toBe(true)
+  expect(result!.accuracyVerified).toBe(false)
+  expect(result!.headSamples).toEqual([])
+  // The median of each hold stays identical, but the individual frames disagree.
+  for (const [i, s] of samples.entries()) {
+    const [x, y] = centers[s.targetId]!
+    s.observation.basePoint = [x + (i % 2 ? 0.3 : -0.3), y]
+  }
+  expect(finishAdaptiveCapture(setup, samples, viewport).result).toBeNull()
+})
+
+test("a weak corner retry keeps supported dots and finishes with the original five target IDs", () => {
+  const setup = createAdaptiveCalibration("webcam", false, false, true)
+  const samples = capture(setup.setupTargets)
+  const centers: Point[] = [
+    [0.35, 0.43],
+    [0.04, 0.27],
+    [0.82, 0.08],
+    [0.13, 0.74],
+    [0.53, 0.71],
+  ]
+  for (const s of samples) s.observation.basePoint = centers[s.targetId]!
+  const failed = finishAdaptiveCapture(setup, samples, viewport)
+  expect(failed.result).toBeNull()
+  const retry = adaptiveFlow.retryAdaptiveCalibration(failed)
+  expect(retry.setupTargets).toEqual([
+    setup.setupTargets[1]!,
+    setup.setupTargets[2]!,
+    setup.setupTargets[4]!,
+  ])
+  const fresh = capture(retry.setupTargets, 100000)
+  for (const s of fresh) {
+    s.observation.basePoint = [
+      0.35 + (s.target[0] - 0.5) * 0.5,
+      0.43 + (s.target[1] - 0.5) * 0.65,
+    ]
+  }
+  const done = finishAdaptiveCapture(retry, fresh, viewport)
+  expect(done.result?.model.targetCount).toBe(5)
+  expect(done.training).toHaveLength(90)
+  for (const s of done.training)
+    expect(s.target).toEqual(setup.setupTargets[s.targetId]!)
+})
+
+test("a collapsed vertical signal preserves verified horizontal gaze and leaves vertical gaze to appearance", () => {
+  const state = createAdaptiveCalibration("webcam", false, false, true)
+  const samples = capture(state.setupTargets)
+  for (const { observation, target } of samples) {
+    observation.webcamDirection = [0.5 - target[0], 0]
+  }
+  const result = finishAdaptiveCapture(state, samples, viewport).result!
+  expect(result.model.webcamDirection?.axis).toBe("horizontal")
+  expect(result.headSamples).toEqual([])
+  expect(isRemoteCalibration(JSON.parse(JSON.stringify(result.model)))).toBe(
+    true
+  )
+  const observation = {
+    ...samples[0]!.observation,
+    basePoint: [0.8, 0.75] as Point,
+    webcamDirection: [0, 1] as Point,
+  }
+  const baseline = predictRemoteGaze(result.model, {
+    ...observation,
+    webcamDirection: undefined,
+  })!
+  const estimate = predictRemoteGaze(result.model, observation)!
+  expect(estimate[0]).toBeLessThan(baseline[0] - 0.05)
+  expect(estimate[1]).toBe(baseline[1])
+  for (const { observation } of samples) observation.webcamDirection = [0, 0]
+  expect(
+    finishAdaptiveCapture(state, samples, viewport).result!.model
+      .webcamDirection
+  ).toBeUndefined()
+})
+
+test("five dots calibrate the gaze direction readout without requiring movement", () => {
+  const state = createAdaptiveCalibration("webcam", false, false, true)
+  const samples = capture(state.setupTargets)
+  for (const { observation, target } of samples) {
+    observation.webcamDirection = [0.5 - target[0], target[1] - 0.5]
+  }
+  const result = finishAdaptiveCapture(state, samples, viewport).result!
+  expect(result.model.webcamDirection).toBeDefined()
+  expect(result.headSamples).toEqual([])
+  expect(isRemoteCalibration(JSON.parse(JSON.stringify(result.model)))).toBe(
+    true
+  )
+  const moved = {
+    ...samples[0]!.observation,
+    basePoint: [0.8, 0.5] as Point,
+    webcamDirection: [0, 0] as Point,
+    pose: { ...samples[0]!.observation.pose!, yaw: 0.27 },
+  }
+  const combined = predictRemoteGaze(result.model, moved)!
+  const fallback = predictRemoteGaze(result.model, {
+    ...moved,
+    webcamDirection: undefined,
+  })!
+  expect(Math.abs(combined[0] - 0.5)).toBeLessThan(
+    Math.abs(fallback[0] - 0.5) * 0.4
+  )
+  const glance = predictRemoteGaze(result.model, {
+    ...moved,
+    basePoint: [0.96, 0.5],
+    webcamDirection: [-0.3, 0],
+  })!
+  expect(glance[0] - combined[0]).toBeGreaterThan(0.2)
+
+  // The angular estimate alone still carries a screen offset when the eye
+  // origin translates. The same pose adjustment must preserve a real glance.
+  const translated = {
+    ...moved,
+    webcamDirection: [-0.07, 0] as Point,
+    pose: { ...moved.pose, x: moved.pose.x + 0.1 },
+  }
+  const centered = predictRemoteGaze(result.model, translated)!
+  const angleOnly = predictRemoteGaze(result.model, {
+    ...translated,
+    pose: moved.pose,
+  })!
+  expect(centered[0]).toBeLessThan(angleOnly[0] - 0.04)
+  const translatedGlance = predictRemoteGaze(result.model, {
+    ...translated,
+    basePoint: [0.96, 0.5],
+    webcamDirection: [-0.37, 0],
+  })!
+  expect(translatedGlance[0] - centered[0]).toBeGreaterThan(0.2)
+
+  const modelWithGeometry = {
+    ...result.model,
+    webcamGeometry: {
+      version: "webcam-geometry-v1" as const,
+      coefficients: [
+        [0.67, 0, 0],
+        [0.5, 0, 0],
+      ] as [number[], number[]],
+      featureMean: [0, 0],
+      featureScale: [1, 1],
+    },
+  }
+  const eye = {
+    source: "iris-landmarks" as const,
+    origin: [0, 0] as Point,
+    center: [0, 0] as Point,
+    camera: [0, 0] as Point,
+    local: [0, 0] as Point,
+    eyeWidth: 50,
+  }
+  const competing = {
+    ...translated,
+    basePoint: [0.1, 0.5] as Point,
+    webcamDirection: [-0.17, 0] as Point,
+    vectors: {
+      coordinateSpace: "camera-image-x-right-y-down-z-toward-camera" as const,
+      face: {
+        origin: [0, 0] as Point,
+        direction: [0, 0, 1] as [number, number, number],
+      },
+      leftEye: { ...eye, side: "left" as const },
+      rightEye: { ...eye, side: "right" as const },
+    },
+  }
+  const neutralPosition = predictRemoteGaze(modelWithGeometry, {
+    ...competing,
+    pose: moved.pose,
+  })
+  expect(predictRemoteGaze(modelWithGeometry, competing)).toEqual(
+    neutralPosition
+  )
+})
 function irPostureCapture(
   targets: Point[],
   start: number,

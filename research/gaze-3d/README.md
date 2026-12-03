@@ -1,8 +1,8 @@
 # Experimental metric gaze verification
 
-This is offline research tooling, separate from the application and Python vision assistant. It does not process user images or change a live estimator. All inputs below are synthetic. Numerical parity, mathematical projection and desktop timing are separate measurements; none establishes wearer accuracy or mobile FPS.
+The synthetic checks below measure numerical parity, mathematical projection and desktop timing. The webcam app shares the ONNX model and browser runner and uses the fitted screen mapping to blend its model-relative directions into live gaze.
 
-The browser prototype and model live under `frontend/research/gaze-3d`. Other inactive calibration experiments are under `frontend/research/calibration`; active tracker implementations remain under `frontend/apps/web/src/features`. The frontend type/lint checks include research separately. Docker excludes the research directory, and normal application startup/build does not prepare the prototype runtime.
+The runner and model live under `frontend/research/gaze-3d`. The frontend build packages the runtime, model and licenses as same-origin assets for the webcam worker. The geometry simulations and other calibration experiments run separately from the app.
 
 ## Geometry simulation
 
@@ -56,4 +56,4 @@ The script uses Playwright's Chromium by default. Set `GAZE_PROBE_BROWSER` to an
 
 ## Promotion criteria
 
-The released model/demo and prose disagree about the gaze-vector convention. Raw output therefore remains `model-native-unverified` and cannot enter the physical camera-ray projector. A display-corner test with measured camera intrinsics, optical eye origins, camera/display registration and compatible pose/crop conventions is required before live integration. Near-eye projection additionally needs measured mounting and synchronized physical head pose. RGB weights must not be assumed suitable for IR images. Reprojection stability with exact simulated rays is not an accuracy certification of any of these measurements.
+The released model/demo and prose disagree about the gaze-vector convention. The live webcam fit uses model-relative slopes with the five measured screen targets. Metric ray projection requires camera intrinsics, optical eye origins, camera/display registration and verified axis conventions. Near-eye projection also needs measured mounting and synchronized physical head pose. The gaze-direction worker runs in RGB webcam mode.

@@ -1,14 +1,68 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { RemoteMode, RemoteSettings } from "./remote-eye-tracking.types"
 import { RemoteSession, type SessionState } from "./session"
+import {
+  WEBCAM_POSITIONS,
+  WEBCAM_TILTS,
+  type WebcamPlacement,
+} from "./remote-eye-tracking.types"
+const UNKNOWN_PLACEMENT: WebcamPlacement = {
+  position: "unspecified",
+  tilt: "unspecified",
+}
+
+export function useWebcamPlacement(cameraIdentity: string) {
+  const key = cameraIdentity
+    ? `gazecore.webcam-placement.v1.${cameraIdentity}`
+    : ""
+  const saved = useMemo(() => {
+    try {
+      if (key) {
+        const value = JSON.parse(
+          globalThis.localStorage?.getItem(key) ?? "null"
+        )
+        if (
+          value &&
+          Object.hasOwn(WEBCAM_POSITIONS, value.position) &&
+          Object.hasOwn(WEBCAM_TILTS, value.tilt)
+        ) {
+          return {
+            position: value.position,
+            tilt: value.tilt,
+          } as WebcamPlacement
+        }
+      }
+    } catch {
+      // An unavailable preference store does not prevent calibration.
+    }
+    return UNKNOWN_PLACEMENT
+  }, [key])
+  const [selection, setSelection] = useState({ key, value: saved })
+  const placement = selection.key === key ? selection.value : saved
+  function setPlacement(value: WebcamPlacement) {
+    setSelection({ key, value })
+    try {
+      if (key) {
+        globalThis.localStorage?.setItem(key, JSON.stringify(value))
+      }
+    } catch {
+      // The selection remains available for this session.
+    }
+  }
+  return { placement, setPlacement }
+}
+
 export function useRemoteTracker(
   settings: RemoteSettings,
-  onInterruption?: () => void
+  onInterruption?: () => void,
+  onPresenceBreak?: () => void
 ) {
   const interruption = useRef(onInterruption)
+  const presenceBreak = useRef(onPresenceBreak)
   useEffect(() => {
     interruption.current = onInterruption
-  }, [onInterruption])
+    presenceBreak.current = onPresenceBreak
+  }, [onInterruption, onPresenceBreak])
   const videoRef = useRef<HTMLVideoElement>(null)
   const sessionRef = useRef<RemoteSession | null>(null)
   const latest = useRef<SessionState["observation"]>(null)
@@ -19,6 +73,8 @@ export function useRemoteTracker(
     cameraAccess: "idle",
     cameraError: "",
     observation: null,
+    webcamTrackingEpoch: 0,
+    webcamPresenceEpoch: 0,
     fps: 0,
     source: null,
     sourceName: "",
@@ -29,8 +85,13 @@ export function useRemoteTracker(
       return
     }
     let previousStatus: SessionState["status"] = "idle"
+    let previousPresenceEpoch = 0
     const session = new RemoteSession(video, (value) => {
       latest.current = value.observation
+      if (value.webcamPresenceEpoch > previousPresenceEpoch) {
+        presenceBreak.current?.()
+      }
+      previousPresenceEpoch = value.webcamPresenceEpoch
       if (
         value.status === "error" ||
         (value.status === "idle" && previousStatus !== "idle")

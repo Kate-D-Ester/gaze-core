@@ -6,6 +6,10 @@ export type SessionState = {
   status: "idle" | "loading" | "ready" | "error"
   error: string
   observation: RemoteObservation | null
+  /** Increments on a gap in webcam tracking, with a grace period for blinks. */
+  webcamTrackingEpoch: number
+  /** Increments after sustained webcam face loss or an ambiguous face detection. */
+  webcamPresenceEpoch: number
   devices: MediaDeviceInfo[]
   cameraAccess: "idle" | "requesting" | "granted" | "error"
   cameraError: string

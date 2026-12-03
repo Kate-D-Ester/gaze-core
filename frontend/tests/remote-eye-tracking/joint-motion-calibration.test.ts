@@ -394,6 +394,39 @@ test("horizontal appearance noise cannot qualify by contracting one screen axis"
   expect(fitJointRemoteMotion(spatial.candidate!, input, noisy)).toBeNull()
 })
 
+test("webcam joint fit cannot qualify by memorizing separate motion responses at five dots", () => {
+  const make = (
+    target: Point,
+    id: number,
+    frame: number,
+    moving: boolean
+  ): CalibrationSample => {
+    const pose = moving ? motionAt(frame) : [0, 0, 0, 0, 0, 0]
+    const obs = reading(target, pose, id * 20000 + frame * 100, "webcam")
+    const nuisance = moving ? 0.07 * Math.sin(frame / (4 + id)) : 0
+    const signal: Point = [target[0] + nuisance, target[1] - nuisance]
+    obs.basePoint = signal
+    obs.appearanceEmbedding = undefined
+    obs.feature = [...signal, ...Array(27).fill(0)]
+    // Each local feature cancels error perfectly only at the fixation seen in training.
+    if (moving) obs.feature[12 + id] = nuisance
+    return { target, targetId: id, observation: obs }
+  }
+  const grid = PERSONAL_TARGETS.flatMap((t, i) =>
+    Array.from({ length: 18 }, (_, f) => make(t, i, f, false))
+  )
+  const holds = REMOTE_HEAD_TARGETS.flatMap((t, i) =>
+    Array.from({ length: 121 }, (_, f) => make(t, i, f, true))
+  )
+  const spatial = finishAdaptiveCapture(
+    createAdaptiveCalibration("webcam", true),
+    grid,
+    viewport
+  )
+  expect(spatial.candidate).not.toBeNull()
+  expect(fitJointRemoteMotion(spatial.candidate!, grid, holds)).toBeNull()
+})
+
 test("a joint retry cannot improve yaw by forgetting the other learned motion axes", () => {
   const input = grid("ir")
   const spatial = finishAdaptiveCapture(

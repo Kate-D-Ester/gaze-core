@@ -1,10 +1,17 @@
 import { fitScreenCoordinates } from "../eye-tracking/calibration-least-squares"
+import { fixationMedian } from "./ir-fixation-statistics"
+import { SCREEN_ACCURACY_TARGETS } from "../tracking-calibration/screen-calibration"
+import { SCREEN_FRAME_MAX_AGE_MS } from "../tracking-calibration/screen-calibration-protocol"
 import { identifiableHeadMotionBasis } from "./head-motion-basis"
 import {
   poseVector,
   predictRemoteGazeWithoutHeadCorrection,
 } from "./calibration"
+import type { CaptureViewport } from "./calibration-overlay.types"
 import type {
+  HeadCheckAxis,
+  HeadCheckMovement,
+  HeadCheckTarget,
   HeadCorrectionFitScore,
   HeadResidualSample,
   MotionTargetSample,
@@ -16,6 +23,8 @@ import type {
   HeadPose,
   Point,
   RemoteCalibration,
+  RemoteObservation,
+  WebcamHeadAngles,
 } from "./remote-eye-tracking.types"
 
 export const MIN_HEAD_CORRECTION_SAMPLES = 48
@@ -37,7 +46,9 @@ export const REMOTE_HEAD_TARGETS: Point[] = [
   [0.25, 0.75],
 ]
 
-function motionGroups<T extends MotionTargetSample>(samples: T[]): T[][] {
+export function motionGroups<T extends MotionTargetSample>(
+  samples: T[]
+): T[][] {
   const groups = new Map<string, T[]>()
   for (const sample of samples) {
     const key = sample.target.join(",")
@@ -68,6 +79,205 @@ function median(values: number[]): number {
   return sorted.length % 2
     ? sorted[middle]!
     : (sorted[middle - 1]! + sorted[middle]!) / 2
+}
+
+export const HEAD_CHECK_MOVEMENTS = {
+  x: { label: "Sideways lean", cue: "Lean slowly to one side.", span: 0.025 },
+  y: {
+    label: "Vertical shift",
+    cue: "Slowly sit taller or lower.",
+    span: 0.025,
+  },
+  scale: {
+    label: "Distance change",
+    cue: "Lean slowly toward or away from the screen.",
+    span: 0.06,
+  },
+  yaw: {
+    label: "Head turn",
+    cue: "Slowly turn your head to one side.",
+    span: 0.06,
+  },
+  pitch: {
+    label: "Nod",
+    cue: "Slowly angle your chin up or down.",
+    span: 0.06,
+  },
+  roll: {
+    label: "Head tilt",
+    cue: "Slowly tilt one ear toward your shoulder.",
+    span: 0.06,
+  },
+} satisfies Record<HeadCheckAxis, HeadCheckMovement>
+
+/** A stable center fixation supplies a neutral head orientation for this session. */
+export function webcamHeadCenter(
+  samples: CalibrationSample[]
+): WebcamHeadAngles | null {
+  const poses = samples.map((s) => s.observation.pose)
+  if (
+    !poses.length ||
+    poses.some(
+      (p) =>
+        p?.kind !== "face" ||
+        p.yaw === null ||
+        p.pitch === null ||
+        p.roll === null
+    )
+  ) {
+    return null
+  }
+  const vectors = poses.map((p) => poseVector(p!))
+  const axes = ["yaw", "pitch", "roll", "x", "y", "scale"] as const
+  const center = axes.map((axis, index) => {
+    const values = vectors.map((v) => v[index]!)
+    if (
+      !values.every(Number.isFinite) ||
+      Math.max(...values) - Math.min(...values) >=
+        HEAD_CHECK_MOVEMENTS[axis].span
+    ) {
+      return NaN
+    }
+    return median(values)
+  })
+  if (!center.every(Number.isFinite)) {
+    return null
+  }
+  return { yaw: center[0]!, pitch: center[1]!, roll: center[2]! }
+}
+
+export const HEAD_CHECK_LOCATIONS: Point[] = [
+  [0.5, 0.5],
+  ...SCREEN_ACCURACY_TARGETS.filter(([x, y]) => x !== 0.5 || y !== 0.5),
+]
+export const HEAD_CHECK_PHASES = [
+  { name: "neutral", durationMs: 2600, settleMs: 700 },
+  { name: "move", durationMs: 2500, settleMs: 0 },
+  { name: "hold", durationMs: 2200, settleMs: 350 },
+] as const
+export const HEAD_CHECK_TARGETS = HEAD_CHECK_LOCATIONS.flatMap((target) =>
+  HEAD_CHECK_PHASES.map(() => target)
+)
+
+export function scoreHeadMovementCheck(
+  axis: HeadCheckAxis,
+  attempts: CalibrationSample[],
+  viewport: CaptureViewport,
+  project: (observation: RemoteObservation) => Point | null
+) {
+  const { width, height } = viewport
+  const distance = (a: Point, b: Point) =>
+    Math.hypot((a[0] - b[0]) * width, (a[1] - b[1]) * height)
+  const minimum = HEAD_CHECK_MOVEMENTS[axis].span
+  const targets = HEAD_CHECK_LOCATIONS.map((target, index): HeadCheckTarget => {
+    let attempted = 0
+    let incompleteStage = false
+    const stages = HEAD_CHECK_PHASES.map((_, phase) => {
+      const samples = attempts.filter(
+        (s) =>
+          s.targetId === index * HEAD_CHECK_PHASES.length + phase &&
+          s.target[0] === target[0] &&
+          s.target[1] === target[1]
+      )
+      attempted += samples.length
+      const readings = samples.flatMap(({ observation }) => {
+        const { pose, timestamp } = observation
+        if (
+          !pose ||
+          pose.kind !== "face" ||
+          observation.reason ||
+          observation.source === "video"
+        ) {
+          return []
+        }
+        const values = {
+          x: pose.x,
+          y: pose.y,
+          yaw: pose.yaw,
+          pitch: pose.pitch,
+          roll: pose.roll,
+          scale: Math.log(pose.scale),
+        }
+        if (
+          !Object.values(values).every(Number.isFinite) ||
+          !Number.isFinite(timestamp)
+        ) {
+          return []
+        }
+        const point = project(observation)
+        return point?.every(Number.isFinite)
+          ? [{ values, point, timestamp }]
+          : []
+      })
+      if (!samples.length || readings.length / samples.length < 0.65) {
+        incompleteStage = true
+      }
+      return readings
+    })
+    const valid = stages.reduce((n, s) => n + s.length, 0)
+    const result: HeadCheckTarget = {
+      target,
+      status: "insufficient-data",
+      validFraction: attempted ? valid / attempted : 0,
+      driftPx: null,
+      moveP95Px: null,
+      heldErrorPx: null,
+    }
+    if (
+      !(width > 0 && height > 0 && Number.isFinite(width + height)) ||
+      incompleteStage ||
+      stages.some(
+        (s) =>
+          s.length < 5 ||
+          s.at(-1)!.timestamp - s[0]!.timestamp < 600 ||
+          s.some(
+            (r, i) =>
+              i > 0 &&
+              (r.timestamp <= s[i - 1]!.timestamp ||
+                r.timestamp - s[i - 1]!.timestamp > SCREEN_FRAME_MAX_AGE_MS)
+          )
+      )
+    ) {
+      return result
+    }
+    const [neutral, move, held] = stages
+    for (const hold of [neutral!, held!]) {
+      for (const key of Object.keys(HEAD_CHECK_MOVEMENTS) as HeadCheckAxis[]) {
+        const sorted = hold.map((r) => r.values[key]!).sort((a, b) => a - b)
+        const span =
+          sorted[Math.ceil(0.9 * (sorted.length - 1))]! -
+          sorted[Math.floor(0.1 * (sorted.length - 1))]!
+        if (span > HEAD_CHECK_MOVEMENTS[key].span) {
+          return { ...result, status: "unsteady" }
+        }
+      }
+    }
+    const initial = median(neutral!.map((r) => r.values[axis]!))
+    const change = median(held!.map((r) => r.values[axis]!)) - initial
+    if (Math.abs(change) < minimum) {
+      return { ...result, status: "movement-too-small" }
+    }
+    // A change occurring only after the move cue cannot qualify its error score.
+    if (
+      move!.filter((r) => (r.values[axis]! - initial) / change >= 0.5).length <
+      2
+    ) {
+      return { ...result, status: "motion-missed" }
+    }
+    const startPoint = fixationMedian(neutral!.map((r) => r.point))
+    const endPoint = fixationMedian(held!.map((r) => r.point))
+    const errors = move!
+      .map((r) => distance(r.point, target))
+      .sort((a, b) => a - b)
+    return {
+      ...result,
+      status: "measured",
+      driftPx: distance(startPoint, endPoint),
+      moveP95Px: errors[Math.ceil(errors.length * 0.95) - 1]!,
+      heldErrorPx: distance(endPoint, target),
+    }
+  })
+  return { axis, targets, viewport }
 }
 
 function bounds(poses: number[][]): RemoteHeadCorrection["poseBounds"] {
@@ -128,7 +338,11 @@ export function isCompleteRemoteHeadCapture(
 }
 
 /** Bound extrapolation without changing the direction of coupled head motion. */
-function correctionAtPose(model: RemoteHeadCorrection, pose: number[]): Point {
+function correctionAtPose(
+  model: RemoteHeadCorrection,
+  pose: number[],
+  point: Point
+): Point {
   const delta = pose.map((value, axis) => value - model.reference[axis]!)
   let supportScale = 1
   for (const axis of model.observedAxes) {
@@ -148,9 +362,30 @@ function correctionAtPose(model: RemoteHeadCorrection, pose: number[]): Point {
   const normalized = delta.map(
     (value, axis) => (supportScale * value) / model.scale[axis]!
   )
-  const correction = model.coefficients.map((row) =>
+  const atPose = (row: number[]) =>
     row.reduce((sum, value, axis) => sum + value * normalized[axis]!, 0)
-  ) as Point
+  let correction = model.coefficients.map(atPose) as Point
+  if (model.screenGradient) {
+    // Training uses known fixations. Invert the forward distortion using only
+    // the current camera estimate. Bound its norm so genuine eye motion stays observable.
+    const gradient = model.screenGradient.map(atPose)
+    const limit = Math.max(1, Math.hypot(...gradient) / 0.5)
+    const [xx, xy, yx, yy] = gradient.map((value) => value / limit) as [
+      number,
+      number,
+      number,
+      number,
+    ]
+    const x = point[0] - 0.5
+    const y = point[1] - 0.5
+    const dx = correction[0] + xx * x + xy * y
+    const dy = correction[1] + yx * x + yy * y
+    const determinant = (1 - xx) * (1 - yy) - xy * yx
+    correction = [
+      ((1 - yy) * dx + xy * dy) / determinant,
+      (yx * dx + (1 - xx) * dy) / determinant,
+    ]
+  }
   const magnitude = Math.hypot(...correction)
   if (magnitude > model.maxCorrection) {
     const factor = model.maxCorrection / magnitude
@@ -164,7 +399,7 @@ export function applyRemoteHeadCorrection(
   pose: HeadPose,
   point: Point
 ): Point | null {
-  const correction = correctionAtPose(model, poseVector(pose))
+  const correction = correctionAtPose(model, poseVector(pose), point)
   const corrected: Point = [point[0] + correction[0], point[1] + correction[1]]
   return corrected.every(Number.isFinite) ? corrected : null
 }
@@ -173,7 +408,8 @@ function train(
   samples: HeadResidualSample[],
   reference: number[],
   observedAxes: number[],
-  regularization: number
+  regularization: number,
+  spatial: boolean
 ): RemoteHeadCorrection | null {
   const poseBounds = bounds(samples.map((sample) => sample.pose))
   const groups = motionGroups(samples)
@@ -195,6 +431,7 @@ function train(
       residual: sample.residual.map(
         (value, axis) => value - residualMean[axis]!
       ) as Point,
+      target: sample.target,
       weight: 1 / group.length,
     }))
   })
@@ -224,41 +461,64 @@ function train(
   if (!basis.length) {
     return null
   }
-  const rows = standardized.map((row) =>
-    basis.map((direction) =>
+  // The four peripheral holds are a quarter screen away from the center.
+  const offsetScale = 4
+  const rows = standardized.map((row, i) => {
+    const projected = basis.map((direction) =>
       direction.reduce((sum, value, column) => sum + value * row[column]!, 0)
     )
-  )
+    if (!spatial) {
+      return projected
+    }
+    const [x, y] = centered[i]!.target
+    return [
+      ...projected,
+      ...projected.map((v) => v * (x - 0.5) * offsetScale),
+      ...projected.map((v) => v * (y - 0.5) * offsetScale),
+    ]
+  })
   const targets: Point[] = centered.map((sample) => [
     Math.sqrt(sample.weight) * sample.residual[0],
     Math.sqrt(sample.weight) * sample.residual[1],
   ])
   const penalty = Math.sqrt(regularization * groups.length)
-  for (let column = 0; column < basis.length; column++) {
-    rows.push(basis.map((_, index) => (index === column ? penalty : 0)))
+  const featureCount = rows[0]!.length
+  for (let column = 0; column < featureCount; column++) {
+    rows.push(
+      Array.from({ length: featureCount }, (_, index) =>
+        index === column ? penalty : 0
+      )
+    )
     targets.push([0, 0])
   }
   const fitted = fitScreenCoordinates(rows, targets)
   if (!fitted) {
     return null
   }
-  const coefficients = fitted.map((row) =>
-    MIN_POSE_SPANS.map((_, axis) => {
+  function expand(row: number[], block: number) {
+    return MIN_POSE_SPANS.map((_, axis) => {
       const column = observedAxes.indexOf(axis)
       if (column < 0) {
         return 0
       }
       return basis.reduce(
         (sum, direction, component) =>
-          sum + row[component]! * direction[column]!,
+          sum + row[block * basis.length + component]! * direction[column]!,
         0
       )
-    })
-  ) as [number[], number[]]
+    }).map((value) => (block === 0 ? value : value * offsetScale))
+  }
+  const coefficients = fitted.map((row) => expand(row, 0)) as [
+    number[],
+    number[],
+  ]
   const model: RemoteHeadCorrection = {
     reference: [...reference],
     scale,
     coefficients,
+    ...(spatial && {
+      screenGradient: fitted.flatMap((row) => [expand(row, 1), expand(row, 2)]),
+    }),
     observedAxes: [...observedAxes],
     poseSamples: samples.map((sample) => sample.pose),
     poseBounds,
@@ -273,7 +533,9 @@ function train(
     maxCorrection: 0.25,
   }
   const magnitudes = samples
-    .map((sample) => Math.hypot(...correctionAtPose(model, sample.pose)))
+    .map((sample) =>
+      Math.hypot(...correctionAtPose(model, sample.pose, sample.point))
+    )
     .sort((left, right) => left - right)
   model.maxCorrection = Math.min(
     0.25,
@@ -306,7 +568,9 @@ function residualRms(
             sum +
             squaredError(
               sample,
-              model ? correctionAtPose(model, sample.pose) : undefined
+              model
+                ? correctionAtPose(model, sample.pose, sample.point)
+                : undefined
             ),
           0
         ) /
@@ -426,10 +690,10 @@ export function collectRemoteHeadHold(
   if (!observedAxes.length) {
     return null
   }
-  const previousAxes =
-    calibration.motionFit?.observedAxes ??
-    calibration.headCorrection?.observedAxes ??
-    []
+  const previousAxes = [
+    ...(calibration.motionFit?.observedAxes ?? []),
+    ...(calibration.headCorrection?.observedAxes ?? []),
+  ]
   if (previousAxes.some((axis) => !observedAxes.includes(axis))) {
     return null
   }
@@ -446,9 +710,57 @@ export function collectRemoteHeadHold(
   }
 }
 
+/** A correction learned during head motion must also preserve the original eye-only grid. */
+function preservesSpatialFixations(
+  calibration: RemoteCalibration,
+  candidate: RemoteHeadCorrection,
+  grid: CalibrationSample[]
+): boolean {
+  for (const group of motionGroups(grid)) {
+    let original = 0
+    let corrected = 0
+    let count = 0
+    for (const { observation, target } of group) {
+      const point = predictRemoteGazeWithoutHeadCorrection(
+        calibration,
+        observation
+      )
+      if (!point || !observation.pose) {
+        continue
+      }
+      const before = calibration.headCorrection
+        ? applyRemoteHeadCorrection(
+            calibration.headCorrection,
+            observation.pose,
+            point
+          )
+        : point
+      const after = applyRemoteHeadCorrection(
+        candidate,
+        observation.pose,
+        point
+      )
+      if (!before || !after) {
+        return false
+      }
+      original += (before[0] - target[0]) ** 2 + (before[1] - target[1]) ** 2
+      corrected += (after[0] - target[0]) ** 2 + (after[1] - target[1]) ** 2
+      count++
+    }
+    if (
+      count &&
+      Math.sqrt(corrected / count) > Math.sqrt(original / count) * 1.05 + 0.002
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 export function fitRemoteHeadCorrection(
   calibration: RemoteCalibration,
-  input: CalibrationSample[]
+  input: CalibrationSample[],
+  grid: CalibrationSample[] = []
 ): RemoteCalibration | null {
   const hold = collectRemoteHeadHold(calibration, input)
   if (!hold) {
@@ -465,6 +777,7 @@ export function fitRemoteHeadCorrection(
       target: sample.target,
       timestamp: sample.observation.timestamp,
       pose: poseVector(sample.observation.pose!),
+      point,
       residual: [sample.target[0] - point[0], sample.target[1] - point[1]],
     }
   })
@@ -483,80 +796,96 @@ export function fitRemoteHeadCorrection(
   ) {
     return null
   }
+  const groups = motionGroups(samples)
+  const temporalBlocks = remoteMotionBlocks(samples)
   const groupSizes = new Map(
-    motionGroups(samples).map((group) => [
-      group[0]!.target.join(","),
-      group.length,
-    ])
+    groups.map((group) => [group[0]!.target.join(","), group.length])
   )
-  let best: HeadCorrectionFitScore | null = null
-  for (const regularization of [0.01, 0.1, 1, 10]) {
-    let totalError = 0
-    let supported = true
-    const blocks = remoteMotionBlocks(samples)
-    for (const heldOut of blocks) {
-      const excluded = new Set(heldOut)
-      const model = train(
-        samples.filter((sample) => !excluded.has(sample)),
+  function crossValidate(
+    folds: HeadResidualSample[][],
+    regularization: number,
+    spatial: boolean
+  ): number {
+    let total = 0
+    for (const test of folds) {
+      const heldOut = new Set(test)
+      const fitted = train(
+        samples.filter((s) => !heldOut.has(s)),
         reference,
         observedAxes,
-        regularization
+        regularization,
+        spatial
       )
-      if (!model) {
-        supported = false
-        break
+      if (!fitted) {
+        return Infinity
       }
-      const baseline = heldOut.reduce(
-        (sum, sample) =>
-          sum +
-          squaredError(
-            sample,
-            previous ? correctionAtPose(previous, sample.pose) : undefined
-          ),
-        0
-      )
-      const corrected = heldOut.reduce(
-        (sum, sample) =>
-          sum + squaredError(sample, correctionAtPose(model, sample.pose)),
-        0
-      )
-      // A good aggregate cannot hide a harmful time block.
+      const rms = residualRms(test, fitted)
+      if (rms > residualRms(test, previous) * 1.05 + 0.002) {
+        return Infinity
+      }
+      total +=
+        (rms ** 2 * test.length) / groupSizes.get(test[0]!.target.join(","))!
+    }
+    return Math.sqrt(total / groups.length)
+  }
+  function select(spatial: boolean): HeadCorrectionFitScore | null {
+    let best: HeadCorrectionFitScore | null = null
+    for (const regularization of spatial ? [0.01, 0.1] : [0.01, 0.1, 1, 10]) {
+      let rms = crossValidate(temporalBlocks, regularization, spatial)
+      if (spatial && Number.isFinite(rms)) {
+        // Withhold the entire moving fixation to test the spatial gradient away from its training dots.
+        rms = Math.max(rms, crossValidate(groups, regularization, true))
+      }
       if (
-        Math.sqrt(corrected / heldOut.length) >
-        Math.sqrt(baseline / heldOut.length) * 1.05 + 0.002
+        rms <= baselineRms * 0.75 &&
+        rms <= activeBaselineRms * 0.75 &&
+        activeBaselineRms - rms >= 0.003 &&
+        (!best || rms < best.correctedRms)
       ) {
-        supported = false
-        break
+        best = { regularization, correctedRms: rms, spatial }
       }
-      totalError += corrected / groupSizes.get(heldOut[0]!.target.join(","))!
     }
-    const correctedRms = Math.sqrt(totalError / groupSizes.size)
-    if (
-      supported &&
-      Number.isFinite(correctedRms) &&
-      (!best || correctedRms < best.correctedRms)
-    ) {
-      best = { regularization, correctedRms }
-    }
+    return best
   }
+  const translation = calibration.motionFit ? null : select(false)
+  let best = translation
   if (
-    !best ||
-    best.correctedRms > baselineRms * 0.75 ||
-    best.correctedRms > activeBaselineRms * 0.75 ||
-    activeBaselineRms - best.correctedRms < 0.003
+    calibration.mode === "webcam" &&
+    calibration.poseKind === "face" &&
+    groups.length === REMOTE_HEAD_TARGETS.length &&
+    (!best || best.correctedRms > 0.003)
   ) {
+    const spatial = select(true)
+    if (
+      spatial &&
+      (!best || spatial.correctedRms < best.correctedRms * 0.9 - 0.001)
+    ) {
+      best = spatial
+    }
+  }
+  if (!best) {
     return null
   }
-  const headCorrection = train(
-    samples,
-    reference,
-    observedAxes,
-    best.regularization
+  function install(score: HeadCorrectionFitScore): RemoteCalibration | null {
+    const headCorrection = train(
+      samples,
+      reference,
+      observedAxes,
+      score.regularization,
+      score.spatial
+    )
+    if (
+      !headCorrection ||
+      (score.spatial &&
+        !preservesSpatialFixations(calibration, headCorrection, grid))
+    ) {
+      return null
+    }
+    headCorrection.baselineRms = baselineRms
+    headCorrection.correctedRms = score.correctedRms
+    return { ...calibration, headCorrection }
+  }
+  return (
+    install(best) ?? (best.spatial && translation ? install(translation) : null)
   )
-  if (!headCorrection) {
-    return null
-  }
-  headCorrection.baselineRms = baselineRms
-  headCorrection.correctedRms = best.correctedRms
-  return { ...calibration, headCorrection }
 }
