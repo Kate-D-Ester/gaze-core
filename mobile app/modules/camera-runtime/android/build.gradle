@@ -1,0 +1,26 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.gazecore'
+version = '1.0.0'
+
+android {
+  namespace 'expo.modules.cameraruntime'
+  defaultConfig {
+    versionName project.version.toString()
+    consumerProguardFiles "consumer-rules.pro"
+  }
+  sourceSets {
+    main {
+      assets.srcDir('../../../assets/models')
+    }
+  }
+}
+
+dependencies {
+  implementation project(':droiduvc')
+  implementation 'com.google.mediapipe:tasks-vision:0.10.32'
+  testImplementation 'junit:junit:4.13.2'
+}

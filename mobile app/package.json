@@ -1,0 +1,54 @@
+{
+  "name": "gazecore-scene-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "main": "node_modules/expo/AppEntry.js",
+  "packageManager": "bun@1.4.4",
+  "engines": {
+    "bun": ">=1.4.4",
+    "node": ">=22.13.0"
+  },
+  "expo": {
+    "autolinking": {
+      "nativeModulesDir": "./modules"
+    }
+  },
+  "scripts": {
+    "preprebuild": "bun run scripts/build-eye-tracker.ts",
+    "dev": "bun run scripts/build-eye-tracker.ts && expo start --dev-client",
+    "start": "bun run scripts/build-eye-tracker.ts && expo start --dev-client",
+    "android": "bun run scripts/build-eye-tracker.ts && expo run:android",
+    "ios": "bun run scripts/build-eye-tracker.ts && expo run:ios",
+    "prebuild": "expo prebuild",
+    "typecheck": "tsc --noEmit",
+    "lint": "expo lint",
+    "build:android": "bun run scripts/build-eye-tracker.ts && expo run:android --variant release",
+    "build:ios": "bun run scripts/build-eye-tracker.ts && expo run:ios --configuration Release"
+  },
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "@expo/dom-webview": "~58.0.2",
+    "expo": "^58.1.1",
+    "expo-asset": "~58.0.19",
+    "expo-build-properties": "~58.0.12",
+    "expo-dev-client": "~58.0.18",
+    "expo-file-system": "~58.0.13",
+    "expo-keep-awake": "~58.0.3",
+    "expo-sharing": "~58.0.21",
+    "expo-status-bar": "~58.0.4",
+    "expo-system-ui": "~58.0.7",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "~5.10.1"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "eslint": "^9.39.5",
+    "eslint-config-expo": "~58.0.4",
+    "typescript": "~6.0.3"
+  },
+  "overrides": {
+    "glob@13": "14.0.7",
+    "minimatch@>=7 <11.0.8": "11.0.10"
+  }
+}

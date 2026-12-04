@@ -1,0 +1,9 @@
+node_modules/
+.expo/
+/android/
+/ios/
+/modules/*/android/build/
+/modules/*/ios/build/
+.tmp/
+*.tsbuildinfo
+/assets/eye-tracker.html

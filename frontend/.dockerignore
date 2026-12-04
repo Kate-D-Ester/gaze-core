@@ -8,3 +8,11 @@ apps/web/dist
 **/.env.*
 .git
 .gitignore
+
+**/.next
+**/*.tsbuildinfo
+
+# The webcam build uses the model and source under gaze-3d.
+research/*
+!research/gaze-3d/
+research/gaze-3d/models/runtime/

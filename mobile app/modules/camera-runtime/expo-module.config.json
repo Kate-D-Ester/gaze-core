@@ -1,0 +1,11 @@
+{
+  "platforms": ["apple", "android"],
+  "android": {
+    "modules": ["expo.modules.cameraruntime.CameraRuntimeModule"]
+  },
+  "apple": {
+    "modules": ["CameraRuntimeModule"],
+    "swiftModuleName": "GazeCoreCameraRuntime",
+    "podspecPath": "ios/GazeCoreCameraRuntime.podspec"
+  }
+}

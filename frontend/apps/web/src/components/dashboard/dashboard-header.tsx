@@ -1,12 +1,5 @@
 import { Button } from "@workspace/ui/components/button"
-import type { SessionData } from "@/types/auth"
-
-type DashboardHeaderProps = {
-  session: SessionData
-  busy: boolean
-  onSignOut: () => void
-}
-
+import type { DashboardHeaderProps } from "./dashboard-header.types"
 export function DashboardHeader({
   session,
   busy,
