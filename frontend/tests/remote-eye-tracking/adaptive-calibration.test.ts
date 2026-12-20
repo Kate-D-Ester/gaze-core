@@ -364,6 +364,18 @@ test.each(["webcam", "mobile"] as const)(
     expect(isRemoteCalibration(JSON.parse(JSON.stringify(model)))).toBe(true)
     expect(isRemoteCalibration(baseline)).toBe(true)
     const anchors = model.webcamFixations!
+    // Math.hypot may round differently when another JS engine restores a model.
+    function withRadiusScale(scale: number) {
+      return {
+        ...model,
+        webcamFixations: anchors.map((a) => ({
+          ...a,
+          radius: a.radius * scale,
+        })),
+      }
+    }
+    expect(isRemoteCalibration(withRadiusScale(1 + Number.EPSILON))).toBe(true)
+    expect(isRemoteCalibration(withRadiusScale(1.001))).toBe(false)
     expect(
       isRemoteCalibration({ ...model, webcamFixations: anchors.slice(1) })
     ).toBe(false)

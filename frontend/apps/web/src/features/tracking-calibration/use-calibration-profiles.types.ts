@@ -5,7 +5,7 @@ import type {
   CalibrationPayload,
 } from "./calibration-profiles.types"
 export type ProfileControlsController = {
-  profiles: { id: string; name: string }[]
+  profiles: { id: string; name: string; description?: string }[]
   selectedId: string | null
   error: string
   message: string
@@ -18,6 +18,7 @@ export type ProfileControlsController = {
   remove: () => void
 }
 export type UseSavedCalibrationOptions = {
+  storage?: import("./calibration-profiles.types").ProfileWriteStorage
   context: CalibrationContext | null
   payload: CalibrationPayload | null
   alignment?: SessionAlignment | null

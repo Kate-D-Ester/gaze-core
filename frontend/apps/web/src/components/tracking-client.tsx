@@ -1,4 +1,6 @@
 "use client"
+import { useEffect } from "react"
+import { useAuthSession } from "@/hooks/use-auth-session"
 import {
   configurePreview,
   trackingTicket,
@@ -30,22 +32,32 @@ const RemoteEyeTracking = dynamic(
     ),
   { ssr: false, loading: LoadingTracker }
 )
+function RemoteClient() {
+  const { session, loadSession, loadingSession } = useAuthSession()
+  useEffect(() => {
+    void loadSession()
+  }, [loadSession])
+  if (loadingSession) {
+    return <LoadingTracker />
+  }
+  const user = session?.user
+  const account = user ? { id: user.id, label: user.email } : undefined
+  const server =
+    new URLSearchParams(window.location.search).get("processing") === "server"
+  if (server && !account) {
+    return <main role="alert">Sign in to use server tracking.</main>
+  }
+  const endpoint = getBackendBaseUrl()
+  configurePreview({
+    desktop: false,
+    account,
+    ...(server && { endpoint, ticket: () => trackingTicket(endpoint) }),
+  })
+  return <RemoteEyeTracking key={user?.id ?? "trial"} />
+}
 export function TrackingClient({ mode }: TrackingClientProps) {
   if (mode === "remote") {
-    if (
-      typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).get("processing") === "server"
-    ) {
-      const endpoint = getBackendBaseUrl()
-      configurePreview({
-        desktop: false,
-        endpoint,
-        ticket: () => trackingTicket(endpoint),
-      })
-    } else {
-      configurePreview({ desktop: false })
-    }
-    return <RemoteEyeTracking />
+    return <RemoteClient />
   }
   return <EyeTrackingWorkspace key={mode} sceneMode={mode === "scene"} />
 }

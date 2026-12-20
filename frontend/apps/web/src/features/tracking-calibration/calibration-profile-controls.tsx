@@ -53,7 +53,7 @@ export function CalibrationProfileControls({
           text={
             restoreSetupOnly
               ? "Choose a profile to connect its cameras and restore its eye regions and models."
-              : "Save a new profile or replace an existing one with the current calibration. Selecting a profile loads its saved setup when available. Profiles stay in this browser."
+              : "Save a new profile or replace an existing one with the current calibration. Selecting a profile loads its saved setup when available. Profiles stay on this device."
           }
         />
       </div>
@@ -74,6 +74,7 @@ export function CalibrationProfileControls({
           {controller.profiles.map((profile) => (
             <option key={profile.id} value={profile.id}>
               {profile.name}
+              {profile.description && " · " + profile.description}
             </option>
           ))}
         </select>

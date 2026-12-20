@@ -1,3 +1,4 @@
+import { accountKey } from "../remote-eye-tracking/account-storage"
 import type {
   CameraTrackCapabilities,
   VideoReadyOptions,
@@ -82,9 +83,19 @@ export function cameraResolutionPresets(
     (a, b) => a.width * a.height - b.width * b.height
   )
 }
+const trackAccounts = new WeakMap<MediaStreamTrack, string>()
 function resolutionStorageKey(track: MediaStreamTrack): string | null {
-  const device = track.getSettings?.().deviceId
-  return device ? `gazecore.camera-resolution.${device}` : null
+  const device =
+    track.getSettings?.().deviceId ||
+    (trackAccounts.has(track) && track.label
+      ? "camera-label:" + track.label
+      : "")
+  return device
+    ? accountKey(
+        `gazecore.camera-resolution.${device}`,
+        trackAccounts.get(track)
+      )
+    : null
 }
 export async function applyCameraFrameRate(
   track: MediaStreamTrack,
@@ -189,8 +200,12 @@ export async function applyCameraResolution(
   return true
 }
 export async function restoreCameraResolution(
-  track?: MediaStreamTrack
+  track?: MediaStreamTrack,
+  accountId?: string
 ): Promise<void> {
+  if (track && accountId) {
+    trackAccounts.set(track, accountId)
+  }
   if (!track?.applyConstraints) {
     return
   }

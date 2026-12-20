@@ -1,5 +1,5 @@
 import { useEffect } from "react"
-import type { PreviewRuntime } from "./preview.types"
+import type { PreviewAccount, PreviewRuntime } from "./preview.types"
 import type {
   RemoteObservation,
   CalibrationSample,
@@ -55,8 +55,12 @@ export function training(samples: CalibrationSample[]) {
 }
 export class AuthorizationError extends Error {}
 
-export async function trackingTicket(endpoint: string, key?: string) {
-  const url = new URL("/api/tracking/ticket", endpoint)
+async function trackingRequest(
+  endpoint: string,
+  route: "account" | "ticket",
+  key?: string
+) {
+  const url = new URL("/api/tracking/" + route, endpoint)
   if (
     url.protocol !== "https:" &&
     !["localhost", "127.0.0.1"].includes(url.hostname)
@@ -64,7 +68,7 @@ export async function trackingTicket(endpoint: string, key?: string) {
     throw Error("Tracking requires HTTPS")
   }
   const response = await fetch(url, {
-    method: "POST",
+    method: route === "ticket" ? "POST" : "GET",
     credentials: key ? "omit" : "include",
     headers: key ? { Authorization: "Bearer " + key } : {},
     signal: AbortSignal.timeout(8000),
@@ -75,6 +79,26 @@ export async function trackingTicket(endpoint: string, key?: string) {
   if (!response.ok) {
     throw Error("Unable to authorize tracking")
   }
+  return response
+}
+export async function trackingAccount(
+  endpoint: string,
+  key: string
+): Promise<PreviewAccount> {
+  const response = await trackingRequest(endpoint, "account", key)
+  const { account } = await response.json()
+  if (
+    typeof account?.id !== "string" ||
+    !account.id.trim() ||
+    typeof account.label !== "string" ||
+    !account.label.trim()
+  ) {
+    throw Error("Could not verify the signed-in account.")
+  }
+  return { id: account.id, label: account.label }
+}
+export async function trackingTicket(endpoint: string, key?: string) {
+  const response = await trackingRequest(endpoint, "ticket", key)
   const { ticket } = await response.json()
   if (typeof ticket !== "string" || !ticket.trim()) {
     throw Error("Missing tracking ticket")
@@ -97,7 +121,12 @@ export function usePreviewOutput(
     if (!runtime?.publish) {
       return
     }
-    const valid = active && sample && x !== undefined && y !== undefined
+    const valid =
+      active &&
+      sample &&
+      performance.now() - sample.timestamp <= 350 &&
+      x !== undefined &&
+      y !== undefined
     runtime.publish({
       point: valid ? [x, y] : null,
       quality: valid ? sample.quality : 0,

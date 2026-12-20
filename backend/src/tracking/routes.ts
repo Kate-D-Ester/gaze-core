@@ -8,9 +8,10 @@ import { db, apikey, session } from "../db";
 import { and, eq, gt, or, isNull } from "drizzle-orm";
 
 type Check = () => Promise<boolean>;
+type Access = { check: Check; account: { id: string; label: string } };
 type Peer = { id: string; close(code: number): unknown };
 
-export async function authorize(headers: Headers): Promise<Check | null> {
+export async function authorize(headers: Headers): Promise<Access | null> {
   const authorization = headers.get("authorization");
   if (authorization !== null && !authorization.startsWith("Bearer "))
     return null;
@@ -20,7 +21,7 @@ export async function authorize(headers: Headers): Promise<Check | null> {
     });
     if (!result.valid || !result.key) return null;
     const id = result.key.id;
-    return async () =>
+    const check = async () =>
       !!(await db.query.apikey.findFirst({
         columns: { id: true },
         where: and(
@@ -29,17 +30,25 @@ export async function authorize(headers: Headers): Promise<Check | null> {
           or(isNull(apikey.expiresAt), gt(apikey.expiresAt, new Date())),
         ),
       }));
+    return {
+      check,
+      account: {
+        id: result.key.referenceId,
+        label: "API key · " + (result.key.name || id.slice(-6)),
+      },
+    };
   }
   const result = await auth.api.getSession({
     headers: authorization ? new Headers({ authorization }) : headers,
   });
   if (!result?.user.emailVerified) return null;
   const id = result.session.id;
-  return async () =>
+  const check = async () =>
     !!(await db.query.session.findFirst({
       columns: { id: true },
       where: and(eq(session.id, id), gt(session.expiresAt, new Date())),
     }));
+  return { check, account: { id: result.user.id, label: result.user.email } };
 }
 
 export function trackingRoutes(verify = authorize, checkInterval = 10_000) {
@@ -79,12 +88,25 @@ export function trackingRoutes(verify = authorize, checkInterval = 10_000) {
   };
   const relay = new Relay(redeem);
   return new Elysia({ prefix: "/api/tracking" })
+    .get("/account", async ({ request, status, set }) => {
+      set.headers["cache-control"] = "no-store";
+      if (!allowed(request.headers.get("Origin")))
+        return status(403, "Origin denied");
+      try {
+        const access = await verify(request.headers);
+        return access
+          ? { account: access.account }
+          : status(401, "Sign in or provide a valid API key");
+      } catch {
+        return status(503, "Authentication unavailable");
+      }
+    })
     .post("/ticket", async ({ request, status, set }) => {
       if (!allowed(request.headers.get("Origin")))
         return status(403, "Origin denied");
       let check: Check | null;
       try {
-        check = await verify(request.headers);
+        check = (await verify(request.headers))?.check ?? null;
         if (!check) return status(401, "Sign in or provide a valid API key");
       } catch {
         return status(503, "Authentication unavailable");

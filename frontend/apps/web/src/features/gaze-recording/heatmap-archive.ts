@@ -1,3 +1,4 @@
+import { accountKey } from "../remote-eye-tracking/account-storage"
 import type { SessionLog } from "../scene-eye-tracking/session.types"
 import type {
   HeatmapArchiveEntry,
@@ -43,13 +44,16 @@ export function createHeatmapArchiveEntry(
   }
 }
 
-function database(): Promise<IDBDatabase> {
+function database(accountId?: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === "undefined") {
       reject(new Error("This browser cannot store heat-map history."))
       return
     }
-    const request = indexedDB.open("gazecore-heatmaps", 1)
+    const request = indexedDB.open(
+      accountKey("gazecore-heatmaps", accountId),
+      1
+    )
     request.onupgradeneeded = () => {
       request.result.createObjectStore("recordings", { keyPath: "id" })
     }
@@ -60,9 +64,10 @@ function database(): Promise<IDBDatabase> {
 }
 
 export async function saveHeatmapEntry(
-  entry: HeatmapArchiveEntry
+  entry: HeatmapArchiveEntry,
+  accountId?: string
 ): Promise<void> {
-  const db = await database()
+  const db = await database(accountId)
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction("recordings", "readwrite")
@@ -86,7 +91,8 @@ export async function saveHeatmapLog(
   log: SessionLog,
   background: HTMLCanvasElement | null,
   fallbackWidth: number,
-  fallbackHeight: number
+  fallbackHeight: number,
+  accountId?: string
 ): Promise<boolean> {
   let image: Blob | null = null
   if (background && background.width > 0 && background.height > 0) {
@@ -101,7 +107,8 @@ export async function saveHeatmapLog(
   const width = background?.width || Math.max(1, Math.round(fallbackWidth))
   const height = background?.height || Math.max(1, Math.round(fallbackHeight))
   await saveHeatmapEntry(
-    createHeatmapArchiveEntry(kind, log, width, height, image)
+    createHeatmapArchiveEntry(kind, log, width, height, image),
+    accountId
   )
   return !background || image !== null
 }
@@ -211,9 +218,10 @@ export function importHeatmapArchiveEntry(
 
 /** Read only one recording's samples and image when the user selects it. */
 export async function loadHeatmapEntry(
-  id: string
+  id: string,
+  accountId?: string
 ): Promise<HeatmapArchiveEntry | null> {
-  const db = await database()
+  const db = await database(accountId)
   try {
     return await new Promise((resolve, reject) => {
       const request = db
@@ -231,9 +239,10 @@ export async function loadHeatmapEntry(
 }
 
 export async function listHeatmapSummaries(
-  kind: HeatmapArchiveKind
+  kind: HeatmapArchiveKind,
+  accountId?: string
 ): Promise<import("./heatmap-archive.types").HeatmapArchiveSummary[]> {
-  const db = await database()
+  const db = await database(accountId)
   try {
     return await new Promise((resolve, reject) => {
       const items: import("./heatmap-archive.types").HeatmapArchiveSummary[] =
@@ -274,7 +283,8 @@ export async function preserveActiveHeatmap(
     "getSnapshot" | "stop"
   >,
   kind: HeatmapArchiveKind,
-  save: typeof saveHeatmapLog = saveHeatmapLog
+  save: typeof saveHeatmapLog = saveHeatmapLog,
+  accountId?: string
 ): Promise<void> {
   const current = recorder.getSnapshot()
   if (!current.recording && !current.finalizing) {
@@ -283,6 +293,13 @@ export async function preserveActiveHeatmap(
   await recorder.stop("Recording stopped when this workspace closed.")
   const finished = recorder.getSnapshot()
   if (finished.log && finished.log.endedAt !== null) {
-    await save(kind, finished.log, finished.background, 640, 480)
+    await save(
+      kind,
+      finished.log,
+      finished.background,
+      640,
+      480,
+      ...(accountId ? [accountId] : [])
+    )
   }
 }

@@ -46,7 +46,8 @@ test("desktop publishes only server responses and clears output on disconnect", 
     }
   }
   const observation = {
-    timestamp: performance.now(),
+    timestamp: performance.now() - 250,
+    timing: { endToEndMs: 250 },
     quality: 1,
     basePoint: [0.99, 0.99],
   } as RemoteObservation
@@ -77,15 +78,19 @@ test("desktop publishes only server responses and clears output on disconnect", 
       socket.receive({ type: "ready" })
     })
     expect(JSON.parse(requests[0]!)).toEqual({ ticket: "1" })
-    await act(async () => root.render(createElement(Tracker, { epoch: 1 })))
+    // The latest camera sample is sent as soon as calibration is ready.
     expect(JSON.parse(requests.at(-1)!)).toMatchObject({
       type: "frame",
-      epoch: 1,
+      epoch: 0,
     })
     expect(tickets).toBe(1)
     await act(async () =>
       socket.receive({ type: "point", sequence: 1, point: [0.12, 0.34] })
     )
+    expect(outputs.at(-1)?.point).toEqual([0.12, 0.34])
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 160))
+    })
     expect(outputs.at(-1)?.point).toEqual([0.12, 0.34])
     await act(async () => socket.onclose?.())
     expect(outputs.at(-1)?.point).toBeNull()

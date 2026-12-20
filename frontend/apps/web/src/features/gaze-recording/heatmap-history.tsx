@@ -1,3 +1,4 @@
+import { preview } from "../remote-eye-tracking/preview"
 import { useEffect, useRef, useState } from "react"
 import { download } from "../scene-eye-tracking/download"
 import { heatmapCanvas } from "../scene-eye-tracking/heatmap"
@@ -68,6 +69,7 @@ export function HeatmapHistory({
   fallbackWidth,
   fallbackHeight,
 }: HeatmapHistoryProps) {
+  const accountId = kind === "remote" ? preview()?.account?.id : undefined
   const [entries, setEntries] = useState<HeatmapArchiveSummary[]>([])
   const [selected, setSelected] = useState<HeatmapArchiveEntry | null>(null)
   const [error, setError] = useState("")
@@ -103,10 +105,11 @@ export function HeatmapHistory({
           log,
           background,
           fallbackWidth,
-          fallbackHeight
+          fallbackHeight,
+          accountId
         )
         if (active) {
-          setEntries(await listHeatmapSummaries(kind))
+          setEntries(await listHeatmapSummaries(kind, accountId))
           if (!hasBackground) {
             setError(
               "Gaze data was saved, but the background image was unavailable."
@@ -129,13 +132,22 @@ export function HeatmapHistory({
     return () => {
       active = false
     }
-  }, [ready, log, background, kind, revision, fallbackWidth, fallbackHeight])
+  }, [
+    accountId,
+    ready,
+    log,
+    background,
+    kind,
+    revision,
+    fallbackWidth,
+    fallbackHeight,
+  ])
   useEffect(() => {
     if (!open) {
       return
     }
     let active = true
-    void listHeatmapSummaries(kind)
+    void listHeatmapSummaries(kind, accountId)
       .then((items) => {
         if (active) {
           setEntries(items)
@@ -154,7 +166,7 @@ export function HeatmapHistory({
     return () => {
       active = false
     }
-  }, [open, kind])
+  }, [accountId, open, kind])
   async function chooseRecording(id: string) {
     setSourceVideo(null)
     setVideoPreviewUrl(null)
@@ -163,7 +175,7 @@ export function HeatmapHistory({
       return
     }
     try {
-      const entry = await loadHeatmapEntry(id)
+      const entry = await loadHeatmapEntry(id, accountId)
       if (!entry || entry.kind !== kind) {
         throw new Error("This recording is no longer available.")
       }
@@ -194,15 +206,16 @@ export function HeatmapHistory({
       // Earlier archives may have stripped preview flags, but still have the
       // scene image. Match the original session before reusing its background.
       const original = await loadHeatmapEntry(
-        imported.id.replace(/^imported:/, "")
+        imported.id.replace(/^imported:/, ""),
+        accountId
       )
       const entry =
         original?.width === imported.width &&
         original.height === imported.height
           ? { ...imported, background: original.background }
           : imported
-      await saveHeatmapEntry(entry)
-      setEntries(await listHeatmapSummaries(kind))
+      await saveHeatmapEntry(entry, accountId)
+      setEntries(await listHeatmapSummaries(kind, accountId))
       setSelected(entry)
       setError("")
     } catch (cause) {
@@ -240,8 +253,8 @@ export function HeatmapHistory({
       }
       const updated = { ...selected, background: file }
       await saveQueue.current
-      await saveHeatmapEntry(updated)
-      setEntries(await listHeatmapSummaries(kind))
+      await saveHeatmapEntry(updated, accountId)
+      setEntries(await listHeatmapSummaries(kind, accountId))
       setSelected(updated)
       setError("")
     } catch (cause) {

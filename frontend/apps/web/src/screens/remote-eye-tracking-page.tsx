@@ -2,7 +2,11 @@ import {
   preview,
   usePreviewOutput,
 } from "@/features/remote-eye-tracking/preview"
-import { useServerPoint } from "@/features/remote-eye-tracking/use-server-point"
+import { accountStorage } from "@/features/remote-eye-tracking/account-storage"
+import {
+  livePreviewLifetime,
+  useServerPoint,
+} from "@/features/remote-eye-tracking/use-server-point"
 import { HeatmapHistory } from "@/features/gaze-recording/heatmap-history"
 import { TrialMenu } from "@/features/tracking-ui/trial-menu"
 import { ScreenRecordingControls } from "@/features/gaze-recording/screen-recording-controls"
@@ -340,6 +344,11 @@ export function RemoteEyeTrackingPage({
   permission,
 }: RemoteEyeTrackingPageProps = {}) {
   const native = preview()?.desktop === true
+  const account = preview()?.account
+  const storage = useMemo(
+    () => (account ? accountStorage(account.id) : undefined),
+    [account]
+  )
   const initialMode = preview()?.phone ? "mobile" : "webcam"
   const [theme, setTheme] = useState(readRemoteTheme)
   useEffect(() => {
@@ -367,7 +376,9 @@ export function RemoteEyeTrackingPage({
   const [step, setStep] = useState(native ? 1 : 0)
   const [advanceAfterStart, setAdvanceAfterStart] = useState(false)
   const { deviceId, setDeviceId } = useCameraSourcePreferences(
-    `remote-${mode ?? "webcam"}`
+    `remote-${mode ?? "webcam"}`,
+    undefined,
+    account?.id
   )
   const [roi, setRoi] = useState<Rect>(FULL_ROI)
   const [threshold, setThreshold] = useState(0)
@@ -416,7 +427,7 @@ export function RemoteEyeTrackingPage({
     useState<CheckBiasAdjustment | null>(null)
   const [validationPresenceEpoch, setValidationPresenceEpoch] = useState(0)
   const [validation, setValidation] = useState<ValidationResult | null>(null)
-  const [resultView, setResultView] = useState("Check")
+  const [resultView, setResultView] = useState(native ? "Live" : "Check")
   const [validationSize, setValidationSize] =
     useState<RemotePreviewDimensions | null>(null)
   const showMap =
@@ -642,7 +653,9 @@ export function RemoteEyeTrackingPage({
         ...(!fiveDotSetup && { roi, irRollCompensation }),
         viewport: [profileWidth, profileHeight],
         ...(mobile && phoneRotation !== null && { phoneRotation }),
-        ...(hasPlacement && { webcamPlacement: placement }),
+        ...((hasPlacement || (account && fiveDotSetup)) && {
+          webcamPlacement: placement,
+        }),
       }),
       geometryId: null,
     }
@@ -661,6 +674,7 @@ export function RemoteEyeTrackingPage({
     mobile,
     phoneRotation,
     hasPlacement,
+    account,
     fiveDotSetup,
     placement,
   ])
@@ -669,6 +683,7 @@ export function RemoteEyeTrackingPage({
     [calibration]
   )
   const profiles = useSavedCalibration({
+    storage,
     context: profileContext,
     payload: profilePayload,
     offset,
@@ -716,6 +731,9 @@ export function RemoteEyeTrackingPage({
       setViewport(loadedViewport)
       setAnchor(desktopFrame())
       setCheckedProjection("")
+      if (native) {
+        setResultView("Live")
+      }
       setShowGaze(true)
       setStep(5)
     },
@@ -794,7 +812,8 @@ export function RemoteEyeTrackingPage({
       : projectedPoint
   usePreviewOutput(
     (mode === "webcam" || mode === "mobile") &&
-      step === 5 &&
+      (step === 5 || (step === 1 && native)) &&
+      !pendingVerification &&
       !capture &&
       !!activeCalibration &&
       !!server.reading,
@@ -1284,7 +1303,7 @@ export function RemoteEyeTrackingPage({
     ) {
       setValidationAlignment(alignment)
       setValidationSize(dimensions)
-      setResultView("Check")
+      setResultView(native ? "Live" : "Check")
       setCheckedProjection(projectionKey)
       setValidationPresenceEpoch(captureStart.presenceEpoch)
     }
@@ -1581,6 +1600,9 @@ export function RemoteEyeTrackingPage({
         return
       }
       setPendingVerification(false)
+      if (native) {
+        setShowGaze(true)
+      }
       setStep(5)
       setNotice(
         result
@@ -1850,10 +1872,35 @@ export function RemoteEyeTrackingPage({
   const signalLabel =
     observationStatus(observation?.reason) ??
     (replaying ? "Waiting for a video frame" : "Waiting for camera")
-  const pausedGazeLabel = fiveDotSetup
-    ? (observationStatus(observation?.reason) ??
-      "Waiting for fresh eye tracking")
+  const gazeButton = (
+    <button
+      type="button"
+      className={EyeButtonStyles}
+      aria-pressed={showGaze}
+      onClick={() => setShowGaze((value) => !value)}
+    >
+      {showGaze ? <EyeOff size={16} /> : <Eye size={16} />}
+      {showGaze ? "Hide gaze dot" : "Show live gaze"}
+    </button>
+  )
+  const resumeLabel =
+    native && !pendingVerification ? "Live preview" : "Resume results"
+  const localMaxAge = mode === "ir" ? GAZE_BUBBLE_MAX_AGE_MS : undefined
+  let waiting = "Waiting for fresh eye tracking"
+  if (useService) {
+    waiting = server.reading
+      ? "No gaze estimate · face the camera"
+      : "Waiting for a live prediction"
+    if (!observation) {
+      waiting = "Waiting for a camera frame"
+    }
+  }
+  let pausedGazeLabel = fiveDotSetup
+    ? (observationStatus(observation?.reason) ?? waiting)
     : "Paused"
+  if (useService && server.status !== "Connected") {
+    pausedGazeLabel = server.status
+  }
   const referenceTracking =
     mode === "ir" &&
     (observation?.pose?.kind === "eye-reference" ||
@@ -2397,7 +2444,7 @@ export function RemoteEyeTrackingPage({
                   )}
                   <IconButton
                     label={
-                      calibration ? "Resume results" : "Continue to calibration"
+                      calibration ? resumeLabel : "Continue to calibration"
                     }
                     icon={ArrowRight}
                     primary={ready}
@@ -2405,6 +2452,10 @@ export function RemoteEyeTrackingPage({
                     disabled={!ready}
                     onClick={() => {
                       if (calibration) {
+                        if (native && !pendingVerification) {
+                          setResultView("Live")
+                          setShowGaze(true)
+                        }
                         setStep(pendingVerification ? 4 : 5)
                         return
                       }
@@ -2536,6 +2587,18 @@ export function RemoteEyeTrackingPage({
                     !profiles.error)
                 }
               >
+                {account && (
+                  <p
+                    className={RemoteMutedStyles}
+                    style={{ overflowWrap: "anywhere" }}
+                  >
+                    Local profiles for <strong>{account.label}</strong>
+                    <br />
+                    {inputWidth} × {inputHeight} ·{" "}
+                    {positions[placement.position as keyof typeof positions]} ·{" "}
+                    {WEBCAM_TILTS[placement.tilt]}
+                  </p>
+                )}
                 <CalibrationProfileControls
                   controller={
                     projection?.changed
@@ -2560,7 +2623,9 @@ export function RemoteEyeTrackingPage({
                         ? "Rest your phone in the orientation you’ll use. Choose the edge with the selfie camera."
                         : "Keep the lens centered above or below the display you are looking at. Keep both eyes visible as you turn."}
                     </p>
-                    <div className="grid grid-cols-2 gap-2 [&>label]:min-w-0">
+                    <div
+                      className={`grid ${native ? "grid-cols-1" : "grid-cols-2"} gap-2 [&>label]:min-w-0`}
+                    >
                       <label className={RemoteFieldStyles}>
                         <span className={RemoteFieldLabelStyles}>
                           {positionLabel}
@@ -2766,15 +2831,25 @@ export function RemoteEyeTrackingPage({
                 <div
                   role="group"
                   aria-label="Results view"
-                  className="mb-4 grid grid-cols-3 rounded-[14px] bg-[var(--background)] p-1 text-sm"
+                  className={`mb-4 grid ${native ? "grid-cols-4" : "grid-cols-3"} rounded-[14px] bg-[var(--background)] p-1 text-sm`}
                 >
-                  {["Check", "Adjust", "Tools"].map((view) => (
+                  {[
+                    ...(native ? ["Live"] : []),
+                    "Check",
+                    "Adjust",
+                    "Tools",
+                  ].map((view) => (
                     <button
                       type="button"
                       key={view}
                       aria-pressed={view === resultView}
                       className="min-h-11 rounded-[10px] text-[var(--dim)] hover:text-[var(--ink)] aria-pressed:bg-[var(--secondary)] aria-pressed:text-[var(--ink)] aria-pressed:shadow-sm"
-                      onClick={() => setResultView(view)}
+                      onClick={() => {
+                        setResultView(view)
+                        if (view === "Live") {
+                          setShowGaze(true)
+                        }
+                      }}
                     >
                       {view}
                     </button>
@@ -2846,7 +2921,9 @@ export function RemoteEyeTrackingPage({
                     </div>
                   )}
                 <div
-                  hidden={!!point && resultView !== "Tools"}
+                  hidden={
+                    !!point && resultView !== "Tools" && resultView !== "Live"
+                  }
                   className={`remote-live-status ${RemoteLiveStatusStyles} [&[hidden]]:hidden`}
                 >
                   <span
@@ -2856,6 +2933,15 @@ export function RemoteEyeTrackingPage({
                     ? `${(point[0] * 100).toFixed(1)}%, ${(point[1] * 100).toFixed(1)}%`
                     : pausedGazeLabel}
                 </div>
+                {resultView === "Live" && (
+                  <>
+                    <p className={RemoteMutedStyles}>
+                      Live preview shows your gaze on the screen. Open Check to
+                      review your accuracy or Tools to save a profile.
+                    </p>
+                    {gazeButton}
+                  </>
+                )}
                 <div hidden={resultView !== "Check"}>
                   {suggestedShift && validation && validationSize && (
                     <button
@@ -2957,15 +3043,7 @@ export function RemoteEyeTrackingPage({
                     </>
                   )}
                   <div className={`remote-actions ${RemoteActionsStyles}`}>
-                    <button
-                      type="button"
-                      className={EyeButtonStyles}
-                      aria-pressed={showGaze}
-                      onClick={() => setShowGaze((value) => !value)}
-                    >
-                      {showGaze ? <EyeOff size={16} /> : <Eye size={16} />}
-                      {showGaze ? "Hide gaze dot" : "Show live gaze"}
-                    </button>
+                    {gazeButton}
                     {!fiveDotSetup && (
                       <>
                         <IconButton
@@ -3251,7 +3329,11 @@ export function RemoteEyeTrackingPage({
           stabilize={false}
           profile={fiveDotSetup ? "remote-webcam" : "remote-stable"}
           motion={recenterFixation ? undefined : cursorMotion}
-          maxAgeMs={mode === "ir" ? GAZE_BUBBLE_MAX_AGE_MS : undefined}
+          maxAgeMs={
+            useService
+              ? livePreviewLifetime(liveSample?.timing?.endToEndMs)
+              : localMaxAge
+          }
           point={recenterFixation?.point ?? point}
           timestamp={
             recenterFixation?.timestamp ?? liveSample?.timestamp ?? null

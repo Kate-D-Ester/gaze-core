@@ -1,3 +1,4 @@
+import { accountKey } from "./account-storage"
 import { preview } from "./preview"
 import {
   useCallback,
@@ -186,7 +187,10 @@ export function useWebcamPlacement(
   const positions = mobile ? PHONE_CAMERA_POSITIONS : WEBCAM_POSITIONS
   const suffix = mobile ? `.mobile.${phoneRotation ?? "unknown"}` : ""
   const key = cameraIdentity
-    ? `gazecore.webcam-placement.v1.${cameraIdentity}${suffix}`
+    ? accountKey(
+        `gazecore.webcam-placement.v1.${cameraIdentity}${suffix}`,
+        preview()?.account?.id
+      )
     : ""
   const saved = useMemo(() => {
     try {

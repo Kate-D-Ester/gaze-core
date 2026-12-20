@@ -1159,3 +1159,62 @@ test("diagnostics distinguish camera throughput from time spent waiting for a ne
     performance.now = original
   }
 })
+
+test("desktop uses frame notifications between batched playback statistics, with one frame in flight", async () => {
+  const { configurePreview } =
+    await import("../../apps/web/src/features/remote-eye-tracking/preview")
+  configurePreview({
+    desktop: true,
+    endpoint: "http://localhost",
+    ticket: async () => "unused",
+    clock: { request: () => 1, cancel: () => {} },
+  })
+  const f = fixture()
+  let next: VideoFrameRequestCallback | undefined
+  f.video.requestVideoFrameCallback = (cb) => {
+    next = cb
+    return 1
+  }
+  f.video.cancelVideoFrameCallback = () => {
+    next = undefined
+  }
+  f.video.getVideoPlaybackQuality = () =>
+    ({ totalVideoFrames: 8, droppedVideoFrames: 0 }) as VideoPlaybackQuality
+  const notify = (presentedFrames: number) =>
+    next?.(performance.now(), {
+      presentationTime: performance.now(),
+      mediaTime: presentedFrames / 30,
+      presentedFrames,
+    } as VideoFrameCallbackMetadata)
+  const finish = () =>
+    f.worker.onmessage?.({
+      data: {
+        type: "result",
+        observation: { timestamp: performance.now(), feature: null },
+      },
+    } as MessageEvent)
+  try {
+    const start = f.session.start("webcam")
+    f.resolve()
+    await start
+    f.ready()
+    notify(8)
+    await flush()
+    notify(9)
+    notify(10)
+    expect(f.captured()).toBe(1)
+    finish()
+    await flush()
+    expect(f.captured()).toBe(2)
+    finish()
+    f.tick()
+    expect(f.captured()).toBe(2)
+    notify(11)
+    expect(f.captured()).toBe(3)
+    f.session.stop()
+    expect(next).toBeUndefined()
+  } finally {
+    f.session.dispose()
+    configurePreview(undefined)
+  }
+})

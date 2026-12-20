@@ -1,7 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 import { screenProfileModel } from "../eye-tracking/calibration-profile-adapter"
 import {
   checkCalibrationCompatibility,
+  profileSetupDescription,
   deleteCalibrationProfile,
   readCalibrationProfiles,
   saveCalibrationProfile,
@@ -17,7 +24,8 @@ import type { CalibrationProfile } from "./calibration-profiles.types"
 export function useSavedCalibration(
   options: UseSavedCalibrationOptions
 ): ProfileControlsController {
-  const [library, setLibrary] = useState(readCalibrationProfiles)
+  const { storage } = options
+  const [library, setLibrary] = useState(() => readCalibrationProfiles(storage))
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [error, setError] = useState("")
   const [message, setMessage] = useState("")
@@ -44,46 +52,49 @@ export function useSavedCalibration(
   const profiles = library.profiles.filter(
     (profile) => profile.context.tracker === context?.tracker
   )
-  function load(id: string): void {
-    const current = callbacks.current
-    if (!current.context || !current.ready || current.disabled) {
-      return
-    }
-    try {
-      const profile = readCalibrationProfiles().profiles.find(
-        (item) => item.id === id
-      )
-      if (!profile) {
-        throw new Error("This profile is no longer available.")
+  const load = useCallback(
+    (id: string): void => {
+      const current = callbacks.current
+      if (!current.context || !current.ready || current.disabled) {
+        return
       }
-      const compatibility = checkCalibrationCompatibility(
-        profile.context,
-        current.context
-      )
-      if (!compatibility.compatible) {
-        throw new Error(compatibility.reason)
+      try {
+        const profile = readCalibrationProfiles(storage).profiles.find(
+          (item) => item.id === id
+        )
+        if (!profile) {
+          throw new Error("This profile is no longer available.")
+        }
+        const compatibility = checkCalibrationCompatibility(
+          profile.context,
+          current.context
+        )
+        if (!compatibility.compatible) {
+          throw new Error(compatibility.reason)
+        }
+        const issue = current.loadIssue?.(profile.payload)
+        if (issue) {
+          throw new Error(issue)
+        }
+        const selectedLibrary = selectCalibrationProfile(profile.id, storage)
+        current.onLoaded(
+          profile.payload,
+          profile.offset,
+          profile.alignment ?? null
+        )
+        setSelectionModel(profile.payload.model)
+        setSelectedId(profile.id)
+        setLibrary(selectedLibrary)
+        setMessage(compatibility.reason)
+        setError("")
+      } catch (cause) {
+        setError(
+          cause instanceof Error ? cause.message : "Could not load profile."
+        )
       }
-      const issue = current.loadIssue?.(profile.payload)
-      if (issue) {
-        throw new Error(issue)
-      }
-      const selectedLibrary = selectCalibrationProfile(profile.id)
-      current.onLoaded(
-        profile.payload,
-        profile.offset,
-        profile.alignment ?? null
-      )
-      setSelectionModel(profile.payload.model)
-      setSelectedId(profile.id)
-      setLibrary(selectedLibrary)
-      setMessage(compatibility.reason)
-      setError("")
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not load profile."
-      )
-    }
-  }
+    },
+    [storage]
+  )
   useEffect(() => {
     if (!ready && !payload) {
       restoredContext.current = ""
@@ -137,7 +148,7 @@ export function useSavedCalibration(
         compatible.at(-1)!
       setMessage(current.loadIssue?.(previous.payload) ?? "")
     }
-  }, [canLoad, contextKey, library])
+  }, [canLoad, contextKey, library, load])
   function save(name: string, profileId?: string): boolean {
     if (!canSave || !payload || !context) {
       return false
@@ -156,9 +167,9 @@ export function useSavedCalibration(
         offset: options.offset,
         alignment: options.alignment ?? null,
       }
-      saveCalibrationProfile(profile)
+      saveCalibrationProfile(profile, storage)
       setSelectedId(profile.id)
-      setLibrary(readCalibrationProfiles())
+      setLibrary(readCalibrationProfiles(storage))
       setError("")
       setMessage("Saved on this device")
       return true
@@ -174,8 +185,8 @@ export function useSavedCalibration(
       return
     }
     try {
-      deleteCalibrationProfile(selectedId)
-      setLibrary(readCalibrationProfiles())
+      deleteCalibrationProfile(selectedId, storage)
+      setLibrary(readCalibrationProfiles(storage))
       setSelectedId(null)
       setMessage("Profile removed · current calibration kept")
       setError("")
@@ -186,7 +197,13 @@ export function useSavedCalibration(
     }
   }
   return {
-    profiles,
+    profiles: storage
+      ? profiles.map(({ id, name, context }) => ({
+          id,
+          name,
+          description: profileSetupDescription(context),
+        }))
+      : profiles,
     selectedId,
     error,
     message,

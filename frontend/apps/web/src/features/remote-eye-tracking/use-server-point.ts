@@ -7,6 +7,14 @@ import type {
 import type { ServerReading, ServerFrame } from "./preview.types"
 import { AuthorizationError, preview, measurement, training } from "./preview"
 
+// Give a slow detector time to replace its last point, bounded by source age.
+// This allowance only affects display. It never changes the measurement time.
+export function livePreviewLifetime(endToEndMs?: number) {
+  return endToEndMs !== undefined && Number.isFinite(endToEndMs)
+    ? Math.min(750, Math.max(350, endToEndMs + 300))
+    : 350
+}
+
 export function useServerPoint(
   model: RemoteCalibration | null,
   samples: CalibrationSample[],
@@ -32,6 +40,10 @@ export function useServerPoint(
     let pending: ServerFrame | null = null
     let latest: ServerFrame | null = null
     let delay = 500
+    function queue(value: ServerFrame | null) {
+      latest = value
+    }
+    send.current = queue
     function disconnect() {
       if (stopped) {
         return
@@ -43,7 +55,7 @@ export function useServerPoint(
       }
       pending = null
       latest = null
-      send.current = null
+      send.current = queue
       clearTimeout(watchdog)
       clearTimeout(expiry)
       setReading(null)
@@ -84,6 +96,8 @@ export function useServerPoint(
         if (stopped) {
           return
         }
+        setReading(null)
+        setStatus("Connecting")
         const ws = new WebSocket(url)
         socket = ws
         watchdog = setTimeout(disconnect, 10000)
@@ -131,6 +145,13 @@ export function useServerPoint(
             clearTimeout(watchdog)
             setStatus("Connected")
             send.current = submit
+            if (latest) {
+              const frame = latest
+              latest = null
+              if (performance.now() - frame.observation.timestamp < 350) {
+                submit(frame)
+              }
+            }
             return
           }
           if (
@@ -144,7 +165,9 @@ export function useServerPoint(
           pending = null
           clearTimeout(watchdog)
           clearTimeout(expiry)
-          const remaining = 350 - (performance.now() - sample.timestamp)
+          const remaining =
+            livePreviewLifetime(sample.timing?.endToEndMs) -
+            (performance.now() - sample.timestamp)
           if (remaining > 0) {
             setReading({
               model: model!,
@@ -186,7 +209,7 @@ export function useServerPoint(
   }, [model, samples])
   useEffect(() => {
     send.current?.(observation ? { observation, epoch } : null)
-  }, [observation, epoch])
+  }, [model, samples, observation, epoch])
   const current =
     reading?.model === model &&
     reading?.epoch === epoch &&

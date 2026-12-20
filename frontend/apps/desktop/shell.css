@@ -407,3 +407,5 @@
     padding-block-end: 10px;
   }
 }
+
+.account-label {overflow-wrap:anywhere; font-size:0.875rem;}

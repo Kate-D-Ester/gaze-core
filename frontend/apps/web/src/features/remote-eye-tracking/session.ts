@@ -138,6 +138,7 @@ export class RemoteSession {
   private stream: MediaStream | null = null
   private worker: Worker | null = null
   private frameId = 0
+  private videoCallback?: number
   private onWorkerIdle?: () => void
   private busy = false
   private modelReady = false
@@ -360,6 +361,10 @@ export class RemoteSession {
     this.liveWebcam = false
     this.lastWebcamFaceAt = null
     this.onWorkerIdle = undefined
+    if (this.videoCallback !== undefined) {
+      this.video.cancelVideoFrameCallback?.(this.videoCallback)
+      this.videoCallback = undefined
+    }
     this.env.cancelFrame(this.frameId)
     if (this.initTimer) {
       clearTimeout(this.initTimer)
@@ -435,6 +440,9 @@ export class RemoteSession {
     }
     const first = results[0]!
     const seconds = (now - first.time) / 1000
+    if (preview()?.desktop && seconds < 0.5) {
+      return { fps: 0, inputFps: undefined }
+    }
     return {
       fps: seconds > 0 ? (results.length - 1) / seconds : 0,
       inputFps:
@@ -589,12 +597,15 @@ export class RemoteSession {
           { once: true }
         )
       }
-      await restoreCameraResolution(cameraTrack)
+      await restoreCameraResolution(cameraTrack, preview()?.account?.id)
       if (generation !== this.generation) {
         return
       }
       this.update({
-        cameraDeviceId: cameraTrack.getSettings?.().deviceId ?? deviceId ?? "",
+        cameraDeviceId:
+          cameraTrack.getSettings?.().deviceId ||
+          deviceId ||
+          (cameraTrack.label ? "camera-label:" + cameraTrack.label : ""),
         cameraTrack,
       })
       this.video.srcObject = stream
@@ -851,13 +862,58 @@ export class RemoteSession {
         void this.sendFrame(generation, timestamp, mediaTime)
       }
     }
-    // Desktop polls even when hidden. A new frame may already be waiting when the
-    // worker returns. Only a displayed-frame counter can prove it is new here.
+    // WebKit may report playback statistics in batches. Prefer presentation
+    // notifications while available, and poll only when they stop (e.g. hidden).
+    let presented: VideoFrameCallbackMetadata | undefined
+    let notifiedAt = -Infinity
+    const takeCameraFrame = (requireCounter: boolean) => {
+      if (performance.now() - notifiedAt < 150) {
+        if (presented && !this.busy) {
+          const latest = presented
+          presented = undefined
+          readFrame(latest)
+        }
+        return
+      }
+      presented = undefined
+      readFrame(undefined, requireCounter)
+    }
     if (this.liveWebcam && preview()?.clock && !preview()?.phone) {
-      this.onWorkerIdle = () => readFrame(undefined, true)
+      this.onWorkerIdle = () => takeCameraFrame(true)
+      if (typeof this.video.requestVideoFrameCallback === "function") {
+        notifiedAt = performance.now()
+        const onPresented: VideoFrameRequestCallback = (_now, metadata) => {
+          if (generation !== this.generation) {
+            return
+          }
+          this.videoCallback = this.video.requestVideoFrameCallback(onPresented)
+          notifiedAt = performance.now()
+          // A callback may lack a usable capture clock on embedded WebKit.
+          // Use presentation time when the source clock is from another epoch.
+          const sourceTime = videoFrameTimestamp(metadata, notifiedAt)
+          presented =
+            sourceTime !== null && sourceTime > 0
+              ? metadata
+              : {
+                  ...metadata,
+                  captureTime: undefined,
+                  presentationTime:
+                    metadata.presentationTime > 0 &&
+                    metadata.presentationTime <= notifiedAt
+                      ? metadata.presentationTime
+                      : notifiedAt,
+                }
+          takeCameraFrame(true)
+        }
+        this.videoCallback = this.video.requestVideoFrameCallback(onPresented)
+      }
     }
     const tick = (_now?: number, metadata?: VideoFrameCallbackMetadata) => {
-      readFrame(metadata)
+      if (this.videoCallback !== undefined) {
+        takeCameraFrame(false)
+      } else {
+        readFrame(metadata)
+      }
       if (generation === this.generation) {
         this.frameId = this.env.requestFrame(tick)
       }

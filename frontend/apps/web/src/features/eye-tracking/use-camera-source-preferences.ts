@@ -1,3 +1,4 @@
+import { accountKey } from "../remote-eye-tracking/account-storage"
 import { useEffect, useMemo, useState } from "react"
 import type {
   CameraSourceKind,
@@ -60,9 +61,10 @@ function readCameraSourcePreferences(
 }
 export function useCameraSourcePreferences(
   role: CameraSourceRole = "eye",
-  source?: CameraSourceSnapshot | null
+  source?: CameraSourceSnapshot | null,
+  accountId?: string
 ): CameraSourcePreferenceController {
-  const key = `gazecore.${role}-camera.source.v1`
+  const key = accountKey(`gazecore.${role}-camera.source.v1`, accountId)
   const saved = useMemo(() => {
     // Scene and screen formerly shared one eye-camera preference.
     const fallbackKey =

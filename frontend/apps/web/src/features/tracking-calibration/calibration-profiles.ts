@@ -258,11 +258,17 @@ export function selectCalibrationProfile(
   writeLibrary(selected, store)
   return selected
 }
-export function deleteCalibrationProfile(id: string): void {
-  const library = readCalibrationProfiles()
+export function deleteCalibrationProfile(
+  id: string,
+  storage?: ProfileWriteStorage
+): void {
+  const library = readCalibrationProfiles(storage)
   const profiles = library.profiles.filter((profile) => profile.id !== id)
   const selectedId = library.selectedId === id ? null : library.selectedId
-  writeLibrary({ ...library, profiles, selectedId }, window.localStorage)
+  writeLibrary(
+    { ...library, profiles, selectedId },
+    storage ?? window.localStorage
+  )
 }
 // Browser layout rounding can move the viewport edge by one CSS pixel.
 export function viewportMatches(
@@ -333,6 +339,26 @@ function readRgbSetup(key: string) {
   } catch {
     return null
   }
+}
+
+export function profileSetupDescription(context: CalibrationContext) {
+  if (context.tracker !== "webcam" && context.tracker !== "mobile") {
+    return
+  }
+  const setup = readRgbSetup(context.setupKey)
+  if (!setup) {
+    return
+  }
+  const position =
+    context.tracker === "webcam" &&
+    Object.hasOwn(WEBCAM_POSITIONS, setup.position)
+      ? WEBCAM_POSITIONS[setup.position as keyof typeof WEBCAM_POSITIONS]
+      : PHONE_CAMERA_POSITIONS[setup.position]
+  return [
+    context.width + " × " + context.height,
+    position,
+    WEBCAM_TILTS[setup.tilt],
+  ].join(" · ")
 }
 
 function setupMismatchReason(

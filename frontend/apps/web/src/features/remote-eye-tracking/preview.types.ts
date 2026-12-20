@@ -8,10 +8,12 @@ export type PreviewOutput = {
   quality: number
   timestamp: number
 }
+export type PreviewAccount = { id: string; label: string }
 export type PreviewRuntime = (
   | { desktop: true; ticket: () => Promise<string>; endpoint: string }
   | { desktop: false; ticket?: () => Promise<string>; endpoint?: string }
 ) & {
+  account?: PreviewAccount
   phone?: "android" | "ios"
   onStop?: () => void
   unauthorized?: () => void

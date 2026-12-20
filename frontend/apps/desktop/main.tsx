@@ -17,6 +17,7 @@ import {
   configurePreview,
   preview,
   trackingTicket,
+  trackingAccount,
 } from "@/features/remote-eye-tracking/preview"
 import { startUpdates, trackingBusy } from "./updates"
 import "@workspace/ui/globals.css"
@@ -155,9 +156,13 @@ function App() {
     stageTo("welcome")
     fail(message)
   }
-  function configure(secret: string) {
+  function configure(
+    secret: string,
+    account: Awaited<ReturnType<typeof trackingAccount>>
+  ) {
     configurePreview({
       desktop: true,
+      account,
       phone,
       onStop: () => stopCamera(false),
       clock:
@@ -193,10 +198,10 @@ function App() {
           await openDevice(code)
         }
       )
-      await trackingTicket(endpoint, secret)
+      const account = await trackingAccount(endpoint, secret)
       if (attempt.signal.aborted) return
       session.current = secret
-      configure(secret)
+      configure(secret, account)
     } catch (error) {
       if (!attempt.signal.aborted)
         fail(
@@ -236,9 +241,9 @@ function App() {
         secret = response.headers.get("set-auth-token") || ""
         if (!response.ok || !secret) throw Error()
       }
-      await trackingTicket(endpoint, secret)
+      const account = await trackingAccount(endpoint, secret)
       session.current = stage === "key" ? null : secret
-      configure(secret)
+      configure(secret, account)
     } catch (error) {
       fail(
         error instanceof AuthorizationError
@@ -284,6 +289,9 @@ function App() {
               </button>
               {sdk && (
                 <Controls close={() => showSdk(false)}>
+                  <div className="account-label">
+                    Signed in as <strong>{preview()?.account?.label}</strong>
+                  </div>
                   <p>
                     Video stays on this device. GazeCore uses measurements to
                     calculate gaze coordinates.

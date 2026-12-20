@@ -176,6 +176,8 @@ function hasValidWebcamFixations(model: Record<string, unknown>): boolean {
   ) {
     return false
   }
+  // Engines can round Math.hypot differently at the exact half-distance limit.
+  const roundingAllowance = 1 + 4 * Number.EPSILON
   return anchors.every((a, i) =>
     anchors.every(
       (b, j) =>
@@ -184,7 +186,8 @@ function hasValidWebcamFixations(model: Record<string, unknown>): boolean {
           Math.min(
             pointDistance(a.target, b.target),
             pointDistance(a.cue, b.cue)
-          )
+          ) *
+            roundingAllowance
     )
   )
 }

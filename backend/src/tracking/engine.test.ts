@@ -102,10 +102,21 @@ test("pixels and embeddings cannot enter the tracking protocol", () => {
 });
 test("real loopback WebSocket, one-use ticket, fit and live prediction", async () => {
   const app = trackingRoutes(async (headers) =>
-    headers.get("authorization") === "Bearer fixture" ? async () => true : null,
+    headers.get("authorization") === "Bearer fixture"
+      ? { check: async () => true, account: { id: "account-a", label: "Ada" } }
+      : null,
   ).listen({ hostname: "127.0.0.1", port: 0 });
   const url = "127.0.0.1:" + app.server!.port + "/api/tracking/";
   try {
+    const accountUrl = "http://" + url + "account";
+    expect((await fetch(accountUrl)).status).toBe(401);
+    const identity = await fetch(accountUrl, {
+      headers: { Authorization: "Bearer fixture" },
+    });
+    expect(identity.headers.get("cache-control")).toBe("no-store");
+    expect(await identity.json()).toEqual({
+      account: { id: "account-a", label: "Ada" },
+    });
     const issue = (origin: string) =>
       fetch("http://" + url + "ticket", {
         method: "POST",
@@ -161,7 +172,13 @@ test("mobile calibration supports five targets and restores the same predictions
 for (const channel of ["stream", "relay"]) {
   test(channel + " closes an active socket after revocation", async () => {
     let valid = true;
-    const app = trackingRoutes(async () => async () => valid, 25).listen({
+    const app = trackingRoutes(
+      async () => ({
+        check: async () => valid,
+        account: { id: "account-b", label: "B" },
+      }),
+      25,
+    ).listen({
       hostname: "127.0.0.1",
       port: 0,
     });

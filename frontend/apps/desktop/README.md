@@ -28,13 +28,18 @@ The transparent overlay follows one display and passes clicks through. A visual 
 
 Use **Controls → Local SDK access** to generate a temporary code for a trusted program on this computer. Run `uv run --no-project sdk/gazecore.py` from the repository root and enter the code. Never share it or save it with a recording. A dashboard API key grants backend access independently of this local consent.
 
+## Live preview
+
+After calibration and the accuracy check, **Results → Live** shows the camera and screen-relative coordinates. **Show live gaze** turns the dot back on. Choose **Check** for the previous accuracy map. From Camera, **Live preview** reopens an active calibration. **Controls → Floating bubble** also shows the estimate over other applications.
+
 ## Performance and storage
 
 Open **Tracking FPS** above the preview to see the time spent waiting between frames, capturing a frame, and running each model. **Video input** appears when the webview reports a displayed-frame counter. It measures the rate reaching the preview, which can differ from the camera setting. Tracking FPS counts completed analyses, including frames where the eyes were lost. Only valid gaze points reach the bubble.
 
-- Ordinary tracking processes camera frames locally. The tracking connection starts when a calibration is available. Preview sends numerical eye and head measurements plus calibration samples or a fitted model to the local backend. The backend drops its in-memory prediction state when the connection closes. The local PostgreSQL database keeps account, session, device authorization and API key records.
-- Camera preferences and explicitly saved calibration profiles use local storage. Compatible profiles may load automatically. Use **Delete calibration profile** to remove a saved profile.
-- A recording made with the heatmap tool saves timestamped points and a background image in the local IndexedDB history. Saved profiles and heatmaps belong to this app's local webview storage. Signing out leaves them accessible to other people using the same OS account.
+- The camera and image processing run on the device. With a calibration available, the app requests a single-use ticket and opens a WebSocket to /api/tracking/stream. This Preview uses localhost on port 4000. An HTTPS deployment uses WSS. The app sends numerical measurements such as iris positions, head pose and gaze direction. It sends calibration samples with targets or a fitted model. The server returns gaze coordinates.
+- The server keeps a fitted model, including calibration pose samples, in memory for each connection. It can hold the last two-eye reading to smooth a switch to one eye for up to half a second. The prediction service removes its state on disconnect. It does not write a tracking history to PostgreSQL. Authentication records such as accounts, sessions and API keys persist independently.
+- **Controls** identifies the signed-in account or API key. The app remembers camera choice, supported resolution and frame rate, mount position and tilt locally. Choose **Results → Tools → Save calibration profile** to save a named calibration. A compatible profile can reload automatically. Select **Delete calibration profile** to remove one.
+- The heatmap recorder stores timestamped coordinates and an optional background image in IndexedDB. Profiles, camera preferences and remote heatmaps are separated by account on each device. Signing out leaves the files on disk. This is application-level separation without encryption or cloud sync. Unassigned data from older versions is left untouched. The first time you use a signed-in account, you may need to select the camera setup and calibrate again.
 - **Record session** and **Record calibration for download** can include silent webcam video, measurements and targets. Downloading the ZIP creates a separate file that stays on disk until you delete it.
 - SDK sharing is optional. An authorized reader can store its own copy of the coordinates. Revocation stops future access.
 
