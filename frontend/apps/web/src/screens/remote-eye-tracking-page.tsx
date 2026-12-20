@@ -453,8 +453,8 @@ export function RemoteEyeTrackingPage({
   const frame = useDesktopFrame(mode === "webcam" && !!calibration)
   const desktop = mode === "webcam" && calibration ? anchor : null
   const projection = useMemo(
-    () => desktopProjection(desktop, frame),
-    [desktop, frame]
+    () => desktopProjection(desktop, frame, native),
+    [desktop, frame, native]
   )
   const [checkedProjection, setCheckedProjection] = useState("")
   const projectionKey = useMemo(
@@ -729,6 +729,7 @@ export function RemoteEyeTrackingPage({
       setValidationSamples([])
       setValidation(null)
       setViewport(loadedViewport)
+      preview()?.captureDisplay?.()
       setAnchor(desktopFrame())
       setCheckedProjection("")
       if (native) {
@@ -786,8 +787,8 @@ export function RemoteEyeTrackingPage({
   )
   const cursorMotion = useMemo(
     () =>
-      mode === "webcam" && observation ? webcamMotion(observation) : undefined,
-    [mode, observation]
+      mode === "webcam" && liveSample ? webcamMotion(liveSample) : undefined,
+    [mode, liveSample]
   )
   const localMappedPoint = useMemo(
     () =>
@@ -797,14 +798,14 @@ export function RemoteEyeTrackingPage({
   const mappedPoint = useService
     ? (server.reading?.point ?? null)
     : localMappedPoint
-  const projectedPoint = remoteTrackingPoint(
+  const calibratedPoint = remoteTrackingPoint(
     mappedPoint,
     alignment,
     offset,
     activeCalibration,
-    liveSample,
-    projection
+    liveSample
   )
+  const projectedPoint = projectViewport(calibratedPoint, projection)
   const point =
     projection?.changed &&
     projectedPoint?.some((value) => value < 0 || value > 1)
@@ -822,7 +823,8 @@ export function RemoteEyeTrackingPage({
       !!capture ||
       recording.status === "recording",
     liveSample,
-    projectedPoint
+    native ? calibratedPoint : projectedPoint,
+    cursorMotion
   )
   const localOffset = useMemo<Point>(
     () =>
@@ -952,7 +954,7 @@ export function RemoteEyeTrackingPage({
         !calibration ||
         capture ||
         (desktop
-          ? desktopProjection(desktop, desktopFrame())
+          ? desktopProjection(desktop, desktopFrame(), native)
           : viewportMatches(
               viewport,
               current,
@@ -966,7 +968,10 @@ export function RemoteEyeTrackingPage({
         return
       }
       resizeTimer = window.setTimeout(() => {
-        if (!document.hidden && !desktopProjection(desktop, desktopFrame())) {
+        if (
+          !document.hidden &&
+          !desktopProjection(desktop, desktopFrame(), native)
+        ) {
           invalidateCalibration(viewportMismatchReason(viewport, current))
         }
       }, 800)
@@ -1002,6 +1007,7 @@ export function RemoteEyeTrackingPage({
     fiveDotSetup,
     viewport,
     desktop,
+    native,
     frame,
     invalidateCalibration,
     stopRecording,
@@ -1654,6 +1660,7 @@ export function RemoteEyeTrackingPage({
     setSamples(result.samples)
     setValidationSamples([])
     setViewport(result.viewport)
+    preview()?.captureDisplay?.()
     setAnchor(desktopFrame())
     setCheckedProjection("")
     setValidationOffset([0, 0])

@@ -24,10 +24,15 @@ export async function openDevice(code: string) {
 }
 export async function output(sample: PreviewOutput) {
   if (phone) {
-    if (phone === "android") mobileEvent("sample", sample)
-    return sample.point
+    const { point, quality, timestamp } = sample
+    if (phone === "android")
+      mobileEvent("sample", { point, quality, timestamp })
+    return { point, desktopPixels: null }
   }
-  return invoke<PreviewOutput["point"]>("publish", sample)
+  return invoke<{
+    point: PreviewOutput["point"]
+    desktopPixels: PreviewOutput["point"]
+  }>("publish", sample)
 }
 
 // Android suspends animation callbacks when the Activity is behind another app.

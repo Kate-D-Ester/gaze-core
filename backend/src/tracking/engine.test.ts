@@ -178,15 +178,22 @@ for (const channel of ["stream", "relay"]) {
         account: { id: "account-b", label: "B" },
       }),
       25,
+      async () => [{ id: "fixture", name: "Test" }],
     ).listen({
       hostname: "127.0.0.1",
       port: 0,
     });
     try {
       const host = "127.0.0.1:" + app.server!.port + "/api/tracking/";
-      const response = await fetch("http://" + host + "ticket", {
-        method: "POST",
-      });
+      const response = await fetch(
+        "http://" +
+          host +
+          "ticket" +
+          (channel === "relay" ? "?publishTo=fixture" : ""),
+        {
+          method: "POST",
+        },
+      );
       const { ticket } = await response.json();
       const result = await new Promise<number>((resolve, reject) => {
         const socket = new WebSocket("ws://" + host + channel);
@@ -210,3 +217,36 @@ for (const channel of ["stream", "relay"]) {
     }
   });
 }
+
+test("sharing authorization limits keys to the verified account and the current key", async () => {
+  const app = trackingRoutes(
+    async (headers) => ({
+      account: { id: "alice", label: "A" },
+      check: async () => true,
+      keyId: headers.get("authorization") === "key" ? "a" : undefined,
+    }),
+    1000,
+    async (access, id) =>
+      ["a", "b"].filter((k) => !id || k === id).map((id) => ({ id, name: id })),
+  ).listen({ hostname: "127.0.0.1", port: 0 });
+  try {
+    const url =
+      "http://127.0.0.1:" +
+      app.server!.port +
+      "/api/tracking/ticket?publishTo=";
+    for (const [credential, key, expected] of [
+      ["session", "foreign", 403],
+      ["key", "b", 403],
+      ["key", "a", 200],
+      ["session", "b", 200],
+    ] as const) {
+      const response = await fetch(url + key, {
+        method: "POST",
+        headers: { authorization: credential },
+      });
+      expect(response.status).toBe(expected);
+    }
+  } finally {
+    await app.stop(true);
+  }
+});

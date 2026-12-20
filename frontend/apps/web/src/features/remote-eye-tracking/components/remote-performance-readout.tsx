@@ -31,7 +31,7 @@ export function RemotePerformanceReadout({
         <span
           className={`status-light ${StatusLightStyles} ${ready ? "on" : ""}`}
         />
-        {ready ? `Tracking ${fps.toFixed(0)} FPS` : status}
+        {ready && fps > 0 ? `Tracking ${fps.toFixed(1)} FPS` : status}
       </summary>
       <div className={RemoteHelpBodyStyles}>
         {remotePerformanceText(observation)}

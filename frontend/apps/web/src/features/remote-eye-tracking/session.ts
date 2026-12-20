@@ -51,6 +51,7 @@ function cameraDevices(): MediaDevices {
 export function browserEnvironment(
   video: HTMLVideoElement
 ): SessionEnvironment {
+  const clock = preview()?.clock
   return {
     getStream: async (constraints) => {
       const devices = cameraDevices()
@@ -82,7 +83,6 @@ export function browserEnvironment(
     createObjectURL: (file) => URL.createObjectURL(file),
     revokeObjectURL: (url) => URL.revokeObjectURL(url),
     requestFrame: (callback) => {
-      const clock = preview()?.clock
       if (clock) {
         return clock.request(() => callback(performance.now()))
       }
@@ -91,7 +91,6 @@ export function browserEnvironment(
         : requestAnimationFrame(callback)
     },
     cancelFrame: (id) => {
-      const clock = preview()?.clock
       if (clock) {
         clock.cancel(id)
         return
@@ -440,7 +439,12 @@ export class RemoteSession {
     }
     const first = results[0]!
     const seconds = (now - first.time) / 1000
-    if (preview()?.desktop && seconds < 0.5) {
+    if (
+      seconds < 0.5 &&
+      this.liveWebcam &&
+      (preview()?.desktop ||
+        typeof this.video.requestVideoFrameCallback === "function")
+    ) {
       return { fps: 0, inputFps: undefined }
     }
     return {
@@ -878,8 +882,16 @@ export class RemoteSession {
       presented = undefined
       readFrame(undefined, requireCounter)
     }
-    if (this.liveWebcam && preview()?.clock && !preview()?.phone) {
-      this.onWorkerIdle = () => takeCameraFrame(true)
+    const desktopClock =
+      this.liveWebcam && preview()?.clock && !preview()?.phone
+    if (this.liveWebcam) {
+      this.onWorkerIdle = () => {
+        if (desktopClock || presented) {
+          takeCameraFrame(true)
+        }
+      }
+    }
+    if (desktopClock) {
       if (typeof this.video.requestVideoFrameCallback === "function") {
         notifiedAt = performance.now()
         const onPresented: VideoFrameRequestCallback = (_now, metadata) => {
@@ -909,7 +921,16 @@ export class RemoteSession {
       }
     }
     const tick = (_now?: number, metadata?: VideoFrameCallbackMetadata) => {
-      if (this.videoCallback !== undefined) {
+      if (generation !== this.generation) {
+        return
+      }
+      if (this.liveWebcam && metadata) {
+        // Retain the newest presentation during inference on the web too.
+        // Do not wait for another exposure after the worker becomes free.
+        presented = metadata
+        notifiedAt = performance.now()
+        takeCameraFrame(true)
+      } else if (this.videoCallback !== undefined) {
         takeCameraFrame(false)
       } else {
         readFrame(metadata)

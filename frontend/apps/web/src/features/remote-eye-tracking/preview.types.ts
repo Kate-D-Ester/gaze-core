@@ -5,14 +5,22 @@ import type {
 } from "./remote-eye-tracking.types"
 export type PreviewOutput = {
   point: Point | null
+  motion?: import("../gaze-bubble/adaptive-gaze-filter.types").GazeMotion
   quality: number
   timestamp: number
 }
+export type ApiKeyChoice = { id: string; name: string | null }
 export type PreviewAccount = { id: string; label: string }
 export type PreviewRuntime = (
-  | { desktop: true; ticket: () => Promise<string>; endpoint: string }
+  | {
+      desktop: true
+      ticket: (publishTo?: string) => Promise<string>
+      endpoint: string
+    }
   | { desktop: false; ticket?: () => Promise<string>; endpoint?: string }
 ) & {
+  captureDisplay?: () => void
+  keys?: () => Promise<ApiKeyChoice[]>
   account?: PreviewAccount
   phone?: "android" | "ios"
   onStop?: () => void

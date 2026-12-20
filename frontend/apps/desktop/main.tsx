@@ -1,8 +1,9 @@
 import { androidClock, phone, mobileEvent, openDevice, output } from "./native"
 import { SlidersHorizontal, Eye, LogOut, VideoOff } from "lucide-react"
 import { StudioLandscape } from "@/features/remote-eye-tracking/components/remote-mode-picker"
-import { AccessCode, Controls } from "./Controls"
-import { Sharing } from "./share"
+import { SdkControls } from "./SdkControls"
+import { Controls } from "./Controls"
+import { Sharing, type Grant } from "./share"
 import { googleSignIn } from "./device"
 import { frameClock } from "./clock"
 import { createRoot } from "react-dom/client"
@@ -17,6 +18,7 @@ import {
   configurePreview,
   preview,
   trackingTicket,
+  trackingKeys,
   trackingAccount,
 } from "@/features/remote-eye-tracking/preview"
 import { startUpdates, trackingBusy } from "./updates"
@@ -28,21 +30,21 @@ const title =
   import.meta.env.VITE_CHANNEL === "stable" ? "GazeCore" : "GazeCore Preview"
 function App() {
   const [sharing] = useState(() => new Sharing())
-  const [shareCode, setShareCode] = useState("")
+  const [grant, setGrant] = useState<Grant | null>(null)
   const [permitted, setPermitted] = useState(false)
   const [overlay, setOverlay] = useState(false)
-  const updateShare = (code: string) => {
-    setShareCode(code)
-    if (!phone) void invoke("set_sharing", { enabled: !!code })
+  const updateShare = (next: Grant | null) => {
+    setGrant(next)
+    if (!phone) void invoke("set_sharing", { enabled: !!next })
   }
   const stopShare = () => {
     sharing.stop()
-    updateShare("")
+    updateShare(null)
   }
   const [generation, reset] = useState(0)
   const [busy, setBusy] = useState(false)
   const [changing, setChanging] = useState(false)
-  const [accessPending, setAccessPending] = useState(false)
+
   const authGeneration = useRef(0)
   const stopCamera = (resetTracker = true) => {
     authGeneration.current++
@@ -50,16 +52,13 @@ function App() {
     setOverlay(false)
     if (phone) mobileEvent("stop")
     else {
-      void invoke("sdk_access", { enabled: false }).catch(() =>
-        report("Could not revoke local access. Quit Preview to stop sharing.")
-      )
       void invoke("desktop_bubble", { enabled: false }).catch(() =>
         report("Could not close overlay")
       )
     }
     if (resetTracker) reset((n) => n + 1)
     setBusy(false)
-    setToken("")
+
     showSdk(false)
     trackingBusy(false)
     void output({ point: null, timestamp: 0, quality: 0 })
@@ -71,7 +70,7 @@ function App() {
   const [error, fail] = useState("")
   const [pending, setPending] = useState(false)
   const [sdk, showSdk] = useState(false)
-  const [token, setToken] = useState("")
+
   const [update, report] = useState("")
   useEffect(() => {
     if (phone) {
@@ -118,19 +117,6 @@ function App() {
       setChanging(false)
     }
   }
-  async function access(enabled: boolean) {
-    const generation = authGeneration.current
-    setAccessPending(true)
-    try {
-      const value = await invoke<string>("sdk_access", { enabled })
-      if (generation === authGeneration.current) setToken(value)
-      else if (enabled) await invoke("sdk_access", { enabled: false })
-    } catch {
-      report("SDK service unavailable. Please retry.")
-    } finally {
-      setAccessPending(false)
-    }
-  }
   function signOut(message = "") {
     const bearer = session.current
     session.current = null
@@ -165,18 +151,31 @@ function App() {
       account,
       phone,
       onStop: () => stopCamera(false),
+      captureDisplay: phone
+        ? undefined
+        : () => {
+            void invoke("capture_display").catch(() =>
+              report(
+                "Display unavailable. Recalibrate on the selected monitor."
+              )
+            )
+          },
       clock:
         phone === "android" ? androidClock() : phone ? undefined : frameClock(),
       endpoint,
-      ticket: () => trackingTicket(endpoint, secret),
+      keys: () => trackingKeys(endpoint, secret),
+      ticket: (publishTo) => trackingTicket(endpoint, secret, publishTo),
       unauthorized: () => signOut("Your session expired. Sign in again."),
       busy: (active) => {
         trackingBusy(active)
         setBusy(active)
       },
       publish: (sample) => {
+        const sink = sharing.sink()
         void output(sample)
-          .then((point) => sharing.send({ ...sample, point }))
+          .then((result) => {
+            if (result) sink?.(sample, result)
+          })
           .catch(() => report("Gaze output unavailable"))
       },
     })
@@ -254,7 +253,7 @@ function App() {
       setPending(false)
     }
   }
-  const shared = !!(token || shareCode)
+  const shared = !!grant
   return (
     <>
       {stage === "tracker" ? (
@@ -317,65 +316,24 @@ function App() {
                       </button>
                     </div>
                   )}
-                  {!phone && (
-                    <>
-                      <div className="control-row">
-                        <div>
-                          <strong>Local SDK access</strong>
-                          <p>
-                            Give a trusted app on this computer access to live
-                            gaze.
-                          </p>
-                        </div>
-                        <button
-                          disabled={accessPending}
-                          onClick={() => access(!token)}
-                        >
-                          {token ? "Revoke" : "Get code"}
-                        </button>
-                      </div>
-                      {token && (
-                        <AccessCode
-                          key={token}
-                          value={token}
-                          label="local code"
-                        />
-                      )}
-                    </>
-                  )}
-                  <div className="control-row">
-                    <div>
-                      <strong>Share across devices</strong>
-                      <p>
-                        A signed-in reader with your code can receive gaze for
-                        up to 15 minutes.
-                      </p>
-                    </div>
-                    <button
-                      disabled={shareCode === "Connecting…"}
-                      onClick={() => {
-                        if (shareCode) return stopShare()
-                        setShareCode("Connecting…")
-                        void sharing.start(updateShare).catch(() => {
-                          updateShare("")
-                          report("Could not start sharing")
+                  <SdkControls
+                    grant={grant}
+                    stop={stopShare}
+                    start={(selection) => {
+                      updateShare({ ...selection, connecting: true })
+                      void sharing
+                        .start(selection, (value, issue) => {
+                          updateShare(value)
+                          report(issue ?? "")
                         })
-                      }}
-                    >
-                      {shareCode === "Connecting…"
-                        ? shareCode
-                        : shareCode
-                          ? "Stop sharing"
-                          : "Share"}
-                    </button>
-                  </div>
-                  {shareCode && shareCode !== "Connecting…" && (
-                    <AccessCode
-                      key={shareCode}
-                      value={shareCode}
-                      label="sharing code"
-                    />
-                  )}
+                        .catch(() => {
+                          updateShare(null)
+                          report(
+                            "Could not share. Refresh your API keys and try again."
+                          )
+                        })
+                    }}
+                  />
                   <footer>
                     {busy && (
                       <button onClick={() => stopCamera()}>

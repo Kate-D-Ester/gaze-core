@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "gazecore-preview"
-version = "0.1.8"
+version = "0.1.10"
 dependencies = [
  "objc2",
  "objc2-foundation",
@@ -1100,7 +1100,6 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-updater",
  "tokio",
- "uuid",
 ]
 
 [[package]]

@@ -67,7 +67,8 @@ export function desktopFrame(): DesktopFrame | null {
 
 export function desktopProjection(
   anchor: DesktopFrame | null,
-  current: DesktopFrame | null
+  current: DesktopFrame | null,
+  allowDisjoint = false
 ): ViewportProjection | null {
   if (
     !anchor ||
@@ -81,10 +82,11 @@ export function desktopProjection(
   const dx = anchor.left - current.left
   const dy = anchor.top - current.top
   if (
-    dx >= current.width ||
-    dx <= -anchor.width ||
-    dy >= current.height ||
-    dy <= -anchor.height
+    !allowDisjoint &&
+    (dx >= current.width ||
+      dx <= -anchor.width ||
+      dy >= current.height ||
+      dy <= -anchor.height)
   ) {
     return null
   }

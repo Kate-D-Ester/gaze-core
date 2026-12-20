@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react"
-import { Check, Copy, Eye, EyeOff, X } from "lucide-react"
+import { useEffect, useRef, type ReactNode } from "react"
+import { X } from "lucide-react"
 
 export function Controls({
   close,
@@ -39,40 +39,5 @@ export function Controls({
         {children}
       </section>
     </dialog>
-  )
-}
-
-export function AccessCode({ value, label }: { value: string; label: string }) {
-  const [shown, reveal] = useState(false)
-  const [result, setResult] = useState("")
-  useEffect(() => {
-    if (!result) return
-    const timer = setTimeout(() => setResult(""), 3000)
-    return () => clearTimeout(timer)
-  }, [result])
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value)
-      setResult("Copied")
-    } catch {
-      reveal(true)
-      setResult("Select the code to copy it manually.")
-    }
-  }
-  return (
-    <div className="access-code">
-      <code>{shown ? value : "•••• •••• ••••"}</code>
-      <button
-        className="plain"
-        aria-label={(shown ? "Hide " : "Show ") + label}
-        onClick={() => reveal(!shown)}
-      >
-        {shown ? <EyeOff size={17} /> : <Eye size={17} />}
-      </button>
-      <button className="plain" aria-label={"Copy " + label} onClick={copy}>
-        {result === "Copied" ? <Check size={17} /> : <Copy size={17} />}
-      </button>
-      {result && <small role="status">{result}</small>}
-    </div>
   )
 }

@@ -1,3 +1,4 @@
+import { BubbleAnimator } from "./bubble-motion"
 import { GazeCorrectionLayer } from "../gaze-correction/gaze-correction-layer"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
@@ -209,6 +210,39 @@ export function GazeBubbleOverlay({
     bubble && view
       ? getGazeCursorPlacement(bubble, view.width, view.height)
       : null
+  const marker = useRef<HTMLDivElement>(null)
+  const target = useRef({ x: 0, y: 0 })
+  const animator = useRef<BubbleAnimator | null>(null)
+  const x = placement?.point[0]
+  const y = placement?.point[1]
+  useLayoutEffect(() => {
+    if (profile !== "remote-webcam" || !view) {
+      return
+    }
+    const renderer = new BubbleAnimator((left, top, transform) => {
+      const node = marker.current
+      if (!node) {
+        return
+      }
+      // Keep the calibrated position in percentages for correction and resize.
+      const dx = left - target.current.x
+      const dy = top - target.current.y
+      node.style.transform = `translate3d(${dx}px,${dy}px,0) translate(-50%,-50%) ${transform}`
+    })
+    animator.current = renderer
+    return () => {
+      renderer.clear()
+      animator.current = null
+    }
+  }, [profile, view, resetKey, trackingEpoch])
+  useLayoutEffect(() => {
+    if (view && x !== undefined && y !== undefined) {
+      target.current = { x: view.width * x, y: view.height * y }
+      animator.current?.move(target.current.x, target.current.y)
+    } else {
+      animator.current?.clear()
+    }
+  }, [view, x, y, profile, resetKey, trackingEpoch])
   const drawUncertainty = showUncertainty && !placement?.edge
   if (indicator) {
     status = [placement?.edge ? OUTSIDE_STATUS : RAW_OUTSIDE_STATUS, status]
@@ -255,6 +289,7 @@ export function GazeBubbleOverlay({
         >
           {placement && (
             <div
+              ref={marker}
               className={`gaze-bubble ${transition} ${markerClassName}`}
               aria-hidden="true"
               data-limited={bubble.limited}

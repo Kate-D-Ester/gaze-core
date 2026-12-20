@@ -22,11 +22,13 @@ The default API is http://localhost:4000. Set VITE_API_URL and VITE_SITE_URL bef
 1. Sign in, select your camera, then choose **Start camera**. Allow access when prompted.
 2. Leave the window maximized on the target display during calibration. Complete the five targets and the accuracy check.
 3. Enable **Floating bubble** in **Controls** or **Desktop gaze bubble** from the menu bar or tray. Close the main window to keep it running. Use **Open GazeCore** to return.
-4. **Stop camera** ends tracking and revokes local SDK access. Choose **Sign out** in **Controls** to leave the account. **Quit** ends the app.
+4. **Stop camera** stops tracking and closes the current SDK stream. Choose **Sign out** in **Controls** to leave the account. **Quit** ends the app.
 
 The transparent overlay follows one display and passes clicks through. A visual filter smooths the ring and stretches it during movement. Reduced Motion removes the effect. The SDK receives the original points. Loss of the tracking connection clears output. A hidden webview still owns the camera, so background performance can vary.
 
-Use **Controls → Local SDK access** to generate a temporary code for a trusted program on this computer. Run `uv run --no-project sdk/gazecore.py` from the repository root and enter the code. Never share it or save it with a recording. A dashboard API key grants backend access independently of this local consent.
+Use **Controls → SDK access** to select a dashboard API key. Choose **Start sharing**. The stream follows the active calibration automatically when you switch profiles. Then run `uv run sdk/gazecore.py` from the repository root and enter the API key. Closing the window keeps sharing active even when the overlay is off. See [the SDK guide](../../../sdk/README.md).
+
+The outer bubble uses the full monitor captured when calibration is completed or restored. Moving or resizing the window leaves that origin fixed. Calibrate again after changing monitors or display scaling. The in-app dot stays within its viewport. See [frame pacing](FRAME-PACING.md) for the earlier 4 FPS issue and test results.
 
 ## Live preview
 
@@ -45,6 +47,6 @@ Open **Tracking FPS** above the preview to see the time spent waiting between fr
 
 ## Tests
 
-Run `bun test ./tests/remote-eye-tracking ./apps/desktop/motion.test.ts ./apps/desktop/device.test.ts` from frontend and `cargo test` from src-tauri. To run the native smoke test, build with VITE_NATIVE_TEST=1, then add a disposable local account JSON with email and password as dist/test-login.json before running the debug binary. Optionally build with VITE_FACE_FIXTURE=1 and add dist/test-frame.jpg. The test substitutes a video stream for hardware capture. Rebuild normally and clear debug artifacts before distribution. Never ship test assets.
+Run `bun test ./tests/remote-eye-tracking ./apps/desktop/motion.test.ts ./apps/desktop/device.test.ts ./apps/desktop/share.test.ts` from frontend and `cargo test` from src-tauri. To run the native smoke test, build with VITE_NATIVE_TEST=1, then add a disposable local account JSON with email and password as dist/test-login.json before running the debug binary. Optionally build with VITE_FACE_FIXTURE=1 and add dist/test-frame.jpg. The test substitutes a video stream for hardware capture. Rebuild normally and clear debug artifacts before distribution. Never ship test assets.
 
 See [SDK access](../../../sdk/README.md) for cross-device sharing and [mobile setup](../phone/README.md) for Android and iOS. Preview checks for signed updates on startup and every five minutes, and waits for tracking to stop before installing. Publication is manual. Use a separate production signing key and a consistent platform signing identity before release. The updater signature does not replace OS signing, notarization or user-granted camera permissions.

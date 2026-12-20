@@ -8,7 +8,11 @@ import { db, apikey, session } from "../db";
 import { and, eq, gt, or, isNull } from "drizzle-orm";
 
 type Check = () => Promise<boolean>;
-type Access = { check: Check; account: { id: string; label: string } };
+type Access = {
+  keyId?: string;
+  check: Check;
+  account: { id: string; label: string };
+};
 type Peer = { id: string; close(code: number): unknown };
 
 export async function authorize(headers: Headers): Promise<Access | null> {
@@ -32,6 +36,7 @@ export async function authorize(headers: Headers): Promise<Access | null> {
       }));
     return {
       check,
+      keyId: id,
       account: {
         id: result.key.referenceId,
         label: "API key · " + (result.key.name || id.slice(-6)),
@@ -51,8 +56,26 @@ export async function authorize(headers: Headers): Promise<Access | null> {
   return { check, account: { id: result.user.id, label: result.user.email } };
 }
 
-export function trackingRoutes(verify = authorize, checkInterval = 10_000) {
-  const tickets = new Map<string, { until: number; check: Check }>();
+async function availableKeys(access: Access, id = access.keyId) {
+  return db.query.apikey.findMany({
+    columns: { id: true, name: true },
+    where: and(
+      eq(apikey.referenceId, access.account.id),
+      id ? eq(apikey.id, id) : undefined,
+      eq(apikey.enabled, true),
+      or(isNull(apikey.expiresAt), gt(apikey.expiresAt, new Date())),
+    ),
+  });
+}
+export function trackingRoutes(
+  verify = authorize,
+  checkInterval = 10_000,
+  listKeys = availableKeys,
+) {
+  const tickets = new Map<
+    string,
+    { until: number; check: Check; reader?: string; publisher?: string }
+  >();
   const checks = new Map<string, ReturnType<typeof setInterval>>();
   function unwatch(id: string) {
     clearInterval(checks.get(id));
@@ -70,7 +93,7 @@ export function trackingRoutes(verify = authorize, checkInterval = 10_000) {
     const grant = tickets.get(ticket);
     tickets.delete(ticket);
     if (!grant || grant.until <= Date.now() || checks.has(peer.id))
-      return false;
+      return undefined;
     let pending = false;
     const timer = setInterval(async () => {
       if (checks.get(peer.id) !== timer) return;
@@ -84,7 +107,7 @@ export function trackingRoutes(verify = authorize, checkInterval = 10_000) {
       peer.close(4401);
     }, checkInterval);
     checks.set(peer.id, timer);
-    return true;
+    return grant;
   };
   const relay = new Relay(redeem);
   return new Elysia({ prefix: "/api/tracking" })
@@ -101,13 +124,42 @@ export function trackingRoutes(verify = authorize, checkInterval = 10_000) {
         return status(503, "Authentication unavailable");
       }
     })
-    .post("/ticket", async ({ request, status, set }) => {
+    .get("/keys", async ({ request, status, set }) => {
+      set.headers["cache-control"] = "no-store";
       if (!allowed(request.headers.get("Origin")))
         return status(403, "Origin denied");
-      let check: Check | null;
       try {
-        check = (await verify(request.headers))?.check ?? null;
-        if (!check) return status(401, "Sign in or provide a valid API key");
+        const access = await verify(request.headers);
+        if (!access) return status(401, "Sign in first");
+        return { keys: await listKeys(access) };
+      } catch {
+        return status(503, "Could not load API keys");
+      }
+    })
+    .post("/ticket", async ({ request, status, set, query }) => {
+      if (!allowed(request.headers.get("Origin")))
+        return status(403, "Origin denied");
+      let check: Check;
+      let reader: string | undefined;
+      const publisher = query.publishTo;
+      try {
+        const access = await verify(request.headers);
+        if (!access) return status(401, "Sign in or provide a valid API key");
+        check = access.check;
+        if (publisher !== undefined) {
+          if (
+            typeof publisher !== "string" ||
+            !publisher ||
+            publisher.length > 128 ||
+            (access.keyId && access.keyId !== publisher)
+          )
+            return status(403, "Select an active key from this account");
+          const enabled = async () =>
+            (await listKeys(access, publisher)).length === 1;
+          if (!(await enabled()))
+            return status(403, "Select an active key from this account");
+          check = async () => (await access.check()) && (await enabled());
+        } else reader = access.keyId;
       } catch {
         return status(503, "Authentication unavailable");
       }
@@ -117,7 +169,7 @@ export function trackingRoutes(verify = authorize, checkInterval = 10_000) {
       if (tickets.size >= 512)
         return status(429, "Too many pending connections");
       const ticket = crypto.randomUUID();
-      tickets.set(ticket, { until: now + 15000, check });
+      tickets.set(ticket, { until: now + 15000, check, reader, publisher });
       set.headers["cache-control"] = "no-store";
       return { ticket };
     })

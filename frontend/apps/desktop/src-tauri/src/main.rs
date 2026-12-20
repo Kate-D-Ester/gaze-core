@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[cfg(target_os = "macos")]
 mod activity;
-mod sdk;
+mod display;
+use display::DisplayGeometry;
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
@@ -43,7 +44,7 @@ fn tracking_activity(window: WebviewWindow, running: bool) {
 
 #[derive(Default)]
 struct Runtime {
-    hub: sdk::Hub,
+    geometry: std::sync::Mutex<Option<DisplayGeometry>>,
     overlay: AtomicBool,
     sharing: AtomicBool,
     sequence: AtomicU64,
@@ -53,29 +54,21 @@ async fn frame_delay() {
     tokio::time::sleep(std::time::Duration::from_millis(32)).await;
 }
 #[tauri::command]
-fn sdk_access(
-    window: WebviewWindow,
-    enabled: bool,
-    state: tauri::State<Runtime>,
-) -> Result<String, String> {
+fn capture_display(window: WebviewWindow, state: tauri::State<Runtime>) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Access denied".into());
     }
-    if enabled {
-        return state.hub.enable();
+    let display = DisplayGeometry::capture(&window);
+    *state.geometry.lock().map_err(|_| "Display unavailable")? = display.as_ref().ok().copied();
+    let display = display?;
+    if let Some(overlay) = window.get_webview_window("overlay") {
+        display.place(&overlay).map_err(|e| e.to_string())?;
     }
-    let enabled_before = state.hub.enabled();
-    state.hub.disable();
-    if enabled_before && !state.has_consumer() && !window.is_visible().unwrap_or(true) {
-        let _ = window.emit("pause-camera", ());
-    }
-    Ok(String::new())
+    Ok(())
 }
 impl Runtime {
     fn has_consumer(&self) -> bool {
-        self.overlay.load(Ordering::Relaxed)
-            || self.sharing.load(Ordering::Relaxed)
-            || self.hub.enabled()
+        self.overlay.load(Ordering::Relaxed) || self.sharing.load(Ordering::Relaxed)
     }
 }
 #[tauri::command]
@@ -93,61 +86,32 @@ fn publish(
     window: WebviewWindow,
     state: tauri::State<Runtime>,
     point: Option<[f64; 2]>,
-    quality: f64,
     timestamp: f64,
-) -> Result<Option<[f64; 2]>, String> {
+    motion: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
     if window.label() != "main" {
         return Err("Access denied".into());
     }
     if !state.has_consumer() {
-        return Ok(None);
+        return Ok(serde_json::Value::Null);
     }
-    let monitor = window
-        .current_monitor()
-        .map_err(|e| e.to_string())?
-        .ok_or("No display")?;
-    let origin = monitor.position();
-    let bounds = monitor.size();
-    let pos = window.inner_position().map_err(|e| e.to_string())?;
-    let size = window.inner_size().map_err(|e| e.to_string())?;
-    let point = point.filter(|p| p.iter().all(|n| n.is_finite() && (0.0..=1.0).contains(n)));
-    let pixel = point.map(|[x, y]| {
-        [
-            pos.x as f64 + x * size.width as f64,
-            pos.y as f64 + y * size.height as f64,
-        ]
-    });
-    let normalized = pixel.map(|[x, y]| {
-        [
-            (x - origin.x as f64) / bounds.width as f64,
-            (y - origin.y as f64) / bounds.height as f64,
-        ]
-    });
-    let valid = normalized.is_some_and(|p| p.iter().all(|v| (0.0..=1.0).contains(v)));
-    let sample = json!({
-        "type": "gaze",
-        "version": 1,
-        "sequence": state.sequence.fetch_add(1, Ordering::Relaxed),
-        "timestampMs": timestamp,
-        "valid": valid,
-        "normalized": normalized.filter(|_| valid),
-        "desktopPixels": pixel.filter(|_| valid),
-        "display": monitor.name(),
-        "quality": quality
-    });
-    state.hub.send(&sample.to_string());
+    let geometry = *state.geometry.lock().map_err(|_| "Display unavailable")?;
+    let (normalized, pixel) = geometry
+        .zip(point)
+        .and_then(|(geometry, point)| geometry.map(point))
+        .unzip();
     if state.overlay.load(Ordering::Relaxed) {
         if let Some(overlay) = window.get_webview_window("overlay") {
-            if overlay.outer_position().ok() != Some(*origin) {
-                let _ = overlay.set_position(*origin);
-            }
-            if overlay.inner_size().ok() != Some(*bounds) {
-                let _ = overlay.set_size(*bounds);
-            }
-            let _ = overlay.emit("sample", sample);
+            let _ = overlay.emit(
+                "sample",
+                json!({
+                    "valid":normalized.is_some(),"normalized":normalized,"timestampMs":timestamp,
+                    "motion":motion,"sequence":state.sequence.fetch_add(1,Ordering::Relaxed)
+                }),
+            );
         }
     }
-    Ok(normalized.filter(|_| valid))
+    Ok(json!({"point":normalized,"desktopPixels":pixel}))
 }
 fn show(window: &WebviewWindow) {
     let _ = window.unminimize();
@@ -192,7 +156,10 @@ fn set_overlay(w: &WebviewWindow, enabled: bool) -> tauri::Result<()> {
     .build()?;
     let result = (|| {
         overlay.set_ignore_cursor_events(true)?;
-        if let Some(monitor) = w.current_monitor()? {
+        let geometry = *state.geometry.lock().unwrap();
+        if let Some(display) = geometry {
+            display.place(&overlay)?;
+        } else if let Some(monitor) = w.current_monitor()? {
             overlay.set_position(*monitor.position())?;
             overlay.set_size(*monitor.size())?;
         }
@@ -229,7 +196,7 @@ fn main() {
             frame_delay,
             desktop_bubble,
             set_sharing,
-            sdk_access,
+            capture_display,
             publish,
             smoke_report,
             smoke_overlay
@@ -286,14 +253,12 @@ fn main() {
                             let _ = w.emit("manage-sdk", ());
                         }
                         "pause" => {
-                            state.hub.disable();
                             let _ = w.emit("pause-camera", ());
                         }
                         "bubble" => {
                             let enabled = bubble.is_checked().unwrap_or(false);
                             if !enabled
                                 && !w.is_visible().unwrap_or(true)
-                                && !state.hub.enabled()
                                 && !state.sharing.load(Ordering::Relaxed)
                             {
                                 let _ = w.emit("pause-camera", ());

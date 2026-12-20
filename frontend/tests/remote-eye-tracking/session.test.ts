@@ -1218,3 +1218,41 @@ test("desktop uses frame notifications between batched playback statistics, with
     configurePreview(undefined)
   }
 })
+
+test("web and desktop keep the newest presentation while inference is busy", async () => {
+  const f = fixture()
+  const tick = (presentedFrames: number) =>
+    f.tick({
+      presentationTime: performance.now(),
+      mediaTime: presentedFrames / 30,
+      presentedFrames,
+    } as VideoFrameCallbackMetadata)
+  const finish = () =>
+    f.worker.onmessage?.({
+      data: {
+        type: "result",
+        observation: { timestamp: performance.now(), feature: null },
+      },
+    } as MessageEvent)
+  try {
+    const start = f.session.start("webcam")
+    f.resolve()
+    await start
+    f.ready()
+    tick(1)
+    await flush()
+    tick(2)
+    tick(3)
+    expect(f.captured()).toBe(1)
+    finish()
+    await flush()
+    expect(f.captured()).toBe(2)
+    finish()
+    tick(3)
+    expect(f.captured()).toBe(2)
+    tick(4)
+    expect(f.captured()).toBe(3)
+  } finally {
+    f.session.dispose()
+  }
+})

@@ -57,10 +57,14 @@ export class AuthorizationError extends Error {}
 
 async function trackingRequest(
   endpoint: string,
-  route: "account" | "ticket",
-  key?: string
+  route: "account" | "ticket" | "keys",
+  key?: string,
+  publishTo?: string
 ) {
   const url = new URL("/api/tracking/" + route, endpoint)
+  if (publishTo) {
+    url.searchParams.set("publishTo", publishTo)
+  }
   if (
     url.protocol !== "https:" &&
     !["localhost", "127.0.0.1"].includes(url.hostname)
@@ -97,8 +101,31 @@ export async function trackingAccount(
   }
   return { id: account.id, label: account.label }
 }
-export async function trackingTicket(endpoint: string, key?: string) {
-  const response = await trackingRequest(endpoint, "ticket", key)
+export async function trackingKeys(
+  endpoint: string,
+  key: string
+): Promise<import("./preview.types").ApiKeyChoice[]> {
+  const response = await trackingRequest(endpoint, "keys", key)
+  const { keys } = await response.json()
+  if (
+    !Array.isArray(keys) ||
+    keys.some(
+      (k) =>
+        typeof k?.id !== "string" ||
+        !k.id ||
+        !(k.name === null || typeof k.name === "string")
+    )
+  ) {
+    throw Error("Could not read API keys")
+  }
+  return keys
+}
+export async function trackingTicket(
+  endpoint: string,
+  key?: string,
+  publishTo?: string
+) {
+  const response = await trackingRequest(endpoint, "ticket", key, publishTo)
   const { ticket } = await response.json()
   if (typeof ticket !== "string" || !ticket.trim()) {
     throw Error("Missing tracking ticket")
@@ -110,7 +137,8 @@ export function usePreviewOutput(
   active: boolean,
   busy: boolean,
   sample: RemoteObservation | null,
-  point: import("./remote-eye-tracking.types").Point | null
+  point: import("./remote-eye-tracking.types").Point | null,
+  motion?: import("./preview.types").PreviewOutput["motion"]
 ) {
   const x = point?.[0]
   const y = point?.[1]
@@ -128,9 +156,10 @@ export function usePreviewOutput(
       x !== undefined &&
       y !== undefined
     runtime.publish({
+      motion: valid ? motion : undefined,
       point: valid ? [x, y] : null,
       quality: valid ? sample.quality : 0,
       timestamp: sample?.timestamp ?? 0,
     })
-  }, [active, sample, x, y])
+  }, [active, sample, x, y, motion])
 }

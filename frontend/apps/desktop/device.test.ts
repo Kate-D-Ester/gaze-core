@@ -81,3 +81,15 @@ test("cancellation prevents token redemption", async () => {
   ).rejects.toThrow()
   expect(calls).toBe(1)
 }, 8000)
+
+test("background tracking uses Tauri's message fallback on WebKit", async () => {
+  const { app } = await Bun.file(
+    new URL("./src-tauri/tauri.conf.json", import.meta.url)
+  ).json()
+  const policy = app.security.csp.split(";").map((s: string) => s.trim())
+  const connections = policy.find((s: string) => s.startsWith("connect-src "))
+  // WebKit delays custom-protocol requests when the tracker is hidden.
+  // See FRAME-PACING.md for the end-to-end replay and upgrade check.
+  expect(connections.split(/\s+/)).not.toContain("ipc:")
+  expect(app.windows[0].backgroundThrottling).toBe("disabled")
+})

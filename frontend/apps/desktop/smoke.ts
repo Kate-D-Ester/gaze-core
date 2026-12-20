@@ -53,9 +53,7 @@ export async function smoke() {
     await log("Camera setup opened without using the camera")
     document.querySelector<HTMLButtonElement>(".control-trigger")!.click()
     await waitFor("dialog[open]")
-    click("Get code")
-    await waitFor(".access-code")
-    click("Revoke")
+    await waitFor(".sdk-controls")
     document
       .querySelector<HTMLButtonElement>('[aria-label="Close controls"]')!
       .click()
@@ -178,6 +176,7 @@ export async function smoke() {
       await new Promise((r) => setTimeout(r, 100))
     if (seen < 2) throw Error(error || "no video samples")
     await log("RemoteSession started")
+    await invoke("capture_display")
     await invoke("smoke_overlay")
     await new Promise((r) => setTimeout(r, 800))
     await getCurrentWindow().close()

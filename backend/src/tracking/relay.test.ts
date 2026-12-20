@@ -14,18 +14,30 @@ function peer(id: string) {
 }
 
 test("relay requires authorization, limits data and revokes readers when the owner stops", () => {
-  const tickets = new Set(["owner", "reader", "unknown"]);
-  const relay = new Relay((ticket) => tickets.delete(ticket));
+  const tickets = new Map([
+    ["owner", { publisher: "key-a" }],
+    ["reader", { reader: "key-a" }],
+    ["unknown", { reader: "key-b" }],
+    ["conflict", { publisher: "key-a" }],
+    ["session", {}],
+  ]);
+  const relay = new Relay((ticket) => {
+    const grant = tickets.get(ticket);
+    tickets.delete(ticket);
+    return grant;
+  });
   const owner = peer("owner");
   const reader = peer("reader");
   const other = peer("other");
   relay.receive(owner, { ticket: "owner" });
   try {
-    const { code } = owner.data[0] as { code: string };
-    relay.receive(other, { ticket: "owner", join: code });
-    relay.receive(other, { ticket: "unknown", join: crypto.randomUUID() });
-    expect(other.closed).toEqual([4401, 4403]);
-    relay.receive(reader, { ticket: "reader", join: code });
+    expect(owner.data).toEqual([{ type: "sharing", version: 1 }]);
+    relay.receive(other, { ticket: "owner" });
+    relay.receive(other, { ticket: "unknown" });
+    relay.receive(other, { ticket: "session" });
+    relay.receive(other, { ticket: "conflict" });
+    expect(other.closed).toEqual([4401, 4403, 4403, 4409]);
+    relay.receive(reader, { ticket: "reader" });
     const sample = { point: [0.1, 0.9], quality: 0.8, timestamp: 10 };
     relay.receive(owner, sample);
     expect(reader.data[1]).toMatchObject({
