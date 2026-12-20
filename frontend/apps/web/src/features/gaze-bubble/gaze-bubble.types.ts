@@ -1,6 +1,7 @@
 import type { Point } from "../eye-tracking/eye-tracking.types"
+import type { AdaptiveGazeSample } from "./adaptive-gaze-filter.types"
 
-export type GazeBubbleSample = { point: Point; timestamp: number }
+export type GazeBubbleSample = AdaptiveGazeSample
 export type GazeBubbleProfile =
   "remote-adaptive" | "remote-stable" | "remote-webcam"
 export type GazeBubbleOptions = {
@@ -34,4 +35,4 @@ export type GazeView = GazeImageSize & {
   top: number
   scale: number
 }
-export type PixelSample = { point: Point; timestamp: number }
+export type PixelSample = AdaptiveGazeSample

@@ -3,6 +3,7 @@ import {
   applyWebcamMovingReadout,
   createRemotePoseSupport,
   MAX_SPATIAL_FIT_ERROR,
+  personalizedReadings,
   predictRemoteGaze,
   projectRemoteMapping,
   remoteFeatureVersion,
@@ -22,12 +23,10 @@ import type {
   IrSphereSample,
   IrSphereCalibrationDiagnostic,
 } from "./ir-face-features.types"
-import {
-  personalizedFeatures,
-  personalizedFeatureVersion,
-} from "./personalized-features"
+import { personalizedFeatureVersion } from "./personalized-features"
 import type {
   MotionFitScore,
+  MotionEvidence,
   MotionFitReadings,
   RemoteMapping,
 } from "./joint-motion-calibration.types"
@@ -257,8 +256,7 @@ function scoreSphereMapping(
   grid: CalibrationSample[],
   motion: CalibrationSample[],
   baselineBlocks: number[],
-  observedAxes: number[],
-  durationMs: number,
+  evidence: MotionEvidence,
   screenAspect: number,
   report?: (diagnostic: IrSphereCalibrationDiagnostic) => void
 ): RemoteCalibration | null {
@@ -378,11 +376,7 @@ function scoreSphereMapping(
     motionErrors.push(error)
   }
   const motionRms = Math.sqrt(mean(motionErrors))
-  const baselineMotionRms = Math.sqrt(mean(baselineBlocks))
-  if (
-    motionRms > baselineMotionRms * 0.75 ||
-    baselineMotionRms - motionRms < 0.003
-  ) {
+  if (insufficientMotionGain(motionRms, evidence.baselineMotionRms)) {
     report?.({
       ...finalDiagnostic,
       status: "no-motion-improvement",
@@ -397,15 +391,7 @@ function scoreSphereMapping(
     headCorrection: undefined,
     ...createRemotePoseSupport([...grid, ...motion]),
     crossValidationError: spatialRms,
-    motionFit: {
-      version: "joint-motion-v1",
-      spatialRms,
-      motionRms,
-      baselineMotionRms,
-      observedAxes,
-      sampleCount: motion.length,
-      durationMs,
-    },
+    motionFit: { ...evidence, spatialRms, motionRms },
   }
   if (!isRemoteCalibration(model)) {
     report?.({ ...finalDiagnostic, status: "invalid-input" })
@@ -485,29 +471,11 @@ function preservesGazeResponse(
   return true
 }
 
-function transformedReadings(
-  samples: CalibrationSample[],
-  kind: PersonalizedInputKind | null
-): CalibrationSample[] | null {
-  if (kind === null) {
-    return samples
-  }
-  const transformed: CalibrationSample[] = []
-  for (const sample of samples) {
-    const feature = personalizedFeatures(sample.observation, kind)
-    if (!feature) {
-      return null
-    }
-    transformed.push({
-      ...sample,
-      observation: {
-        ...sample.observation,
-        feature,
-        featureVersion: personalizedFeatureVersion(kind),
-      },
-    })
-  }
-  return transformed
+function insufficientMotionGain(motionRms: number, baselineMotionRms: number) {
+  return (
+    motionRms > baselineMotionRms * 0.75 ||
+    baselineMotionRms - motionRms < 0.003
+  )
 }
 
 /** Whole gaze locations and contiguous motion blocks are independent fit checks. */
@@ -522,8 +490,7 @@ function scoreMapping(
     kind,
     baselineBlocks,
     baselineLocations,
-    observedAxes,
-    durationMs,
+    evidence,
     sourceVersion,
   } = readings
   const targetKeys = [...new Set(grid.map((sample) => sample.target.join(",")))]
@@ -592,11 +559,9 @@ function scoreMapping(
     locationErrors.length > 0 && mean(locationErrors) > mean(motionErrors)
   const limitingErrors = locationLimited ? locationErrors : motionErrors
   const motionRms = Math.sqrt(mean(limitingErrors))
-  const baselineMotionRms = Math.sqrt(mean(baselineBlocks))
   if (
     motionRms > MAX_SPATIAL_FIT_ERROR ||
-    motionRms > baselineMotionRms * 0.75 ||
-    baselineMotionRms - motionRms < 0.003
+    insufficientMotionGain(motionRms, evidence.baselineMotionRms)
   ) {
     return null
   }
@@ -620,15 +585,7 @@ function scoreMapping(
     // Preserve the spatial sample-count contract; the motion hold has its own count.
     sampleCount: grid.length,
     crossValidationError: spatialRms,
-    motionFit: {
-      version: "joint-motion-v1",
-      spatialRms,
-      motionRms,
-      baselineMotionRms,
-      observedAxes,
-      sampleCount: motion.length,
-      durationMs,
-    },
+    motionFit: { ...evidence, spatialRms, motionRms },
   }
   if (kind !== null) {
     model.inputKind = kind
@@ -693,6 +650,13 @@ export function fitJointRemoteMotion(
   const baselineError = (group: CalibrationSample[]) =>
     mean(group.map((sample) => squaredErrors.get(sample)!))
   const baselineBlocks = remoteMotionBlocks(motion).map(baselineError)
+  const evidence: MotionEvidence = {
+    version: "joint-motion-v1",
+    baselineMotionRms: Math.sqrt(mean(baselineBlocks)),
+    observedAxes: hold.observedAxes,
+    sampleCount: motion.length,
+    durationMs: hold.durationMs,
+  }
   const baselineLocations = new Map<string, number>()
   if (baseline.mode === "webcam") {
     for (const group of motionGroups(motion)) {
@@ -705,8 +669,7 @@ export function fitJointRemoteMotion(
       grid,
       motion,
       baselineBlocks,
-      hold.observedAxes,
-      hold.durationMs,
+      evidence,
       screenAspect,
       reportSphere
     )
@@ -729,8 +692,8 @@ export function fitJointRemoteMotion(
   }
   const candidates: MotionFitScore[] = []
   for (const kind of kinds) {
-    const transformedGrid = transformedReadings(grid, kind)
-    const transformedMotion = transformedReadings(motion, kind)
+    const transformedGrid = personalizedReadings(grid, kind, "motion")
+    const transformedMotion = personalizedReadings(motion, kind, "motion")
     if (!transformedGrid || !transformedMotion) {
       continue
     }
@@ -743,8 +706,7 @@ export function fitJointRemoteMotion(
           kind,
           baselineBlocks,
           baselineLocations,
-          observedAxes: hold.observedAxes,
-          durationMs: hold.durationMs,
+          evidence,
           sourceVersion: remoteFeatureVersion(grid[0]!.observation),
         },
         regularization

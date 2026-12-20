@@ -14,7 +14,7 @@ export const REMOTE_MODES: readonly RemoteModeOption[] = [
     title: "Mobile eye tracker",
     short: "Mobile",
     icon: Smartphone,
-    hint: "Track with your phone’s selfie camera.",
+    hint: "Front camera",
     preparation: "Rest your phone on a support. Keep both eyes visible.",
   },
   {
@@ -22,7 +22,7 @@ export const REMOTE_MODES: readonly RemoteModeOption[] = [
     title: "Webcam-based eye tracker",
     short: "Webcam",
     icon: Camera,
-    hint: "Use a laptop or USB webcam.",
+    hint: "Built-in or USB webcam",
     preparation:
       "Center the lens above or below the display you are tracking. Keep both eyes visible.",
   },
@@ -31,7 +31,7 @@ export const REMOTE_MODES: readonly RemoteModeOption[] = [
     title: "IR webcam-based eye tracker",
     short: "IR camera",
     icon: ScanEye,
-    hint: "Automatically locate eyes and measure IR pupils.",
+    hint: "Infrared sensor",
     preparation:
       "Keep your face visible. Eyes and pupil thresholds are automatic.",
   },

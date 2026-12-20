@@ -178,6 +178,16 @@ test.each([
     let restingYaw = 0
     let movedOutsideCheckedPose = false
     let outsideTrainingPose = false
+    const quarterBias = [
+      [0, 0],
+      [0, 0],
+    ]
+    let noisyCenter = false
+    let centerBias = 0
+    let centerSteadiesAt = 0
+    let areaSteadiesAt = 0
+    let lookAsideWhenCenterFinishes = false
+    let verticalDrift = 0
     let gazeError = 0
     let missingEyes = false
     let eyeLossReason = "face-not-found"
@@ -344,6 +354,29 @@ test.each([
         const target = dot
           ? [parseFloat(dot.style.left) / 100, parseFloat(dot.style.top) / 100]
           : [0.5, 0.5]
+        if (target[0] === 0.5 && target[1] === 0.5) {
+          target[1] += centerBias
+        }
+        const areaBias =
+          target[0] === 0.5 || target[1] === 0.5
+            ? 0
+            : quarterBias[Number(target[1]! > 0.5)]![Number(target[0]! > 0.5)]!
+        if (
+          (noisyCenter || clock < centerSteadiesAt) &&
+          dot &&
+          target[0] === 0.5 &&
+          target[1] === 0.5
+        )
+          target[1] += observedFrames % 2 ? 0.1 : -0.1
+        if (dot && clock < areaSteadiesAt && target[0] !== 0.5)
+          target[1] += observedFrames % 2 ? 0.14 : -0.14
+        if (
+          lookAsideWhenCenterFinishes &&
+          (!dot || dot.querySelector(".eye-calibration-stimulus.is-bursting"))
+        ) {
+          target[0] = 0.75
+        }
+        target[1] = target[1]! + verticalDrift
         const movingHead =
           !irRefinement &&
           collectHeadMotion &&
@@ -368,14 +401,14 @@ test.each([
         const basePoint: [number, number] | null =
           networkReadings && !missingBasePoint
             ? [
-                (target[0]! + gazeError - 0.03 - 0.25 * head) / 1.1,
+                (target[0]! + gazeError + areaBias - 0.03 - 0.25 * head) / 1.1,
                 (target[1]! + 0.02) / 0.9,
               ]
             : !networkReadings
-              ? [target[0]! + gazeError - 0.25 * head, target[1]!]
+              ? [target[0]! + gazeError + areaBias - 0.25 * head, target[1]!]
               : null
         let feature = [
-          (target[0]! + gazeError - 0.5 - 0.25 * head) / 0.5,
+          (target[0]! + gazeError + areaBias - 0.5 - 0.25 * head) / 0.5,
           (target[1]! - 0.5) / 0.5,
           head,
         ]
@@ -384,9 +417,9 @@ test.each([
           if (!geometry.valid) throw new Error(geometry.reason)
           geometry.pose = pose
           geometry.irisOffsets = [
-            (target[0]! + gazeError - 0.5 - 0.25 * head) * 0.1,
+            (target[0]! + gazeError + areaBias - 0.5 - 0.25 * head) * 0.1,
             (target[1]! - 0.5) * 0.1,
-            (target[0]! + gazeError - 0.5 - 0.25 * head) * 0.1,
+            (target[0]! + gazeError + areaBias - 0.5 - 0.25 * head) * 0.1,
             (target[1]! - 0.5) * 0.1,
           ]
           feature =
@@ -430,7 +463,7 @@ test.each([
           }
           const poseX = irPosture === 1 ? 0.04 : 0
           const poseY = irPosture === 2 ? 0.04 : 0
-          const x = (target[0]! + gazeError - 0.5) * 0.2 + poseX
+          const x = (target[0]! + gazeError + areaBias - 0.5) * 0.2 + poseX
           const y = (target[1]! - 0.5) * 0.2 + poseY
           observation.pose = { ...pose, x: 0.5 + poseX, y: 0.5 + poseY }
           observation.cameraOcularOffsets = [x, y, x, y]
@@ -635,26 +668,35 @@ test.each([
       await click("Start calibration")
       await act(async () => window.dispatchEvent(new Event("resize")))
       expect(host.querySelector(".remote-calibration")).not.toBeNull()
-      let validationPromptShown = false
-      if (fiveDotSetup && !recordingMode) {
-        for (
-          let frame = 0;
-          frame < 250 && host.querySelector(".remote-calibration");
-          frame++
-        ) {
-          await tick()
-          expect(
-            host.querySelector(".remote-calibration")?.textContent ?? ""
-          ).not.toContain("Head compensation")
+      if (cameraId === "fixture-mobile-profile") {
+        const hidden = Object.getOwnPropertyDescriptor(document, "hidden")
+        const setHidden = async (value: boolean) => {
+          Object.defineProperty(document, "hidden", {
+            configurable: true,
+            value,
+          })
+          await act(async () =>
+            document.dispatchEvent(new Event("visibilitychange"))
+          )
         }
-        expect(Boolean(host.querySelector(".remote-calibration"))).toBe(false)
-        const setup = await exportResult()
-        expect(setup.calibration.targetCount).toBe(5)
-        expect(setup.headSamples).toEqual([])
-        expect(setup.validation).toBeNull()
-        await click("Hide gaze dot")
-        await click("Validate adjustment")
+        try {
+          await setHidden(true)
+          expect(host.querySelector(".remote-calibration")).not.toBeNull()
+          rotation.angle = 270
+          await setHidden(false)
+          expect(host.querySelector(".remote-calibration")).toBeNull()
+          expect(host.textContent).toContain("Phone rotation changed")
+          rotation.angle = 90
+          await act(async () => rotation.dispatchEvent(new Event("change")))
+          await tick()
+          await click("Start calibration")
+          await click("Start calibration")
+        } finally {
+          if (hidden) Object.defineProperty(document, "hidden", hidden)
+          else Reflect.deleteProperty(document, "hidden")
+        }
       }
+      let validationPromptShown = false
       let canceledValidationPrompt = false
       for (
         let i = 0;
@@ -683,6 +725,16 @@ test.each([
           expect(
             host.querySelector(".eye-calibration-start")?.textContent
           ).toContain("Continue")
+          if (cameraId === "fixture-mobile-profile") {
+            await click("Cancel capture")
+            expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
+              "Validation"
+            )
+            expect(
+              host.querySelector('[aria-label="Use unverified preview"]')
+            ).toBeNull()
+            await click("Start five-dot check")
+          }
           if (cancelValidationPrompt) {
             await click("Cancel capture")
             canceledValidationPrompt = true
@@ -765,7 +817,7 @@ test.each([
         expect(kept.samples).toHaveLength(162)
         expect(kept.calibration.targetCount).toBe(9)
         expect(kept.validation).toBeNull()
-        await click("Validate adjustment")
+        await click("Five-dot check")
         await click("Continue")
         for (
           let frame = 0;
@@ -777,6 +829,17 @@ test.each([
       await tick()
       await tick()
       const initialResult = await exportResult()
+      if (fiveDotSetup) {
+        expect(
+          host.querySelector('[aria-label="Validate adjustment"]')
+        ).toBeNull()
+        expect(
+          host.querySelector('[aria-label="Error by area"]')
+        ).not.toBeNull()
+        expect(
+          host.querySelector('[aria-label="Area to improve"]')
+        ).not.toBeNull()
+      }
       if (irRefinement) {
         const finishCapture = async (selector = ".remote-calibration") => {
           for (
@@ -814,7 +877,7 @@ test.each([
         await click("Continue")
         await finishCapture()
         gazeError = 0
-        await click("Validate gaze")
+        await click("Start five-dot check")
         await click("Continue")
         await finishCapture()
         await click("Show live gaze")
@@ -853,7 +916,7 @@ test.each([
         expect(refined.validation).toBeNull()
         expect(refined.validationSamples).toEqual([])
         expect(refined.accuracyVerified).toBe(false)
-        await click("Validate adjustment")
+        await click("Five-dot check")
         await click("Continue")
         await finishCapture()
         expect((await exportResult()).accuracyVerified).toBe(true)
@@ -916,7 +979,14 @@ test.each([
           motionResult.headMovementCheck
         )
         gazeError = 0.04
-        await click("Recenter with one dot")
+        lookAsideWhenCenterFinishes = true
+        centerSteadiesAt = clock + 1050
+        const recenterButtons = buttons().filter(
+          (button) => button.textContent?.trim() === "Recenter eye tracking"
+        )
+        expect(recenterButtons).toHaveLength(1)
+        expect(recenterButtons[0]!.closest("[hidden]")).toBeNull()
+        await click("Recenter eye tracking")
         const centerDot = host.querySelector<HTMLElement>(".remote-target")!
         expect(centerDot.style.left).toBe("50%")
         expect(centerDot.style.top).toBe("50%")
@@ -926,11 +996,21 @@ test.each([
           frame++
         )
           await tick()
+        expect(clock - centerSteadiesAt).toBeGreaterThanOrEqual(700)
+        const recenterCursorLeft = () =>
+          parseFloat(
+            host.querySelector<HTMLElement>(".remote-live-dot")!.style.left
+          )
+        expect(recenterCursorLeft()).toBeCloseTo(50)
         const recentered = await exportResult()
         expect(recentered.gazeOffset[0]).toBeCloseTo(-0.04, 2)
         expect(recentered.calibration).toEqual(initialResult.calibration)
         expect(recentered.validation).toEqual(initialResult.validation)
+        expect(recentered.headMovementCheck).toBeNull()
         expect(recentered.accuracyVerified).toBe(false)
+        for (let frame = 0; frame < 8; frame++) await tick()
+        expect(recenterCursorLeft()).toBeGreaterThan(70)
+        lookAsideWhenCenterFinishes = false
         await click("Three-dot check")
         await click("Continue")
         for (
@@ -944,28 +1024,49 @@ test.each([
         const undone = await exportResult()
         expect(undone.gazeOffset).toEqual(initialResult.gazeOffset)
         expect(undone.accuracyVerified).toBe(false)
-        await click("Recenter with one dot")
+        gazeError = 0.23
         outsideTrainingPose = true
+        await tick()
+        expect(host.textContent).not.toContain(
+          "Outside the supported head range"
+        )
+        expect((await exportResult()).accuracyVerified).toBe(false)
+        await click("Recenter eye tracking")
         for (
           let frame = 0;
           frame < 100 && host.querySelector(".remote-calibration");
           frame++
         )
           await tick()
-        expect(host.textContent).toContain(
-          "Return to the calibrated head range"
-        )
+        const adjusted = await exportResult()
+        expect(adjusted.screenPosition[0]).toBeCloseTo(0.5, 2)
+        expect(adjusted.webcamHeadCenter?.yaw).toBeCloseTo(0.3)
+        expect(adjusted.calibration).toEqual(initialResult.calibration)
+        expect(
+          parseFloat(
+            host.querySelector<HTMLElement>(".remote-live-dot")!.style.left
+          )
+        ).toBeCloseTo(50)
+        await click("Undo recenter")
         expect((await exportResult()).gazeOffset).toEqual(
           initialResult.gazeOffset
         )
         outsideTrainingPose = false
+        restingYaw = 0.65
+        await tick()
+        expect(host.textContent).toContain("Outside the supported head range")
+        restingYaw = 0
+        await tick()
+        expect(host.textContent).not.toContain(
+          "Outside the supported head range"
+        )
         gazeError = 0
-        await click("Recenter with one dot")
+        await click("Recenter eye tracking")
         await click("Cancel capture")
         expect((await exportResult()).gazeOffset).toEqual(
           initialResult.gazeOffset
         )
-        await click("Recenter with one dot")
+        await click("Recenter eye tracking")
         missingEyes = true
         for (let frame = 0; frame < 15; frame++) await tick()
         expect(host.querySelector(".remote-calibration")).toBeNull()
@@ -1008,8 +1109,81 @@ test.each([
         expect((await exportResult()).calibration).toEqual(
           initialResult.calibration
         )
+        await click("Five-dot movement test")
+        await click("Record video & start")
+        for (
+          let frame = 0;
+          frame < 1500 && host.querySelector(".remote-calibration");
+          frame++
+        ) {
+          await tick()
+        }
+        expect(host.querySelector(".remote-calibration")).toBeNull()
+        expect(recorder.stops).toHaveLength(2)
+        const benchmarkResult = await exportResult()
+        expect(benchmarkResult.freeMotionBenchmark.targets).toHaveLength(5)
+        expect(
+          benchmarkResult.freeMotionBenchmark.readings.length
+        ).toBeGreaterThan(800)
+        expect(benchmarkResult.calibration).toEqual(initialResult.calibration)
+        expect(benchmarkResult.validation).toEqual(initialResult.validation)
+        const bounds = spyOn(
+          HTMLElement.prototype,
+          "getBoundingClientRect"
+        ).mockImplementation(function (this: HTMLElement) {
+          if (!this.classList.contains("remote-target"))
+            return originalBounds.call(this)
+          const left =
+            (parseFloat(this.style.left) * window.innerWidth) / 100 - 5
+          const top =
+            (parseFloat(this.style.top) * window.innerHeight) / 100 - 5
+          return {
+            left,
+            top,
+            width: 10,
+            height: 10,
+            x: left,
+            y: top,
+            right: left + 10,
+            bottom: top + 10,
+            toJSON() {},
+          }
+        })
+        try {
+          await click("Eye shifts while turned")
+          await click("Start with session recording")
+          for (
+            let frame = 0;
+            frame < 400 && host.querySelector(".remote-calibration");
+            frame++
+          ) {
+            await tick()
+          }
+        } finally {
+          bounds.mockRestore()
+        }
+        expect(host.querySelector(".remote-calibration")).toBeNull()
+        const shifts = await exportResult()
+        expect(shifts.gazeShiftBenchmark.targets).toHaveLength(18)
+        for (const target of shifts.gazeShiftBenchmark.targets) {
+          expect(target.startedAt).toBeNumber()
+          expect(target.attempted).toBeGreaterThan(0)
+        }
+        expect(shifts.calibration).toEqual(initialResult.calibration)
+        expect(shifts.validation).toEqual(initialResult.validation)
+        expect(shifts.freeMotionBenchmark).toEqual(
+          benchmarkResult.freeMotionBenchmark
+        )
+        await click("Finish recording")
+        expect(
+          JSON.parse(JSON.stringify(recorder.stops[2]?.[1])).gazeShiftBenchmark
+        ).toEqual(shifts.gazeShiftBenchmark)
+        expect(
+          JSON.parse(JSON.stringify(recorder.stops[2]?.[1])).freeMotionBenchmark
+        ).toEqual(benchmarkResult.freeMotionBenchmark)
+        await click("Discard")
       }
-      await click("Validate adjustment")
+      await click("Five-dot check")
       await click("Continue")
       for (let i = 0; i < 250 && host.querySelector(".remote-calibration"); i++)
         await tick()
@@ -1082,7 +1256,7 @@ test.each([
         }
       }
       gazeError = 0.15
-      await click("Validate adjustment")
+      await click("Five-dot check")
       expect(host.querySelector(".remote-calibration")?.textContent).toContain(
         "Accuracy is reported after all targets"
       )
@@ -1106,7 +1280,7 @@ test.each([
       expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
         "Results"
       )
-      await click("Validate adjustment")
+      await click("Five-dot check")
       await click("Continue")
       missingEyes = true
       for (let i = 0; i < 550 && host.querySelector(".remote-calibration"); i++)
@@ -1119,7 +1293,7 @@ test.each([
       missingEyes = false
       gazeError = 0
       await tick()
-      await click("Validate adjustment")
+      await click("Five-dot check")
       await click("Continue")
       for (let i = 0; i < 450 && host.querySelector(".remote-calibration"); i++)
         await tick()
@@ -1158,7 +1332,7 @@ test.each([
           "Validation"
         )
         gazeError = 0
-        await click("Validate gaze")
+        await click("Start five-dot check")
         await click("Continue")
         for (
           let frame = 0;
@@ -1295,7 +1469,232 @@ test.each([
       ).toBeCloseTo(originalLeft)
       expect(host.textContent).not.toContain("Previous accuracy check")
       if (reloadProfile) {
-        const current = await exportResult()
+        quarterBias[1]![0] = 0.045
+        const runCheck = async (name: string) => {
+          await click(name)
+          await click("Continue")
+          for (
+            let frame = 0;
+            frame < 650 && host.querySelector(".remote-calibration");
+            frame++
+          )
+            await tick()
+          expect(host.querySelector(".remote-calibration")).toBeNull()
+          return exportResult()
+        }
+        gazeError = 0.055
+        const quick = await runCheck("Three-dot check")
+        expect(quick.gazeOffset).toEqual([0, 0])
+        expect(quick.accuracyVerified).toBe(false)
+        gazeError = 0
+        centerBias = -0.075
+        const centerBiased = await runCheck("Detailed check")
+        await runCheck("Three-dot check")
+        await click("Recenter eye tracking")
+        for (
+          let frame = 0;
+          frame < 100 && host.querySelector(".remote-calibration");
+          frame++
+        )
+          await tick()
+        expect(host.textContent).toContain(
+          "The proposed center shift increased error"
+        )
+        const rejected = await exportResult()
+        expect(rejected.gazeOffset).toEqual(centerBiased.gazeOffset)
+        expect(rejected.calibration).toEqual(centerBiased.calibration)
+        centerBias = 0
+        const before = await runCheck("Detailed check")
+        expect(before.validation.targetCount).toBe(13)
+        expect(before.sessionAlignment).toBeNull()
+        expect(
+          host.querySelector<HTMLSelectElement>(
+            '[aria-label="Area to improve"]'
+          )?.value
+        ).toBe("bottom-left")
+        areaSteadiesAt = clock + 1700
+        const updated = await runCheck("Improve this area")
+        const evidence = updated.areaRefinementEvidence
+        const firstDot = (reading: { targetId: number }) =>
+          reading.targetId === 0
+        expect(
+          evidence.attemptedReadings.filter(firstDot).length
+        ).toBeGreaterThan(evidence.readings.filter(firstDot).length)
+        expect(evidence.readings.filter(firstDot)[0].timestamp).toBeGreaterThan(
+          evidence.attemptedReadings.filter(firstDot)[0].timestamp
+        )
+        expect([
+          ...new Set(
+            evidence.readings.map(
+              (reading: { targetId: number }) => reading.targetId
+            )
+          ),
+        ]).toEqual([0, 1, 2, 3, 4])
+        expect(host.textContent).toContain("Hide gaze dot")
+        expect(Object.keys(updated.sessionAlignment.areas)).toEqual([
+          "bottom-left",
+        ])
+        expect(updated.sessionAlignment.areas["bottom-left"][0][0]).toBeCloseTo(
+          -0.045,
+          2
+        )
+        expect(updated.accuracyVerified).toBe(false)
+        expect(updated.calibration).toEqual(before.calibration)
+        const local = await runCheck("Detailed check")
+        expect(local.areaRefinementHistory.at(-1).decisions[0]).toMatchObject({
+          area: "bottom-left",
+          reason: "applied",
+        })
+        expect(local.validationAlignment).toEqual(local.sessionAlignment)
+        expect(local.areaRefinementComparison.beforePx).toBeGreaterThan(
+          local.areaRefinementComparison.afterPx
+        )
+        expect(local.areaRefinementComparison.dots).toBe(13)
+        expect(host.textContent).toContain("Last refinement result")
+        expect(local.accuracyVerified).toBe(true)
+        for (const [index, dot] of local.validation.targets.entries()) {
+          const prior = before.validation.targets[index]
+          if (dot.target[0] < 0.5 && dot.target[1] > 0.5) {
+            expect(dot.meanPixels).toBeLessThan(prior.meanPixels * 0.1)
+          } else {
+            expect(dot.meanPixels).toBeCloseTo(prior.meanPixels, 3)
+          }
+        }
+        // The displaced center falls inside the already-refined bottom-left quarter.
+        gazeError = -0.12
+        verticalDrift = 0.11
+        await tick()
+        const drifted = await exportResult()
+        const driftPx = Math.hypot(
+          (drifted.screenPosition[0] - 0.5) * window.innerWidth,
+          (drifted.screenPosition[1] - 0.5) * window.innerHeight
+        )
+        await click("Recenter eye tracking")
+        for (
+          let frame = 0;
+          frame < 100 && host.querySelector(".remote-calibration");
+          frame++
+        )
+          await tick()
+        expect(host.textContent).toContain(
+          `Gaze recentered by ${Math.round(driftPx)} px`
+        )
+        const oneArea = await runCheck("Detailed check")
+        expect(oneArea.validation.meanPixels).toBeLessThan(2)
+        expect(oneArea.sessionAlignment).toEqual(local.sessionAlignment)
+        await click("Undo recenter")
+        const select = host.querySelector<HTMLSelectElement>(
+          '[aria-label="Area to improve"]'
+        )!
+        expect(
+          [...select.options].some((option) => option.value === "all")
+        ).toBe(true)
+        select.value = "all"
+        await act(async () =>
+          select.dispatchEvent(new Event("change", { bubbles: true }))
+        )
+        quarterBias[0] = [-0.035, 0.028]
+        quarterBias[1]![1] = -0.051
+        gazeError = 0.025
+        verticalDrift = 0.022
+        await click("Improve all quarters")
+        await click("Continue")
+        for (
+          let frame = 0;
+          frame < 270 && !host.textContent?.includes("Top right · Dot");
+          frame++
+        )
+          await tick()
+        expect(host.textContent).toContain("Top right · Dot")
+        await click("Cancel capture")
+        const canceled = await exportResult()
+        expect(canceled.sessionAlignment).toEqual(local.sessionAlignment)
+        expect(canceled.gazeOffset).toEqual(local.gazeOffset)
+        await runCheck("Detailed check")
+        await click("Improve all quarters")
+        await click("Continue")
+        const visited = new Set<string>()
+        for (
+          let frame = 0;
+          frame < 1600 && host.querySelector(".remote-calibration");
+          frame++
+        ) {
+          const dot = host.querySelector<HTMLElement>(".remote-target")
+          if (dot) visited.add([dot.style.left, dot.style.top].join("/"))
+          await tick()
+        }
+        expect(visited.size).toBe(21)
+        expect([...visited].at(-1)).toBe("50%/50%")
+        const whole = await exportResult()
+        expect(whole.calibration).toEqual(local.calibration)
+        expect(Object.keys(whole.sessionAlignment.areas).sort()).toEqual([
+          "bottom-left",
+          "bottom-right",
+          "top-left",
+          "top-right",
+        ])
+        expect(whole.sessionAlignment.areas["bottom-left"]).toEqual(
+          local.sessionAlignment.areas["bottom-left"]
+        )
+        expect(whole.gazeOffset[0]).toBeCloseTo(-0.025, 3)
+        expect(whole.gazeOffset[1]).toBeCloseTo(-0.022, 3)
+        const refinementReport = () =>
+          host.querySelector('[aria-label="Last refinement result"]')
+        expect(refinementReport()?.closest("details")).toBeNull()
+        expect(refinementReport()?.textContent).toContain(
+          "3 of 4 quarter corrections applied"
+        )
+        expect(refinementReport()?.textContent).toContain("Bottom left")
+        expect(refinementReport()?.textContent).toContain("Center updated")
+        expect(refinementReport()?.textContent).toContain("on two check dots")
+        const current = await runCheck("Detailed check")
+        expect(current.validation.targetCount).toBe(13)
+        expect(current.validation.meanPixels).toBeLessThan(2)
+        await click("Improve all quarters")
+        await click("Continue")
+        noisyCenter = true
+        for (
+          let frame = 0;
+          frame < 1000 && host.querySelector(".remote-calibration");
+          frame++
+        )
+          await tick()
+        noisyCenter = false
+        expect(host.querySelector(".remote-calibration")).toBeNull()
+        expect(refinementReport()?.textContent).toContain(
+          "No quarter corrections applied"
+        )
+        expect(refinementReport()?.textContent).toContain("Center kept")
+        expect(refinementReport()?.textContent).toContain(
+          "gaze estimate varied"
+        )
+        expect(refinementReport()?.textContent).toContain(
+          "Recenter eye tracking"
+        )
+        const kept = await exportResult()
+        expect(kept.areaRefinementHistory.at(-1).centerIssue).toBe(
+          "variable-estimate"
+        )
+        expect(kept.calibration).toEqual(current.calibration)
+        expect(kept.sessionAlignment).toEqual(current.sessionAlignment)
+        expect(kept.gazeOffset).toEqual(current.gazeOffset)
+        await click("Recenter eye tracking")
+        noisyCenter = true
+        for (
+          let frame = 0;
+          frame < 250 && host.querySelector(".remote-calibration");
+          frame++
+        )
+          await tick()
+        noisyCenter = false
+        expect(host.querySelector(".remote-calibration")).toBeNull()
+        expect(host.textContent).toContain("investigate the tracker")
+        const failedRetry = await exportResult()
+        expect(failedRetry.centerCheckIssue).toEqual({
+          reason: "variable-estimate",
+          attempts: 2,
+        })
+        expect(failedRetry.gazeOffset).toEqual(current.gazeOffset)
         const digest = await crypto.subtle.digest(
           "SHA-256",
           new TextEncoder().encode(cameraId)
@@ -1345,6 +1744,9 @@ test.each([
         )
         expect(host.querySelector(".remote-calibration")).toBeNull()
         expect(host.textContent).toContain("Loaded · saved calibration")
+        expect((await exportResult()).sessionAlignment).toEqual(
+          current.sessionAlignment
+        )
         const originalHeight = Object.getOwnPropertyDescriptor(
           window,
           "innerHeight"
@@ -1360,6 +1762,29 @@ test.each([
           expect((await exportResult()).calibration).toEqual(
             current.calibration
           )
+          gazeError = 0.08
+          await tick()
+          await click("Recenter eye tracking")
+          for (
+            let frame = 0;
+            frame < 100 && host.querySelector(".remote-calibration");
+            frame++
+          )
+            await tick()
+          expect(host.querySelector(".remote-calibration")).toBeNull()
+          expect((await exportResult()).screenPosition[0]).toBeCloseTo(0.5, 2)
+          const restoredCheck = await runCheck("Detailed check")
+          expect(restoredCheck.validation.meanPixels).toBeLessThan(2)
+          expect(restoredCheck.sessionAlignment).toEqual(
+            current.sessionAlignment
+          )
+          await click("Undo recenter")
+          gazeError = 0
+          await click("Restore five-dot calibration")
+          const fiveDot = await exportResult()
+          expect(fiveDot.calibration).toEqual(before.calibration)
+          expect(fiveDot.sessionAlignment).toBeNull()
+          expect(fiveDot.gazeOffset).toEqual([0, 0])
           Object.defineProperty(window, "innerHeight", {
             configurable: true,
             value: savedSize[1] - 72,
@@ -1369,13 +1794,24 @@ test.each([
           const select = host.querySelector<HTMLSelectElement>(
             '[aria-label="Calibration profile"]'
           )!
-          select.value = "personal-webcam"
-          await act(async () =>
-            select.dispatchEvent(new Event("change", { bubbles: true }))
-          )
-          const mismatch = host.querySelector('[role="alert"]')?.textContent
-          expect(mismatch).toContain(savedSize.join(" × "))
-          expect(mismatch).toContain(`${savedSize[0]} × ${savedSize[1] - 72}`)
+          if (!mobile) {
+            expect(select.disabled).toBe(true)
+            const resized = await exportResult()
+            expect(resized.calibration).toEqual(fiveDot.calibration)
+            expect(resized.accuracyVerified).toBe(false)
+            expect(host.textContent).toContain("Window adjusted")
+            expect(resized.viewportProjection.scale[1]).toBeCloseTo(
+              savedSize[1] / (savedSize[1] - 72)
+            )
+          } else {
+            select.value = "personal-webcam"
+            await act(async () =>
+              select.dispatchEvent(new Event("change", { bubbles: true }))
+            )
+            const mismatch = host.querySelector('[role="alert"]')?.textContent
+            expect(mismatch).toContain(savedSize.join(" × "))
+            expect(mismatch).toContain(`${savedSize[0]} × ${savedSize[1] - 72}`)
+          }
         } finally {
           if (originalHeight)
             Object.defineProperty(window, "innerHeight", originalHeight)
@@ -1384,6 +1820,18 @@ test.each([
         }
         await tick()
         expect((await exportResult()).calibration).toEqual(current.calibration)
+        if (!mobile) {
+          const profile = host.querySelector<HTMLSelectElement>(
+            '[aria-label="Calibration profile"]'
+          )!
+          expect(profile.disabled).toBe(false)
+          expect((await exportResult()).gazeOffset).toEqual([0, 0])
+          profile.value = "personal-webcam"
+          await act(async () =>
+            profile.dispatchEvent(new Event("change", { bubbles: true }))
+          )
+          expect((await exportResult()).gazeOffset).toEqual(current.gazeOffset)
+        }
         if (mobile) {
           const flip = async (angle: number) => {
             rotation.angle = angle
@@ -1391,14 +1839,14 @@ test.each([
             await tick()
           }
           expect((await exportResult()).phoneRotation).toBe(90)
-          await click("Recenter with one dot")
+          await click("Recenter eye tracking")
           await flip(270)
           expect(host.querySelector(".remote-calibration")).toBeNull()
           expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
             "Calibration"
           )
           expect(
-            host.querySelector('[aria-label="Recenter with one dot"]')
+            host.querySelector('[aria-label="Recenter eye tracking"]')
           ).toBeNull()
           const size = [window.innerWidth, window.innerHeight] as const
           const dimensions = ["innerWidth", "innerHeight"] as const
@@ -1437,7 +1885,7 @@ test.each([
         restingYaw = 0.025
         gazeError = 0.035
         await tick()
-        await click("Recenter with one dot")
+        await click("Recenter eye tracking")
         for (
           let frame = 0;
           frame < 100 && host.querySelector(".remote-calibration");
@@ -1456,8 +1904,9 @@ test.each([
         const restored = await exportResult()
         expect(restored.webcamHeadCenter).toBeNull()
         expect(restored.gazeOffset).toEqual(current.gazeOffset)
-        gazeError = 0
-        await click("Recenter with one dot")
+        gazeError = 0.035
+        await tick()
+        await click("Recenter eye tracking")
         for (
           let frame = 0;
           frame < 100 && host.querySelector(".remote-calibration");
@@ -1467,7 +1916,11 @@ test.each([
           await tick()
         }
         expect(host.textContent).toContain("Hold your head still")
-        expect((await exportResult()).webcamHeadCenter).toBeNull()
+        const gazeOnly = await exportResult()
+        expect(gazeOnly.webcamHeadCenter).toBeNull()
+        expect(gazeOnly.gazeOffset[0]).toBeCloseTo(-0.035, 2)
+        expect(gazeOnly.screenPosition[0]).toBeCloseTo(0.5, 2)
+        await click("Undo recenter")
         restingYaw = 0
         gazeError = 0
         await tick()
@@ -1536,7 +1989,7 @@ test.each([
       )
       const width = window.innerWidth
       try {
-        await click("Validate adjustment")
+        await click("Five-dot check")
         await click("Continue")
         Object.defineProperty(window, "innerWidth", {
           configurable: true,
@@ -1545,6 +1998,9 @@ test.each([
         await act(async () => window.dispatchEvent(new Event("resize")))
         expect(host.textContent).toContain("Window size changed")
         await click("Cancel capture")
+        await act(async () => {
+          await Bun.sleep(900)
+        })
         expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
           "Calibration"
         )

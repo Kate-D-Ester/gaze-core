@@ -234,6 +234,49 @@ async function storedEntries(blob: Blob) {
   return entries
 }
 
+test("temporary sessions skip hidden frames and retain both visible intervals", async () => {
+  const recorder = new RemoteCaptureRecorder()
+  const env = captureEnvironment()
+  try {
+    recorder.start(env.video as unknown as HTMLVideoElement, { session: true })
+    const start = performance.now()
+    env.frame(start + 20, 0.02, 1, start + 19)
+    env.document.hidden = true
+    env.document.dispatchEvent(new Event("visibilitychange"))
+    env.video.dispatchEvent(new Event("pause"))
+    env.frame(start + 40, 0.04, 2, start + 39)
+    expect(env.drawCount).toBe(1)
+    expect(recorder.getSnapshot().status).toBe("recording")
+    env.document.hidden = false
+    env.document.dispatchEvent(new Event("visibilitychange"))
+    env.frame(start + 200, 0.2, 3, start + 199)
+    const sample = reading(start + 199).observation
+    sample.vectors = {
+      coordinateSpace: "camera-image-x-right-y-down-z-toward-camera",
+      face: null,
+      leftEye: null,
+      rightEye: null,
+    }
+    recorder.observe(sample)
+    await recorder.stop()
+    expect(recorder.getSnapshot()).toMatchObject({
+      status: "ready",
+      frameCount: 2,
+      error: "",
+    })
+    const entries = await storedEntries(await recorder.archive())
+    expect(
+      JSON.parse(entries["observations.json"]!)[0].observation.vectors
+    ).toEqual(sample.vectors)
+    recorder.dispose()
+    expect(recorder.getSnapshot().status).toBe("idle")
+    await expect(recorder.archive()).rejects.toThrow()
+  } finally {
+    recorder.dispose()
+    env.restore()
+  }
+})
+
 test("calibration capture joins source-time targets and preserves observation gaps", async () => {
   const recorder = new RemoteCaptureRecorder()
   const env = captureEnvironment()

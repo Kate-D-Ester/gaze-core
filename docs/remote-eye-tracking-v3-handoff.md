@@ -1,4 +1,41 @@
-# Remote eye tracking V3 integration handoff
+# Codex integration guide: Remote, Screen and Scene
+
+## Current contract — December 12, 2026
+
+This is the agent entry point. User-facing instructions live in the [human guide index](../README.md#choose-a-guide). Maintain the two audiences separately. Do not put worktree paths, temporary lab results or agent prompts in setup instructions.
+
+| Owner | Scope | Required checks |
+| --- | --- | --- |
+| Remote | `screens/remote-eye-tracking-page.tsx`, `features/remote-eye-tracking`, Remote routes and recordings | `bun test tests/remote-eye-tracking tests/gaze-bubble` |
+| Scene and Screen | `screens/eye-tracking-workspace.tsx`, Scene features, scoped route styles, fixtures and calibration assets. | `bun test tests/scene-eye-tracking tests/eye-tracking` |
+| Integration | Shared camera sources, calibration, recording contracts, runtime assets, dependency lock and documentation indexes | `bun test tests/tracking-calibration tests/gaze-correction` and the full gates below |
+
+Source paths are relative to `frontend/apps/web/src`. Run Bun commands from `frontend`.
+
+1. Compare both branches against their common ancestor **and** list untracked files. Record ownership before editing a shared path. Never replace an entire feature directory with the other checkout.
+2. Keep the existing Screen and Scene camera controls unchanged. Retain the runtime sources and model in `frontend/research/gaze-3d`. Use `apps/web/scripts/prepare-vision.ts` to prepare the bundled vision assets. Do not copy old build outputs into the source tree.
+3. Keep Remote's unauthenticated trial menu covered in its own route suite. Scene tests must not depend on a specific Remote branch. Preserve `gazecore.theme` for trial UI, separate from account preferences. Do not change targets, camera frames, capture timing or profile compatibility during a styling pass.
+4. Check duplicate logic across both deltas. Extract shared behavior, not coincidentally similar data structures. Keep type declarations in matching `.types.ts` files. Prefer named operations and explicit failure paths. Keep the calibration fit and holdout sets disjoint, including when IDs repeat. Never substitute cursor smoothness for raw accuracy.
+5. Validate a fresh combined tree: `bun install --frozen-lockfile`, `bun test`, `bun run lint`, `bun run typecheck`, `bun run build`. Run `git diff --check` on each checkout. Review untracked files separately. Check relative links after updating the relevant human guide and agent procedures together.
+6. Report the exact scope, failing gates, hardware gaps and whether changes were only staged, merged or deployed. Physical checks require actual cameras, a return with a saved profile, independent edge targets and motion; synthetic tests cannot certify these.
+
+## Remote accuracy replay — December 12, 2026
+
+- `gazeShiftBenchmark` is evaluation-only. Keep its calibration, offset, alignment and projection snapshot with the readings. Replay the stream in timestamp order without target resets. `firstHitMs` is elapsed time from committed target layout to the first captured estimate within 35% of the jump length, not sensor latency or a verified saccade. `timing.endToEndMs` records frame age at result delivery. Use `responseErrorPx` for relative motion, including stationary-cursor controls. Null means insufficient evidence or no hit, never zero. Cursor values are reconstructed from sampled observations, not measured display paint times.
+- Three development sessions yielded 2,038 of 5,960 raw estimates strictly below 100 CSS px during free motion; 59 of 974 for absolute yaw ≥ 0.45 rad. Additive six-axis pose fits failed when holding out the session and dot together. Horizontal inter-eye difference reduced free-motion mean raw error from 189.5 to 185.7 px but increased return mean from 89.5 to 105.6 px. Restricting it to large turns lost the movement benefit. Do not deploy these coefficients.
+
+- [Turn-filter decision](remote-eye-tracking-v3.md#why-the-stronger-turn-filter-stayed-experimental--12-december-2026): do not promote the asymmetric-eye release veto or bounded relative-step variant. For synthetic controls, pair an unchanged stream with a horizontal point shift of ±40, 120, 300 or 600 CSS px and opposing mirrored iris shift of distance / 1000. Compare the signed cursor displacement at the last sample within 350 ms with the injected step. Count misses above 35% absolute relative error. At native cadence, misses out of 216 were 197→195, 192→216, 137→180 and 91→151 respectively. These are sensitivity checks, not measured reading accuracy. Repeat at stride four, all offsets. Keep calibration and cursor results separate.
+- Image replay decoded 12,432 frames across four archives. Matched eye crops covered 5,359 of 5,960 scored free-motion estimates; keep the reference prediction for unmatched observations. A forest using image and motion features averaged 183.0 px when other sessions included the same dots but 338.5 px when withholding the tested dot across sessions. Reject that fit. Hold out both locations and sessions before comparing new appearance models. Treat all four archives as development data.
+
+- Freeze the baseline predictor and cursor together. For each private session, use its stored calibration, alignment, correction and viewport projection. Run independent stateful predictors on every observation in timestamp order, including invalid observations. Do not reset at targets. Only join target labels by timestamp after inference. Report missing attempts, raw and displayed errors, and compare paused or sparse streams separately.
+- For the [head-turn results](remote-eye-tracking-v3.md#head-turns-and-small-movements--12-december-2026), use free-phase readings with a recorded point, absolute yaw ≥ 0.45 rad for the severe slice, and target X > 0.5 for the right slice. Measure Euclidean CSS-pixel error. Repeat with strides 2–4, every offset. Check first arrival within 35% of target separation and verify replaying prefixes gives identical answers. Keep the three development sessions out of any independent confirmation set.
+- The small-step path uses mirrored iris X and upright screen Y. The normalized step must agree with iris motion and binocular disparity change within 33% of step magnitude. It applies to the cursor only. Test opposing steps, disagreement and stale frames; a frozen cursor can look excellent on a fixed-target test.
+- Rejected: adding pitch to turn risk increased missed injected steps. [Intel-style roll alignment](https://github.com/openvinotoolkit/open_model_zoo/blob/master/demos/gaze_estimation_demo/cpp/src/gaze_estimator.cpp) improved one matched video subset but worsened the next two. Replaying saved observations alone cannot evaluate a change in camera preprocessing. For model comparisons, retain synchronized video and frame IDs, separate calibration from validation, and include real phone captures and new users. See [ETH-XGaze](https://arxiv.org/abs/2007.15837) and [FAZE](https://arxiv.org/abs/1905.01941) for pose coverage and personal calibration research.
+
+## Historical archive — October 2026
+
+<details>
+<summary>Original pipeline evidence and superseded integration instructions (not current commands)</summary>
 
 Use this document when integrating `codex/v3-webcam-gaze` into another branch. It records the implemented UI, user experience, tracking contracts, and checks that must survive the merge. This is an integration guide, not a request to redesign the page or replace its algorithms.
 
@@ -216,6 +253,4 @@ Remaining uncertain examples include clip 2 frame 869 eye 1 and clip 1 frame 330
 
 Buttercup is a future research candidate. Separate pupil/iris/lid segmentation, visibility-aware ellipse fitting, bounded local refinement, and a shared binocular objective may be useful. Its RAW16 sensor model is not compatible with our ordinary camera frames; its published small development results do not establish gains here. No explicit reuse license was found in the inspected repository. Keep any future implementation separate from this integration, establish code/model reuse rights, and evaluate it against an independently labeled holdout before claiming improvement. Source assessment: [Buttercup model](https://buttercup.caskey.org/custom-model.html), [refinement results](https://buttercup.caskey.org/limbus-refiner.html), [CondSeg paper](https://arxiv.org/html/2408.17231v1).
 
-## Prompt to give the merging agent
-
-> Integrate `codex/v3-webcam-gaze` into the intended destination branch. First read `docs/remote-eye-tracking-v3-handoff.md`, the latest sections of `docs/remote-eye-tracking-v3.md`, and `research/WebEyeTrack-NOTICE.md`. Preserve the compact icon UI, public routes, pre-start camera selection, automatic full-face IR pipeline, shared pupil tracker, synchronized head-aware calibration, and local replay lifecycle. Integrate the complete dependency and asset changes. Treat the original design spec as historical where the handoff supersedes it; Buttercup is research only. Resolve destination conflicts without discarding unrelated work. Run the documented merge gates and report changed files, test results, browser/device checks, and remaining limits. Do not equate coverage with accuracy or add a redesign, model replacement, upload, deployment, or push to this task.
+</details>

@@ -110,6 +110,7 @@ export function drawGazeBubbleOverlay(
 }
 
 export function GazeBubbleOverlay({
+  motion,
   point,
   timestamp,
   errorRadiusPx = null,
@@ -168,6 +169,7 @@ export function GazeBubbleOverlay({
     }
   }, [fixed, imageWidth, imageHeight])
   const bubble = useGazeBubble({
+    motion,
     point,
     timestamp,
     view,
@@ -218,8 +220,15 @@ export function GazeBubbleOverlay({
   const rawY =
     bubble && view ? (bubble.rawPoint[1] - bubble.center[1]) * view.height : 0
   const rawInside =
-    drawUncertainty && bubble && Math.hypot(rawX, rawY) + 1.5 <= bubble.radiusPx
+    profile !== "remote-webcam" &&
+    drawUncertainty &&
+    bubble &&
+    Math.hypot(rawX, rawY) + 1.5 <= bubble.radiusPx
   const radius = drawUncertainty ? (bubble?.radiusPx ?? 0) : CURSOR_RADIUS_PX
+  const transition =
+    profile === "remote-webcam"
+      ? ""
+      : `motion-safe:transition-[left,top,width,height] motion-safe:ease-out ${stabilize ? "motion-safe:duration-100" : "motion-safe:duration-50"}`
   return (
     <div
       ref={container}
@@ -246,7 +255,7 @@ export function GazeBubbleOverlay({
         >
           {placement && (
             <div
-              className={`gaze-bubble motion-safe:transition-[left,top,width,height] motion-safe:ease-out ${stabilize ? "motion-safe:duration-100" : "motion-safe:duration-50"} ${markerClassName}`}
+              className={`gaze-bubble ${transition} ${markerClassName}`}
               aria-hidden="true"
               data-limited={bubble.limited}
               data-motion={bubble.motion}

@@ -1,6 +1,20 @@
 import type { CalibrationSample, Point } from "./remote-eye-tracking.types"
 
 export type HeadCheckAxis = "x" | "y" | "scale" | "yaw" | "pitch" | "roll"
+export type DriftPair = {
+  reference: number
+  travel: number
+  start: Point
+  end: Point
+  target: Point
+  moving: { value: number; point: Point }[]
+}
+export type WebcamDrift = {
+  axis: HeadCheckAxis
+  reference: number
+  travel: number
+  correction: Point
+}
 export type HeadCheckMovement = { label: string; cue: string; span: number }
 export type HeadCheckTarget = {
   target: Point

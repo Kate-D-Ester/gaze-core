@@ -7,7 +7,11 @@ import type {
   IrEyeAcquisitionCandidate,
   IrEyeBackgroundCandidate,
   IrEyeCoordinates,
+  IrPupilRefinementEye,
+  IrPupilRefinementPatch,
   IrPupilSizeEvidence,
+  RefinementHistory,
+  RefinementFrame,
 } from "./ir-eye-tracker.types"
 import {
   detectIrEye,
@@ -17,7 +21,11 @@ import {
 } from "./ir-features"
 import { prepareIrEye, prepareIrLocalEye } from "./ir-preprocessing"
 import type { Point } from "./remote-eye-tracking.types"
-export type { IrEyeCoordinates } from "./ir-eye-tracker.types"
+export type {
+  IrEyeCoordinates,
+  IrPupilRefinementEye,
+  IrPupilRefinementPatch,
+} from "./ir-eye-tracker.types"
 
 /** Compare recovery evidence in the independently measured head frame. */
 function eyeFramePupil(
@@ -462,32 +470,6 @@ export class IrEyeTracker {
   }
 }
 
-export type IrPupilRefinementEye = {
-  center: Point
-  radius: number
-  strongEvidence: boolean
-  polarity?: "dark" | "bright"
-  origin: Point
-  span: number
-  angle: number
-}
-
-export type IrPupilRefinementPatch = {
-  gray: Uint8Array
-  width: number
-  height: number
-  x: number
-  y: number
-  scaleX: number
-  scaleY: number
-}
-
-type RefinementHistory = {
-  local: Point
-  normalizedRadius: number
-  signature: number[]
-}
-
 const REFINEMENT_MAX_AGE_MS = 350
 const REFINEMENT_ANGLES = Array.from({ length: 24 }, (_, i) => [
   Math.cos((i * Math.PI) / 12),
@@ -733,10 +715,7 @@ function strongerPupilCenter(
 
 /** Correct a fresh weak center only when current pixels independently support a unilateral repair. */
 export class IrBinocularPupilRefiner {
-  private previous: {
-    timestamp: number
-    eyes: [RefinementHistory, RefinementHistory]
-  } | null = null
+  private previous: RefinementFrame | null = null
 
   reset(): void {
     this.previous = null

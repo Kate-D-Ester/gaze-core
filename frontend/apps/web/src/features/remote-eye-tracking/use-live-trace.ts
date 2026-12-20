@@ -5,7 +5,7 @@ import type {
   RemoteLiveTraceOptions,
 } from "./live-trace.types"
 import type { RemoteTargetEvent } from "./calibration-overlay.types"
-import type { RemoteObservation } from "./remote-eye-tracking.types"
+import type { Point, RemoteObservation } from "./remote-eye-tracking.types"
 
 /** Changing the mapping or its coordinate context starts a fresh diagnostic window. */
 export function useRemoteLiveTrace({
@@ -48,17 +48,33 @@ export function useRemoteCapture() {
   const [error, setError] = useState("")
   const [message, setMessage] = useState("")
   const [downloading, setDownloading] = useState(false)
+  const [session, setSession] = useState(false)
   const exporting = useRef(false)
   useEffect(() => {
-    const current = new RemoteCaptureRecorder()
-    recorder.current = current
-    const unsubscribe = current.subscribe(() =>
+    const initialize = () => {
+      const current = new RemoteCaptureRecorder()
+      recorder.current = current
+      current.subscribe(() => setSnapshot(current.getSnapshot()))
       setSnapshot(current.getSnapshot())
-    )
-    return () => {
-      unsubscribe()
-      current.dispose()
+    }
+    const release = () => {
+      recorder.current?.dispose()
       recorder.current = null
+    }
+    const restore = () => {
+      if (!recorder.current) {
+        initialize()
+        setSession(false)
+        setDownloading(false)
+      }
+    }
+    initialize()
+    window.addEventListener("pagehide", release)
+    window.addEventListener("pageshow", restore)
+    return () => {
+      window.removeEventListener("pagehide", release)
+      window.removeEventListener("pageshow", restore)
+      release()
     }
   }, [])
   const start = useCallback(
@@ -70,9 +86,10 @@ export function useRemoteCapture() {
           throw new Error("The recorder is not ready yet.")
         }
         recorder.current.start(video, metadata)
+        setSession(metadata.session === true)
         const mode =
           typeof metadata.mode === "string" ? metadata.mode : "remote"
-        filename.current = `gazecore-${mode}-calibration-${new Date().toISOString().replace(/[:.]/g, "-")}.zip`
+        filename.current = `gazecore-${mode}-${metadata.session ? "session" : "calibration"}-${new Date().toISOString().replace(/[:.]/g, "-")}.zip`
         return true
       } catch (cause) {
         setError(
@@ -88,18 +105,31 @@ export function useRemoteCapture() {
     []
   )
   const observe = useCallback(
-    (observation: RemoteObservation) => recorder.current?.observe(observation),
+    (observation: RemoteObservation, point?: Point | null) =>
+      recorder.current?.observe(observation, point),
     []
   )
   const stop = useCallback(
     (reason?: string, results?: Record<string, unknown>) => {
+      if (
+        session &&
+        reason &&
+        [
+          "page-hidden",
+          "navigation",
+          "canceled",
+          "tracking-interrupted",
+        ].includes(reason)
+      ) {
+        return
+      }
       void recorder.current?.stop(reason, results).catch((cause) => {
         setError(
           cause instanceof Error ? cause.message : "Could not finish recording."
         )
       })
     },
-    []
+    [session]
   )
   const discard = useCallback(() => {
     if (exporting.current) {
@@ -128,8 +158,10 @@ export function useRemoteCapture() {
       link.href = url
       link.download = filename.current
       link.click()
-      current.clear()
-      setMessage("Download started. Temporary capture cleared.")
+      if (!session) {
+        current.clear()
+        setMessage("Download started. Temporary capture cleared.")
+      }
     } catch (cause) {
       if (recorder.current === current) {
         setError(
@@ -149,8 +181,9 @@ export function useRemoteCapture() {
         setDownloading(false)
       }
     }
-  }, [])
+  }, [session])
   return {
+    session,
     ...snapshot,
     error: error || snapshot.error,
     message,

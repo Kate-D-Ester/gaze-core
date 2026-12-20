@@ -1,5 +1,171 @@
 # Remote eye tracking V3
 
+## Start here
+
+1. Open `/trial/remote-eye-tracking` without signing in. Choose your camera type, select the device and allow camera access. For local setup, see [Run locally](#run-locally).
+2. For an RGB webcam, center the lens above or below the display. Match the placement controls to your setup. Keep both eyes visible and use your normal posture.
+3. Follow the five calibration dots. Then run the detailed 13-dot check. The calibration fits your gaze; the check measures how well that fit works on separate observations.
+4. In **Check**, compare each ring (target) with the filled dot (mean gaze). Select a target to see error. A stable cursor can still be consistently wrong. Check the edges, not only the center.
+5. Save a profile under **Tools** for this person and camera setup. After returning, check the center and corners before relying on the saved fit.
+
+| Symptom | What to do |
+| --- | --- |
+| Similar offset across the screen | Choose **Recenter eye tracking**, hold the center and recheck the corners. Use **Undo recenter** if they worsen. |
+| Center correct, corners compressed or missed | Verify camera placement and display geometry, then recalibrate. A single center point cannot measure edge distortion. |
+| Drift only when moving | Run the [five-dot movement test](#five-dot-movement-benchmark-and-temporary-sessions--12-december-2026). Compare movement with the return to neutral. |
+| Camera permission denied | Open the page over HTTPS or localhost. Allow camera access in both browser site settings and system privacy settings, then retry. |
+| Camera missing or disconnected | Reconnect it, refresh the device list and select the camera. If you switch cameras, recalibrate. |
+| Tracking stopped responding | Return to the tab, close other apps using the camera and restart tracking. Check the center and corners before continuing. |
+| Profile unavailable | Confirm the camera and display match the saved setup. Do not force an incompatible profile. |
+
+**Privacy:** Session video is opt-in, silent and local. Download before closing or reloading the tab. Background interruptions can leave gaps. Discarding the temporary copy does not delete downloaded files or saved profiles. Treat exports as sensitive.
+
+## Eye shifts while turned
+
+In Results, choose **Eye shifts while turned**. You can use the current calibration. Choose **Record video & start** for a local video or run without video. If a session is already recording, continue with it. Keep the tab visible and the window size fixed.
+
+1. Turn your head slightly left and follow the dot with your eyes. Some jumps are small.
+2. At the second center dot, turn slightly right. Follow the remaining dots. The 18 targets take about 27 seconds.
+3. Export results. If recording, finish and download the session before closing the tab.
+
+This test does not train the tracker. It reports the number of valid raw estimates strictly below 100 CSS pixels after the first half-second at each dot, plus missing attempts. A short cursor shift counts as matched only if its measured change is within 35% of the requested movement, with at least three valid estimates on each side. A frozen cursor can be close to both dots without matching the movement. Head direction is prompted, not enforced; check the exported poses before interpreting the result.
+
+## Measurement history
+
+The dated entries below describe particular builds and experiments. Earlier settings, ports and model choices are not current setup instructions. Recorded accuracy does not guarantee a new person's results.
+
+### Why the stronger turn filter stayed experimental — 12 December 2026
+
+The filter made a fixed dot easier to hold but could also keep the cursor near the old dot after a genuine look away. We kept the existing tracker. On three desktop recordings from the same person, the stronger filter changed **displayed** error as follows. Lower is better.
+
+| Test | Current | Experimental |
+| --- | ---: | ---: |
+| Mean during movement (5,960 estimates) | 132.8 px | 122.8 px |
+| 95th percentile during large horizontal turns (974 estimates) | 858.4 px | 288.9 px |
+| Mean at right targets (2,376 estimates) | 123.1 px | 123.5 px |
+| Mean after returning to a saved setup (91 estimates) | 111.1 px | 111.1 px |
+| Simulated 600 px gaze changes missed during turns | 91 of 216 | 151 of 216 |
+
+Raw movement error stayed at 189.5 px on average. Both versions lacked estimates on 228 of 6,188 attempts. Neither delayed the first arrival relative to the other on the 12 recorded transitions. Those transitions do not cover looking elsewhere mid-turn. The simulation added horizontal shifts to recorded signals, not real eye movements. An independent check needs unpredictable changes of target while the head is already turned, including small reading steps and returns from both edges.
+
+## Head turns and small movements — 12 December 2026
+
+On desktop RGB, when head compensation moves an estimate farther outside the screen, the tracker reduces only the extra overshoot. It does not snap the estimate to a screen edge. During large turns, the cursor can follow a small relative movement when the two eyes agree and their motion matches the predicted step. This does not recalibrate the profile. On a phone, returning to a tab now checks for rotation even when the screen dimensions did not change. If calibration restarts, finish it in the orientation you intend to use.
+
+Three development recordings from one setup, 1512 × 949 CSS pixels, yielded 5,960 valid free-motion estimates from 6,188 attempts in both versions. Lower error is better. The 95th percentile shows how large the error gets near the worst end of the distribution.
+
+| Error in CSS pixels | Previous mean → new mean | Previous 95th percentile → new |
+| --- | --- | --- |
+| Raw estimate | 192.2 → 189.5 | 538.3 → 536.2 |
+| Displayed cursor | 134.1 → 132.8 | 319.2 → 320.2 |
+| Displayed cursor, right targets | 124.2 → 123.1 | 283.8 → 286.6 |
+| Displayed cursor, large horizontal turns | 194.7 → 194.0 | 858.4 → 858.4 |
+
+These are small average improvements, not reliable corner accuracy. The 12 recorded target transitions showed no added first-arrival delay. Clean simulated small steps improved from 3/18 to 18/18 hits, but 197/216 simulated 40 px steps superimposed on noisy turns still missed by more than 14 px. The recordings contain fixed targets, not labeled reading. They cannot establish real reading accuracy, performance on another person or physical phone accuracy.
+
+## Motion and reading decision — 12 December 2026
+
+The earlier range build is the reference for this experiment. In continuous replay 137 of 5,960 scored free-motion samples had displayed error above 500 CSS px. Only two immediately followed a gap over 180 ms between scored readings and one was single-eye. In 54 the absolute yaw difference from the setup midpoint exceeded 0.5 radians. These counts overlap. Repairing the first frame after a gap alone cannot resolve the tail.
+
+For each target and session, fit local pose residuals on the other two sessions excluding that target location everywhere. Compare three angles versus all six pose dimensions, three kernel widths, two correction gains and either translation or a local affine mapping. None of the 24 variants lowered raw mean error across all three sessions. Using the target ID to split training and evaluation is not a runtime prediction feature.
+
+An experimental cursor that follows coordinated eye motion with a bounded fast component reduced pooled continuous-stream mean/P95 from 134/319 to 120/253 px. The raw estimator was unchanged. Across the same 12 transitions at full cadence and three reduced cadences with all offsets, no first arrival was later. But neutral mean rose from 73 to 78 px, and session three's severe-yaw mean rose from 139 to 153 px. When injecting ±40 px steps into recorded noisy turns, 194/216 full-rate and 582/734 every-fourth-frame responses missed a ±14 px tolerance after up to 350 ms. These are synthetic perturbations, not reading labels. Do not deploy this filter on the strength of the fixation average.
+
+Next independent check: use the saved profile without refitting. Measure center first, then randomized edge holds before and after a return. Include short horizontal steps in both directions at fixed yaw and while turning, interleaved with unchanged targets. Score raw and displayed error, missing samples, false movement on holds and sustained arrival separately. Preserve a no-recenter comparison.
+
+## Live range and recenter — 12 December 2026
+
+The RGB operating range is distinct from evidence of accuracy. The warning and screen recording eligibility use independent margins beyond the setup bounds: 0.5 radians on each angle, 20% of the camera image on each translation axis, and a factor of 1.6 in apparent face scale in either direction. These are usability thresholds, not guarantees of acceptable error. Detection failures still take precedence. The tighter calibration and checked-pose tests still govern verification. IR behavior is unchanged.
+
+Use **Recenter eye tracking** from any Results view and look at the center dot until it disappears. This measures a session offset, not a new screen mapping. Undo restores the previous offset and head readout. A single point cannot measure horizontal compression or establish that a change is good for the corners. In the return recording the center was last, so replaying its correction on earlier corners is retrospective, not an independent trial.
+
+Desktop RGB permits extra horizontal reach only when the current point is on the side of the turn and the iris cue is farther outward. The added candidate is limited by the current distance from center, half the remaining distance to the border and 70% of the supporting iris difference. The existing disagreement and 12% correction caps still apply. Free-motion scoring now clears the prediction anchor on an invalid sample instead of carrying one visible eye across a gap.
+
+Three same-user desktop replays (1512 × 949 CSS px), previous edge build versus range build. Scored using the benchmark's attempted frames, not a continuous video stream. Values are counts or CSS pixels. Replaying stored observations does not benchmark camera inference or phones.
+
+| Recording | Valid free samples | Outside range | Raw mean | Cursor mean | Cursor P95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 08:41 | 2,157 | 1,571 → 444 | 177.36 → 176.41 | 125.31 → 124.43 | 275.77 → 269.25 |
+| 09:31 | 2,027 | 1,489 → 504 | 206.77 → 204.52 | 143.57 → 142.58 | 511.54 → 494.54 |
+| 10:08 | 1,776 | 1,185 → 405 | 198.63 → 197.44 | 137.83 → 137.72 | 308.68 → 308.17 |
+
+The warning did not trigger on any of 1,116 valid neutral/return samples. There were 228 unavailable free-motion attempts, excluded from both error calculations. The third benchmark's maximum cursor error increased from 822 to 945 px; raw maximum error still exceeded 1,000 px in every session. Five stationary validation means were unchanged. In continuous-stream replay one of 30 cadence/offset combinations regressed by 2 px mean; no arrival sample changed under the 35%-of-transition-distance criterion. This is not a reading latency study. All three recordings have now informed development. The return check still measured 110 px raw mean versus 56 px initially. Neither these data nor the looser warning threshold establish independent accuracy across poses or users.
+
+## Desktop edge compensation — 12 December 2026
+
+Moderate yaw can compress horizontal reach. Desktop RGB now expands horizontal displacement only outside the setup yaw range plus a 0.1 radian margin. Expansion tapers at the border and is bounded by disagreement between appearance, geometry and direction. At larger yaw the expansion fades; recovery uses supporting iris geometry instead. Upward drift is countered only when the mean appearance and direction cue is below the combined estimate. Each added axis adjustment is bounded to 12% of its dimension. Local area corrections fade with yaw/roll excursion, returning at the original pose. The saved alignment and manual offset are not rewritten. No target coordinates are passed to the runtime estimator.
+
+The cursor separately reduces the influence of oblique views using exponentially decaying confidence. A coherent shift in both eyes aligned with the screen displacement releases smoothing. Release duration depends on frame spacing. This is not a fixation lock: extended turns can still drift, and missed eye movements can lag. The raw estimate remains separate.
+
+### Replay evidence
+
+Both 1512 × 949 recordings were used in development. The baseline is the immediately preceding desktop build, not a comparison of different recordings. Each model used its own saved setup and alignment. Replays used observation timestamps, including transitions, not video frame indices. Original-build predictions matched all usable labeled samples to within 0.001 CSS px (2,580 reconstructed from compact observations and 2,394 with recorded vectors). Only valid free-motion samples contribute to the error columns below. Numbers are pooled across frames, in CSS pixels; lower is better.
+
+| Session | Valid / attempted | Raw mean | Cursor mean | Cursor P95 | Mean signed cursor X error on right targets | Cursor mean after return |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 08:41 UTC | 2,157 / 2,309 | 197 → 177 | 161 → 125 | 337 → 276 | −79 → −45 | 144 → 113 |
+| 09:31 UTC | 2,027 / 2,060 | 230 → 207 | 215 → 143 | 690 → 512 | −144 → −69 | 73 → 73 |
+
+Mean raw and cursor errors improved at all ten movement holds. Individual extreme errors can still exceed 1,000 px. At native sample cadence all eight transitions first entered a radius of 35% of the prior-to-next target distance on the same sample as before. These are large target changes, not a reading-speed or hardware latency test. Repeating with every second, third or fourth observation retained reduced mean cursor error versus the corresponding baseline. This simulates sparse inference, not a phone performance benchmark.
+
+Stationary checks (16) and (17) retained their original raw means, 53.3 and 57.4 px. Substituting the earlier setup on the later check gave 113.3 px. Using only the known center to estimate a translation changed mean error on the other twelve dots from 114.3 to 78.1 px with the older setup, but from 59.9 to 61.9 px with the matching setup. This is an offline translation experiment, not a test of automatic recentering. No permanent offset is inferred from unlabeled gaze.
+
+The replay estimates do not establish production readiness. For independent validation use a new session with the same saved profile after leaving and returning, randomized target order, repeated edge holds, and simultaneous head/eye reading movements. Record coverage, median and tail error, transition time and return-to-neutral error separately. The two development recordings cannot validate unseen users, devices or long-term stability.
+
+Research references: ETH-XGaze (arXiv:2007.15837, normalization_example.py), Few-Shot Adaptive Gaze Estimation (arXiv:1905.01941, NVlabs demo/normalization.py) and MPIIGaze (arXiv:1711.09017). These informed the pose and cross-session checks. The correction is a local heuristic, not a reproduction of those models or their published accuracy.
+
+## Five-dot movement benchmark and temporary sessions — 12 December 2026
+
+Desktop webcam tracking now uses changes in face pose and binocular iris position to smooth the cursor during motion and respond to coordinated glances. The benchmark exports `cursorPoint`, `cursorDriftP95Px` and `cursorErrorP95Px` separately. These replay the captured attempts, not the exact on-screen render history. Display smoothing does not correct raw gaze. Small glances during sustained head movement can still lag.
+
+For a five-dot desktop webcam setup without alignment, viewport changes or another movement correction, **Apply turn correction & recheck** appears only after a qualifying movement test. Each dot needs at least 40 binocular readings and 75% coverage, with enough variation in yaw/roll magnitude. All five within-dot vertical slopes must agree in sign. Fitting on the other four dots must reduce mean target error on each excluded dot, and the equal-weight average must fall at least 5%. The final median must also improve every dot. At runtime only pose and the fitted gain are used. The first 0.1 radians from the calibration midpoint are ignored; vertical correction is capped at 15% of screen height. Applying it starts a fresh accuracy check. Repeat the movement test to verify it, or choose **Remove turn correction**. A saved profile can retain the gain.
+
+Development replay: 2,157 usable motion samples from 2,309 attempts at 1512 × 949. Leaving each dot out of gain fitting reduced mean raw error from 197.3 to 169.3 CSS px. Previous cursor vs. motion smoothing alone vs. smoothing with held-out correction: 190.9 / 161.3 / 131.3 px. These are exploratory results on the same session used for design, not an independent accuracy guarantee. No target snapping, forced fixation or offset correction was used.
+
+For a fresh, unadjusted RGB check, **Correct consistent offset** is offered only for axes with repeatable bias across reliable dots. Each dot is tested against the median of the other dots. At least 75% must improve and total absolute bias must fall by at least 20%. The optional correction is capped at 8% per axis. Undo before checking again, or use manual adjustment to reset. Applying it marks the old score stale; verify on a new check. This changes absolute placement, not jitter or fixation drift.
+
+Desktop RGB tracking also compensates residual horizontal distance changes outside the calibrated depth range. It accounts for yaw foreshortening, ignores the first 4% of travel, discounts the directional model's existing contribution and limits the additional shift to 5% of screen width. Temporary session observations now retain face and eye vectors for geometry replay; they still omit appearance embeddings. Earlier compact recordings cannot reproduce this geometry from observations alone.
+
+Results → **Check** puts the accuracy map beside the checks. Rings show the requested targets; filled dots show mean gaze. Select a ring for mean distance error, which can be large even when opposite misses cancel in the mean position. **Adjust** contains area refinements and the existing single-axis correction. **Tools** contains saved profiles, head range and gaze logging. Neither the map nor the benchmark modifies the estimator.
+
+1. Start the camera. Choose **Record session → Start temporary recording** to include calibration, normal use and subsequent checks. This is opt-in; it records silent camera video, not your desktop. Alternatively, choose **Record video & start** at the movement-test prompt. Without video, **Export results** still includes the last completed benchmark.
+2. Calibrate and run the 13-dot check. Choose **Five-dot movement test**. Look at the center, then the four fixed outer dots in sequence. At each dot, start facing forward (2.6 s), move naturally while looking at that dot (20 s), then return to neutral (3 s). Include turns, nods, ear-to-shoulder tilts, side-to-side and vertical shifts, and changes in distance. Avoid forcing an uncomfortable pose. Switching tabs cancels the benchmark, not the temporary session.
+3. Choose **Finish recording → Download session ZIP**. This keeps the in-tab copy for a second download until **Discard**, navigation away, reload or close. Nothing is uploaded. Downloaded files are separate copies. The session recorder skips hidden frames. Browser suspension, source changes and memory limits can end it early. Limits: 10 minutes elapsed, 256 MiB video, 18,000 frames or 16 MiB diagnostics, whichever comes first. A separate 16 MiB limit applies to final results. If recording stops early, export the results JSON separately. The older calibration-only option still ends at validation.
+
+`freeMotionBenchmark` stores the test's calibration, alignment, offset, projection, viewport, phases and timestamped readings. Per dot, `driftP95Px` measures the 95th percentile distance from the median neutral gaze, `errorP95Px` measures distance from the instructed target, and `returnDriftPx` measures the shift between initial and final medians. These are CSS pixels before display smoothing. Missing predictions count against coverage, not as zero error. Axis coverage uses the central 90% of valid pose readings and the existing movement thresholds. It does not establish which axis caused an error. The camera cannot independently verify fixation.
+
+The 13-dot export (14) contains 242 predictions, mean error 56.8 px and 95th-percentile error 112.3 px at 1512 × 949. Neither (13) nor (14) contains a labeled movement sequence. This is a baseline, not evidence of improved head compensation.
+
+## Webcam follow-up — 12 December 2026
+
+For a new baseline use five dots, then **Detailed check · 13 dots**. Before recentering or adjusting areas, choose **Check head movement** and **Head turn**. At each dot, keep looking at the dot, turn in the same direction when prompted, hold, then return to neutral. A correction is optional, one axis and direction at a time. At least four stable, predominantly single-axis movements must qualify. Each withheld dot must show lower moving and settled error, at least 20% less drift and no more than 5 px extra neutral error. The correction saturates at measured travel. Do a fresh independent check after applying it; a fit on fixed targets does not prove better reading performance. Remove it if accuracy worsens.
+
+Switching applications no longer deliberately closes the camera. No hidden camera frames are submitted for inference, calibration-only recording ends, and a paired movement check needs restarting. Browser or OS suspension and device revocation remain possible. On desktop, compatible window changes project from the original viewport using estimated browser borders, display position and scale. This is not OS-level tracking outside the browser. Verify after leaving fullscreen. Return to the original layout to adjust areas or save profiles. Recalibrate after incompatible screen or scale changes.
+
+### Replay and limitations
+
+The 06:53 ZIP overlaps result 9. The other ZIP adds a distinct check. Across 924 validation samples at 1512 × 949 CSS pixels, raw RMS error before → after on saved observations: 9 (72.0 → 72.0), 10 (155.9 → 143.7), 07:00 (58.5 → 58.5), 11 (107.5 → 107.5), 12 (79.5 → 79.5). Result 10 improved horizontally, not vertically. Its displayed jitter changed from 37.9 to 37.7 px. The bounded horizontal fallback only acts on overshoot, not normal in-window estimates. These are development replays, not independent benchmarks. They do not measure camera latency or test a replacement landmark model.
+
+Reconstructing the lid guard separately from just the retained validation samples produced no activations. Gaps omit the live reference history; the data cannot establish an eyelid benefit. No labeled neutral/move/hold sequences were present to evaluate the new optional correction. Synthetic tests covered all six axes, mixed movements and contradictory holds. No claim of parity with IR hardware. New exports include both raw axes during lid adjustment.
+
+### Research and next experiments
+
+- [MobilePoG](https://arxiv.org/abs/2508.10268) varies pose at fixed targets. Learn only from deliberate fixations; suppressing all correlated head and gaze motion would also suppress natural reading. Compare a new fixed-gaze run with a separate sequence alternating center and corners, first eyes only, then eyes and head together. Measure signed landing error and settling time separately from jitter.
+- [WebEyeTrack](https://arxiv.org/abs/2508.19544) and its [browser implementation](https://github.com/RedForestAi/WebEyeTrack/blob/main/js/src/WebEyeTrack.ts) separate normalized appearance, head geometry and output filtering. Keep the existing lightweight pipeline as the control. On result 11, iris-only vertical RMS was 104.5 px and direction-only 97.0 px versus 99.5 px combined. On result 10 those were 347.6 and 147.0 versus 109.8. No consistent winner or evidence that Face Mesh alone is at fault.
+- [EllSeg reference implementation](https://github.com/RSKothari/EllSeg/blob/master/evaluate_ellseg.py) is a candidate for ellipse-based localization under partial occlusion, not a proven drop-in for small RGB eye crops. Compare on identical timestamped crops with labeled relaxed, narrowed and wide-open holds at top, middle and bottom. Count lost frames as well as drift. Benchmark inference p50/p95, dropped frames and memory on a low-end phone and laptop before adding another model to the live path.
+
+## RGB five-dot tracking — 12 December 2026
+
+Use a fresh five-dot calibration on the desktop webcam or phone to fit the optional pitch adjustment. The camera view, preview orientation and target positions are unchanged. Older profiles remain readable but do not have the new coefficients. After setup, run **Detailed check · 13 dots** and **Check head movement** before applying offsets. If Results reports that automatic compensation is off, repeat setup rather than relying on a stable-looking cursor.
+
+The RGB fit checks the vertical iris projection together with the appearance estimate, withholding each setup location in turn. It requires at least 12 usable binocular samples per dot, a positive bounded slope, and a passing vertical error at every withheld dot. Pitch correction is bounded, requires a change beyond the setup range in the expected direction, and fades during combined yaw and roll. Close to the setup orientation, agreeing iris and direction estimates can counter horizontal appearance drift. At larger rotations, fully coupled mappings use a bounded blend toward the coordinate-wise median. A stationary grid cannot measure a person's response to every head pose.
+
+The live eyelid guard checks the change in both eye openings against iris displacement in eye-width units. It adjusts both axes of appearance and direction, releases horizontal correction early for shared reading motion, and discards its reference across tracking loss, resolution changes or gaps over 250 ms. The guard cannot reliably separate a blink, occlusion or shifted iris landmark from a genuine glance in every frame.
+
+The webcam cursor uses source timestamps, a slow fixation filter and a faster response to corroborated movement. An isolated jump cannot start pursuit. Validation keeps raw screen error and jitter as the assessment inputs. `validation.displayed` replays the cursor filter on the collected samples, not all frames shown during the test. `screenPosition` and `liveTrace` are unfiltered; `displayedScreenPosition` is the live filtered center when available. All are normalized screen coordinates, not degrees of visual angle.
+
+On eight distinct development checks (1,105 of 1,107 readings, 1512 × 949 CSS pixels), equally weighted run RMS error changed from 90.25 to 75.02 px. Cursor jitter changed from 18.02 to 17.23 px while raw jitter increased from 27.77 to 28.08 px. The separate moving-head check changed from 132.45 to 117.55 px raw RMS. Both versions used the same inputs, including gaze directions recovered from matching video frames for two older exports. The gains did not apply to every recording. Two canceled setup recordings were tested separately: one produced no passing fit; the other lacked reliable auxiliary mappings and repeated the same dots with 294–358 px error. These replays are not device certification or evidence of drift-free tracking.
+
 ## Current mobile selfie-camera setup
 
 Choose **Mobile eye tracker**, rest the phone in the orientation you plan to use, and look at the center and four corners. The phone uses the same appearance, iris geometry, and local gaze-direction models as the desktop webcam. Head compensation starts from those five fixations. In Results, **Recenter with one dot** adjusts the session’s gaze offset and neutral head pose. **Undo recenter** restores the previous adjustment.
@@ -172,38 +338,30 @@ baseline recovery was a misinterpretation and has been superseded. The
 records the bounded improvement and measurement limits. Neither synthetic tests
 nor the older recording establish current wearer accuracy.
 
-For UI rules, current behavior, and branch integration checks, read
-[the V3 integration handoff](remote-eye-tracking-v3-handoff.md).
-
-The public `/trial/remote-eye-tracking` route offers **Mobile eye tracker**,
-**Webcam-based eye tracker**, and **IR webcam-based eye tracker**. `/trials` aliases
-the existing `/trial` page and links to this flow. The isolated implementation
-lives on `codex/v3-webcam-gaze`; the existing near-eye tracker remains available.
-
 ## Run locally
 
 ```sh
 cd /path/to/gaze-core/frontend
 bun install --frozen-lockfile
-bun run dev --host 0.0.0.0 --port 4003
+bun run dev
 ```
 
-On the computer, open `http://localhost:4003/trial/remote-eye-tracking`.
-A phone requires **trusted HTTPS**; `http://<computer-LAN-IP>:4003` is not a secure
+On the computer, open `http://localhost:4001/trial/remote-eye-tracking`.
+A phone requires **trusted HTTPS**; `http://<computer-LAN-IP>:4001` is not a secure
 camera origin. Use an existing HTTPS deployment or supply a certificate trusted
 by the phone and matching the computer's hostname/IP:
 
 ```sh
 GAZE_DEV_TLS_CERT=/absolute/path/to/certificate.pem \
 GAZE_DEV_TLS_KEY=/absolute/path/to/private-key.pem \
-bun run dev --host 0.0.0.0 --port 4003
+GAZE_DEV_ALLOWED_ORIGINS=your-certificate-hostname \
+bun run dev --hostname 0.0.0.0
 ```
 
-Open `https://<certificate-hostname>:4003/trial/remote-eye-tracking` on the same
+Open `https://<certificate-hostname>:4001/trial/remote-eye-tracking` on the same
 network. Certificate trust must be configured normally on the device. No browser
 security checks are bypassed by the application. Never commit a certificate key.
-For a static production build, run `bun run build`; serve `frontend/apps/web/dist`
-over HTTPS with SPA route fallback and the included `/models/` assets.
+For production, follow the [Next.js standalone deployment instructions](../frontend/README.md#checks-and-production). This is not a static SPA build.
 
 ## Tracking approaches
 

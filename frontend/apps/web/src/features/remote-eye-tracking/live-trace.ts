@@ -328,6 +328,7 @@ export class RemoteCaptureRecorder {
     const { promise: completion, resolve } = Promise.withResolvers<void>()
     const startedAt = performance.now()
     const run: RemoteCaptureRun = {
+      session: metadata.session === true,
       controller: createSceneRecording(canvas, {
         maxBytes: MAX_VIDEO_BYTES,
         limitMs: MAX_CAPTURE_MS,
@@ -405,11 +406,17 @@ export class RemoteCaptureRecorder {
       }
     }
     const hidden = () => {
-      if (ownerDocument.hidden) {
+      if (ownerDocument.hidden && !run.session) {
         this.beginStop(run, "page-hidden", "The recording page became hidden.")
       }
     }
-    const events = ["ended", "emptied", "error", "pause", "abort"]
+    const events = ["ended", "emptied", "error", "abort"]
+    const paused = () => {
+      if (!run.session || !ownerDocument.hidden) {
+        ended()
+      }
+    }
+    video.addEventListener("pause", paused)
     sourceStream?.addEventListener("inactive", ended)
     sourceStream?.addEventListener("removetrack", ended)
     for (const event of events) {
@@ -421,6 +428,7 @@ export class RemoteCaptureRecorder {
     video.addEventListener("resize", resized)
     ownerDocument.addEventListener("visibilitychange", hidden)
     run.removeSourceListeners = () => {
+      video.removeEventListener("pause", paused)
       for (const event of events) {
         video.removeEventListener(event, ended)
       }
@@ -444,6 +452,10 @@ export class RemoteCaptureRecorder {
     ) => {
       run.cancelFrame = null
       if (this.run !== run || run.reason) {
+        return
+      }
+      if (run.session && (ownerDocument.hidden || video.paused)) {
+        schedule()
         return
       }
       if (
@@ -585,12 +597,16 @@ export class RemoteCaptureRecorder {
     }
   }
 
-  observe(observation: RemoteObservation): void {
+  observe(
+    observation: RemoteObservation,
+    screenPoint?: RemoteLiveTraceEntry["screenPoint"]
+  ): void {
     const run = this.run
     const timestamp = observation.timestamp
     if (
       !run ||
       run.reason ||
+      document.hidden ||
       !Number.isFinite(timestamp) ||
       timestamp < run.startedAt ||
       timestamp <= run.lastObservationMs
@@ -598,7 +614,10 @@ export class RemoteCaptureRecorder {
       return
     }
     const json = JSON.stringify({
-      observation,
+      observation: run.session
+        ? { ...observation, appearanceEmbedding: undefined }
+        : observation,
+      screenPoint: run.session ? screenPoint : undefined,
       observedAtMs: performance.now(),
     })
     if (this.reserveDiagnostic(run, utf8.encode(json).byteLength)) {
@@ -672,6 +691,7 @@ export class RemoteCaptureRecorder {
       if (!result?.blob.size || !run.frames.length) {
         run.error = "The browser produced no usable camera video."
       } else if (
+        !run.session &&
         !run.targets.some((event) => event.status === "visible" && event.target)
       ) {
         run.error = "No visible targets were recorded."

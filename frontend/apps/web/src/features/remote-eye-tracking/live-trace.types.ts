@@ -50,6 +50,7 @@ export type RemoteCaptureFrame = {
 }
 
 export type RemoteCaptureRun = {
+  session: boolean
   controller: RecordingController
   video: HTMLVideoElement
   sourceObject: HTMLVideoElement["srcObject"]

@@ -24,6 +24,8 @@ import type {
 } from "./calibration-overlay.types"
 import {
   HEAD_CHECK_MOVEMENTS,
+  FREE_MOTION_PHASES,
+  GAZE_SHIFT_PHASES,
   HEAD_CHECK_PHASES,
 } from "./head-motion-calibration"
 import { observationStatus } from "./observation-status"
@@ -181,12 +183,17 @@ export function RemoteCalibrationOverlay({
   targets: customTargets,
   repairTargets,
   movementAxis,
+  startWithVideo,
+  videoError,
   comfortableHold = false,
   trainingTargets,
   captureViewport,
   onRestartCapture,
   collectionOptions,
+  finalTargetOptions,
+  completeOnFinalHold = false,
   fixationGuide,
+  targetProgressLabel,
   autoStart = false,
   stageLabel,
   stageInstruction,
@@ -208,6 +215,16 @@ export function RemoteCalibrationOverlay({
     callbacks.current = { onComplete, onCancel, onTargetTimeout }
   }, [onComplete, onCancel, onTargetTimeout])
   const [running, setRunning] = useState(autoStart)
+  const gazeShifts = capturePhase === "gaze-shifts"
+  const freeMotion = capturePhase === "free-motion" || gazeShifts
+  let phases:
+    | typeof FREE_MOTION_PHASES
+    | typeof HEAD_CHECK_PHASES
+    | typeof GAZE_SHIFT_PHASES = HEAD_CHECK_PHASES
+  if (freeMotion) {
+    phases = gazeShifts ? GAZE_SHIFT_PHASES : FREE_MOTION_PHASES
+  }
+  const movement = freeMotion || !!movementAxis
   const [progress, setProgress] = useState(initialProgress)
   const [retry, setRetry] = useState(0)
   const session = useRef<RemoteCaptureSession>(initialCaptureSession())
@@ -215,11 +232,14 @@ export function RemoteCalibrationOverlay({
     if (trainingTargets?.length) {
       return trainingTargets
     }
+    if (freeMotion && customTargets) {
+      return customTargets
+    }
     if (calibration) {
       return repairTargets ?? customTargets ?? VALIDATION_TARGETS
     }
     return CALIBRATION_TARGETS
-  }, [calibration, customTargets, repairTargets, trainingTargets])
+  }, [calibration, customTargets, repairTargets, trainingTargets, freeMotion])
   useEffect(() => {
     const selector = running
       ? '[aria-label="Cancel capture"]'
@@ -262,45 +282,45 @@ export function RemoteCalibrationOverlay({
           fixationGuide.accepts(targets[index]!, observation, collected),
       }
     }
-    let collector = new TargetCollector(
-      targets[index]!,
-      index,
-      started,
-      holdOptions
-    )
+    function startTarget() {
+      const options =
+        index === targets.length - 1
+          ? (finalTargetOptions ?? holdOptions)
+          : holdOptions
+      return new TargetCollector(targets[index]!, index, started, options)
+    }
+    let collector = startTarget()
+    function completeCapture(): void {
+      finished = true
+      callbacks.current.onComplete(samples, viewport, attempts)
+    }
     function tick(): void {
       if (viewportPaused || finished) {
         return
       }
       const now = performance.now()
       if (burstStarted !== null) {
-        const sameDot =
-          movementAxis &&
-          index % HEAD_CHECK_PHASES.length !== HEAD_CHECK_PHASES.length - 1
-        if (!sameDot && now - burstStarted < SCREEN_TARGET_POP_MS) {
+        const sameDot = movement && index % phases.length !== phases.length - 1
+        if (
+          !sameDot &&
+          !gazeShifts &&
+          now - burstStarted < SCREEN_TARGET_POP_MS
+        ) {
           animation = requestAnimationFrame(tick)
           return
         }
         index++
         if (index === targets.length) {
-          finished = true
-          callbacks.current.onComplete(samples, viewport, attempts)
+          completeCapture()
           return
         }
         session.current.index = index
         started = now
         burstStarted = null
-        collector = new TargetCollector(
-          targets[index]!,
-          index,
-          started,
-          holdOptions
-        )
+        collector = startTarget()
       }
       const observation = latest.current
-      const stage = movementAxis
-        ? HEAD_CHECK_PHASES[index % HEAD_CHECK_PHASES.length]
-        : undefined
+      const stage = movement ? phases[index % phases.length] : undefined
       const captureFrom =
         started + (stage?.settleMs ?? SCREEN_CAPTURE_SETTLE_MS)
       if (
@@ -349,7 +369,7 @@ export function RemoteCalibrationOverlay({
         fixationGuide.record(targets[index]!, collector.samples)
       }
       const timedOut =
-        !targetComplete && now - started > SCREEN_TARGET_TIMEOUT_MS
+        !stage && !targetComplete && now - started > SCREEN_TARGET_TIMEOUT_MS
       if (timedOut && callbacks.current.onTargetTimeout) {
         finished = true
         callbacks.current.onTargetTimeout(
@@ -361,6 +381,10 @@ export function RemoteCalibrationOverlay({
       }
       if (targetComplete) {
         samples.push(...collector.samples)
+        if (completeOnFinalHold && index === targets.length - 1) {
+          completeCapture()
+          return
+        }
         burstStarted = now
       }
       const nextProgress: CaptureProgress = {
@@ -372,7 +396,10 @@ export function RemoteCalibrationOverlay({
         reason:
           captureInstruction(observation, now) || fixationGuide?.reason || "",
         timedOut,
-        bursting: targetComplete && (!stage || stage.name === "hold"),
+        bursting:
+          targetComplete &&
+          !gazeShifts &&
+          (!stage || index % phases.length === phases.length - 1),
         viewportChanged: false,
       }
       setProgress((previous) => {
@@ -397,6 +424,11 @@ export function RemoteCalibrationOverlay({
       if (finished) {
         return
       }
+      if (document.hidden) {
+        viewportPaused = true
+        cancelAnimationFrame(animation)
+        return
+      }
       if (viewportMatches(viewport)) {
         if (!viewportPaused) {
           return
@@ -410,18 +442,13 @@ export function RemoteCalibrationOverlay({
             (sample) => sample.targetId !== index
           )
           attempts.splice(0, attempts.length, ...retained)
-          collector = new TargetCollector(
-            targets[index]!,
-            index,
-            started,
-            holdOptions
-          )
+          collector = startTarget()
         }
         setProgress({ ...initialProgress(), index })
         animation = requestAnimationFrame(tick)
         return
       }
-      if (movementAxis) {
+      if (movement) {
         // A pause between paired postures can invalidate their difference.
         finished = true
         cancelAnimationFrame(animation)
@@ -437,12 +464,7 @@ export function RemoteCalibrationOverlay({
       ) {
         Object.assign(viewport, currentViewport())
         started = performance.now()
-        collector = new TargetCollector(
-          targets[index]!,
-          index,
-          started,
-          holdOptions
-        )
+        collector = startTarget()
         attempts.length = 0
         session.current.lastAttempt = -Infinity
         return
@@ -462,10 +484,12 @@ export function RemoteCalibrationOverlay({
       animation = requestAnimationFrame(tick)
     }
     window.addEventListener("resize", handleViewportResize)
+    document.addEventListener("visibilitychange", handleViewportResize)
     return () => {
       finished = true
       cancelAnimationFrame(animation)
       window.removeEventListener("resize", handleViewportResize)
+      document.removeEventListener("visibilitychange", handleViewportResize)
     }
     // Retry replaces only the interrupted hold; completed targets remain intact.
   }, [
@@ -475,9 +499,13 @@ export function RemoteCalibrationOverlay({
     retry,
     targets,
     comfortableHold,
-    movementAxis,
+    movement,
+    gazeShifts,
+    phases,
     repairTargets,
     collectionOptions,
+    finalTargetOptions,
+    completeOnFinalHold,
     fixationGuide,
     captureViewport,
   ])
@@ -490,7 +518,9 @@ export function RemoteCalibrationOverlay({
       phase = calibration ? "validation" : "calibration"
     }
   }
-  const stageId = captureStageId ?? phase
+  const stageId = freeMotion
+    ? `${phase}:${phases[progress.index % phases.length]!.name}`
+    : (captureStageId ?? phase)
   let targetStatus: RemoteTargetEvent["status"] = "hidden"
   if (running) {
     if (progress.timedOut || progress.viewportChanged) {
@@ -558,9 +588,23 @@ export function RemoteCalibrationOverlay({
     }
   }
   let captureAction: ReactNode = null
-  let feedbackLabel = `${label} · ${progress.index + 1}/${targets.length}`
-  if (movementAxis) {
-    feedbackLabel = `Head movement · Dot ${Math.floor(progress.index / HEAD_CHECK_PHASES.length) + 1} of ${targets.length / HEAD_CHECK_PHASES.length}`
+  let feedbackLabel =
+    targetProgressLabel?.(progress.index) ??
+    `${label} · ${progress.index + 1}/${targets.length}`
+  if (movement) {
+    feedbackLabel = `Head movement · Dot ${Math.floor(progress.index / phases.length) + 1} of ${targets.length / phases.length}`
+  }
+  if (gazeShifts) {
+    const direction = progress.index < targets.length / 2 ? "left" : "right"
+    feedbackLabel = `Follow the dot · ${progress.index + 1} of ${targets.length}`
+    instruction = `Keep your head turned slightly ${direction}.`
+  } else if (freeMotion && !progress.bursting) {
+    const stage = phases[progress.index % phases.length]!
+    instruction =
+      stage.name === "free"
+        ? "Move freely · Keep looking at the dot"
+        : "Face forward · Hold still"
+    feedbackLabel += ` · ${Math.ceil((stage.durationMs * (1 - (progress.fraction ?? 0))) / 1000)}s`
   }
   if (progress.viewportChanged) {
     feedbackLabel = "Paused"
@@ -608,7 +652,7 @@ export function RemoteCalibrationOverlay({
       style={{ width: "100vw" }}
       role="dialog"
       aria-modal="true"
-      aria-label={movementAxis ? "Head movement check" : dialogLabel}
+      aria-label={movement ? "Head movement check" : dialogLabel}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           onCancel()
@@ -645,12 +689,32 @@ export function RemoteCalibrationOverlay({
       </div>
       {!running && (
         <div
-          className={`eye-calibration-welcome ${EyeCalibrationWelcomeStyles}`}
+          className={`eye-calibration-welcome ${freeMotion ? "absolute inset-x-5 top-16 bottom-5 flex flex-col items-center gap-4 overflow-y-auto py-4 text-center text-[var(--ink)] [&_button]:min-h-12 [&_button]:w-full [&_button]:max-w-xs [&_button]:shrink-0 [&_button:last-child]:mb-auto [&_h2]:mt-auto [&_h2]:font-serif [&_h2]:text-4xl [&_p]:max-w-md [&_p]:text-sm [&_p]:leading-relaxed [&_p]:text-[var(--dim)]" : EyeCalibrationWelcomeStyles}`}
         >
           <h2>{title}</h2>
           <p>{introduction}</p>
+          {startWithVideo && (
+            <p>
+              Silent camera video stays in this tab. Finish and download it
+              before leaving.
+            </p>
+          )}
+          {videoError && <p role="alert">{videoError}</p>}
+          {startWithVideo && (
+            <button
+              type="button"
+              className={`eye-button ${EyeButtonStyles} primary`}
+              onClick={() => {
+                if (startWithVideo()) {
+                  setRunning(true)
+                }
+              }}
+            >
+              Record video & start
+            </button>
+          )}
           <button
-            className={`eye-button ${EyeButtonStyles} primary eye-calibration-start`}
+            className={`eye-button ${EyeButtonStyles} ${startWithVideo ? "" : "primary"} eye-calibration-start`}
             onClick={() => {
               if (onStart) {
                 onStart()

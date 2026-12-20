@@ -353,6 +353,8 @@ test("remote overlay uses source age for sparse inference and clears snapshots o
       )
     )
     expect(host.querySelector(".gaze-bubble")).not.toBeNull()
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(snapshotRef.current?.bubble.rawPoint).toEqual(base.point)
     now = 2001
     await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
     expect(host.querySelector(".gaze-bubble")).toBeNull()

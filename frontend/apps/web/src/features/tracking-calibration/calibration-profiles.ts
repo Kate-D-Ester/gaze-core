@@ -1,4 +1,5 @@
 import type { ValidationViewport } from "./validation-metrics.types"
+import { MAX_AREA_SHIFT, SCREEN_AREAS } from "./session-alignment"
 import { isScreenCalibration } from "../eye-tracking/calibration-profile-adapter"
 import {
   isRgbMode,
@@ -106,6 +107,7 @@ function isProfile(value: unknown): value is CalibrationProfile {
         "method",
         "offset",
         "coefficients",
+        "areas",
         "targetCount",
         "verified",
       ]) ||
@@ -113,6 +115,19 @@ function isProfile(value: unknown): value is CalibrationProfile {
       !isFiniteNumber(alignment.targetCount) ||
       alignment.targetCount < 1 ||
       alignment.targetCount > 100
+    ) {
+      return false
+    }
+    if (
+      alignment.areas !== undefined &&
+      (!isRgbMode(value.context.tracker) ||
+        !isRecord(alignment.areas) ||
+        !hasOnlyKeys(alignment.areas, Object.keys(SCREEN_AREAS)) ||
+        !Object.values(alignment.areas).every(
+          (shifts) =>
+            isMatrix(shifts, 3, 2) &&
+            shifts.every((delta) => Math.hypot(...delta) <= MAX_AREA_SHIFT)
+        ))
     ) {
       return false
     }

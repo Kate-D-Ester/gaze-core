@@ -1,4 +1,9 @@
-import type { HeadPose, Point, Rect } from "./remote-eye-tracking.types"
+import type {
+  HeadPose,
+  Point,
+  Rect,
+  RemoteObservation,
+} from "./remote-eye-tracking.types"
 
 export type RgbFaceResult = {
   faceLandmarks: { x: number; y: number; z: number }[][]
@@ -14,7 +19,10 @@ export type RgbFaceGeometry = {
   valid: true
   landmarks: Point[]
   normalizedLandmarks: Point[]
-  eyes: { center: Point; radius: number; reticleRadius?: number }[]
+  eyes: RemoteObservation["eyes"]
+  visibleEyes?: [boolean, boolean]
+  uncertainIris?: [boolean, boolean]
+  possibleBlink?: boolean
   irisOffsets: [number, number, number, number]
   faceBox: Rect
   pose: HeadPose & { kind: "face"; yaw: number; pitch: number; roll: number }
@@ -38,11 +46,17 @@ export type RgbPixels = {
 export type RgbFaceInspectionOptions = {
   requireIris?: boolean
   allowPartialEyes?: boolean
+  trackVisibleEyes?: boolean
   timestamp?: number
   eyelidHistory?: RgbEyelidHistory
 }
 
-export type RgbEyelidHistory = { aperture: number; timestamp: number }[][]
+export type RgbEyelidHistory = {
+  aperture: number
+  irisY: number
+  opening?: number
+  timestamp: number
+}[][]
 
 export type RgbPhysicalModel = { faceWidthCm: number; depth: number }
 

@@ -20,15 +20,33 @@ export function HeadMovementCheckControls({
   start,
   disabled,
   result,
+  applyCorrection,
+  removeCorrection,
 }: HeadMovementCheckControlsProps) {
   const measured =
     result?.targets.flatMap((t) => (t.driftPx === null ? [] : [t.driftPx])) ??
     []
   return (
-    <div>
+    <details className={RemoteDetailsStyles}>
+      <summary>Head movement test</summary>
+      <p>
+        Keep looking at each dot as you move. The test measures gaze drift in
+        pixels. Repeat the same direction at every dot. A correction is offered
+        only when it helps on held-out dots. Testing alone never changes your
+        map.
+      </p>
+      {removeCorrection && (
+        <button
+          type="button"
+          className={EyeButtonStyles}
+          onClick={removeCorrection}
+        >
+          Remove movement correction
+        </button>
+      )}
       <div className={`remote-actions flex-wrap ${RemoteActionsStyles}`}>
         <label className={`remote-field ${RemoteFieldStyles}`}>
-          <span className={RemoteFieldLabelStyles}>Head movement</span>
+          <span className={RemoteFieldLabelStyles}>Movement to test</span>
           <select
             value={axis}
             onChange={(event) =>
@@ -93,9 +111,18 @@ export function HeadMovementCheckControls({
               )
             })}
           </ul>
+          {applyCorrection && (
+            <button
+              type="button"
+              className={`primary ${EyeButtonStyles}`}
+              onClick={applyCorrection}
+            >
+              Apply correction and check accuracy
+            </button>
+          )}
         </details>
       )}
-    </div>
+    </details>
   )
 }
 
@@ -126,8 +153,9 @@ export function CalibratedHeadRange({ calibration }: CalibratedHeadRangeProps) {
       calibration.webcamDirection,
     ].filter((readout) => readout !== undefined)
     if (readouts.every((readout) => readout.axis === "horizontal")) {
-      correctionStatus =
-        "Horizontal gaze uses automatic head compensation. Vertical gaze uses the appearance estimate."
+      correctionStatus = calibration.webcamPitch
+        ? "Horizontal gaze uses automatic head compensation. Vertical gaze can also adjust for head pitch while you face the camera."
+        : "Horizontal gaze uses automatic head compensation. Vertical gaze uses the appearance estimate."
     } else if (readouts.every((readout) => readout.axis === "vertical")) {
       correctionStatus =
         "Vertical gaze uses automatic head compensation. Horizontal gaze uses the appearance estimate."

@@ -26,12 +26,15 @@ const initialState = (): SessionState => ({
   sourceName: "",
 })
 const WEBCAM_PRESENCE_GAP_MS = 1000
+const FRAME_MAX_AGE_MS = 1000
 
 function webcamFacePresent(observation: SessionState["observation"]): boolean {
   return (
     !!observation &&
     (observation.reason === "blink" ||
-      (!observation.reason && !!observation.feature))
+      observation.reason === "eye-obscured" ||
+      (!observation.reason &&
+        (!!observation.feature || !!observation.singleRgbEye)))
   )
 }
 
@@ -98,6 +101,9 @@ function cameraError(error: unknown): string {
     }
     if (error.name === "NotReadableError") {
       return "The camera is busy. Close other camera apps and try again."
+    }
+    if (error.name === "OverconstrainedError") {
+      return "The selected camera or capture settings are unavailable. Refresh the list and choose another camera."
     }
   }
   return error instanceof Error
@@ -280,7 +286,56 @@ export class RemoteSession {
     this.settings = settings
     this.resetReplay?.()
   }
+  private cameraHidden = false
+
+  setCameraHidden(hidden: boolean): void {
+    if (this.state.source !== "camera" || this.cameraHidden === hidden) {
+      return
+    }
+    this.cameraHidden = hidden
+    this.resizedAt = performance.now()
+    if (hidden) {
+      if (this.frameTimer) {
+        clearTimeout(this.frameTimer)
+      }
+      if (this.freshnessTimer) {
+        clearTimeout(this.freshnessTimer)
+      }
+      this.lastWebcamFaceAt = null
+      this.lastResult = 0
+      this.update({
+        observation: null,
+        fps: 0,
+        webcamTrackingEpoch: this.state.webcamTrackingEpoch + 1,
+      })
+      return
+    }
+    const generation = this.generation
+    if (this.busy) {
+      this.watchFrame(generation)
+    }
+    if (this.mediaReady && this.video.paused) {
+      void this.video.play().catch((error) => {
+        if (generation === this.generation && !this.cameraHidden) {
+          this.fail(cameraError(error))
+        }
+      })
+    }
+  }
+
+  private watchFrame(generation: number) {
+    if (this.cameraHidden) {
+      return
+    }
+    this.frameTimer = setTimeout(() => {
+      if (generation === this.generation && !this.cameraHidden) {
+        this.fail("Tracking stopped responding. Restart tracking.")
+      }
+    }, 10000)
+  }
+
   private clearTracking(): void {
+    this.cameraHidden = false
     this.liveWebcam = false
     this.lastWebcamFaceAt = null
     this.env.cancelFrame(this.frameId)
@@ -343,6 +398,13 @@ export class RemoteSession {
     this.stop()
     this.update({ status: "error", error: message })
   }
+  private releaseFrame(): void {
+    this.busy = false
+    if (this.frameTimer) {
+      clearTimeout(this.frameTimer)
+    }
+    this.frameTimer = null
+  }
   private startWorker(mode: RemoteMode, generation: number): void {
     this.liveWebcam = isRgbMode(mode) && this.state.source === "camera"
     this.update({ status: "loading" })
@@ -359,12 +421,11 @@ export class RemoteSession {
       } else if (message.type === "error") {
         this.fail(message.message)
       } else {
-        this.busy = false
-        if (this.frameTimer) {
-          clearTimeout(this.frameTimer)
-        }
-        this.frameTimer = null
-        if (message.observation.timestamp < this.resizedAt) {
+        this.releaseFrame()
+        if (
+          this.cameraHidden ||
+          message.observation.timestamp < this.resizedAt
+        ) {
           return
         }
         if (
@@ -374,10 +435,11 @@ export class RemoteSession {
           return
         }
         const now = performance.now()
-        const fps = this.lastResult ? 1000 / (now - this.lastResult) : 0
+        const elapsed = now - this.lastResult
+        const fps = this.lastResult && elapsed > 0 ? 1000 / elapsed : 0
         this.lastResult = now
         const observation =
-          now - message.observation.timestamp < 1000
+          now - message.observation.timestamp < FRAME_MAX_AGE_MS
             ? {
                 ...message.observation,
                 source: this.state.source ?? "camera",
@@ -398,10 +460,11 @@ export class RemoteSession {
         this.freshnessTimer = setTimeout(
           () => {
             if (generation === this.generation) {
-              this.update({ observation: null })
+              this.lastResult = 0
+              this.update({ observation: null, fps: 0 })
             }
           },
-          Math.max(0, 1000 - (now - message.observation.timestamp))
+          Math.max(0, FRAME_MAX_AGE_MS - (now - message.observation.timestamp))
         )
         this.update({
           observation,
@@ -453,8 +516,13 @@ export class RemoteSession {
         return
       }
       this.stream = stream
-      const cameraTrack = stream.getVideoTracks()[0]
-      for (const track of stream.getVideoTracks()) {
+      const tracks = stream.getVideoTracks()
+      const cameraTrack = tracks[0]
+      if (!cameraTrack || cameraTrack.readyState === "ended") {
+        this.fail("No active camera feed. Reconnect the camera and try again.")
+        return
+      }
+      for (const track of tracks) {
         track.addEventListener(
           "ended",
           () => {
@@ -470,7 +538,7 @@ export class RemoteSession {
         return
       }
       this.update({
-        cameraDeviceId: cameraTrack?.getSettings?.().deviceId ?? deviceId ?? "",
+        cameraDeviceId: cameraTrack.getSettings?.().deviceId ?? deviceId ?? "",
         cameraTrack,
       })
       this.video.srcObject = stream
@@ -631,7 +699,7 @@ export class RemoteSession {
       }
       if (
         this.state.observation &&
-        performance.now() - this.state.observation.timestamp > 1000
+        performance.now() - this.state.observation.timestamp >= FRAME_MAX_AGE_MS
       ) {
         this.update({ observation: null })
       }
@@ -670,13 +738,14 @@ export class RemoteSession {
       const timestamp = metadata ? videoFrameTimestamp(metadata, now) : now
       if (
         !this.busy &&
+        !this.cameraHidden &&
         !this.video.seeking &&
         !this.video.ended &&
         this.video.readyState >= 2 &&
         this.video.videoWidth > 0 &&
         freshFrame &&
         timestamp !== null &&
-        now - timestamp < 1000
+        now - timestamp < FRAME_MAX_AGE_MS
       ) {
         this.lastVideoTime = mediaTime
         if (hasFrameCounter) {
@@ -693,46 +762,65 @@ export class RemoteSession {
       this.frameId = this.env.requestFrame(tick)
     }
   }
+  private cameraFrameInvalidated(timestamp: number): boolean {
+    return (
+      this.state.source === "camera" &&
+      (this.cameraHidden || timestamp < this.resizedAt)
+    )
+  }
+
   private async sendFrame(
     generation: number,
     timestamp: number,
     mediaTime: number
   ): Promise<void> {
     this.busy = true
+    this.watchFrame(generation)
+    const captureStarted = performance.now()
+    const mediaTimestamp =
+      this.state.source === "video" ? mediaTime * 1000 : undefined
+    let frame: ImageBitmap
     try {
-      const captureStarted = performance.now()
-      const mediaTimestamp =
-        this.state.source === "video" ? mediaTime * 1000 : undefined
-      const frame = await this.env.capture(this.video)
-      if (generation !== this.generation || !this.worker) {
-        frame.close()
+      frame = await this.env.capture(this.video)
+    } catch (error) {
+      if (generation !== this.generation) {
         return
       }
-      this.lastCapture = {
-        timestamp,
-        captureMs: performance.now() - captureStarted,
+      if (this.cameraFrameInvalidated(timestamp)) {
+        this.releaseFrame()
+      } else {
+        this.fail(cameraError(error))
       }
-      try {
-        this.worker.postMessage(
-          {
-            type: "frame",
-            frame,
-            timestamp,
-            mediaTimestamp,
-            settings: this.settings,
-          },
-          [frame]
-        )
-      } catch (error) {
-        frame.close()
-        throw error
-      }
-      this.frameTimer = setTimeout(() => {
-        if (generation === this.generation) {
-          this.fail("Tracking stopped responding. Restart tracking.")
-        }
-      }, 10000)
+      return
+    }
+    if (generation !== this.generation || !this.worker) {
+      frame.close()
+      return
+    }
+    const capturedAt = performance.now()
+    if (
+      this.cameraFrameInvalidated(timestamp) ||
+      (this.state.source === "camera" &&
+        capturedAt - timestamp >= FRAME_MAX_AGE_MS)
+    ) {
+      frame.close()
+      this.releaseFrame()
+      return
+    }
+    this.lastCapture = { timestamp, captureMs: capturedAt - captureStarted }
+    try {
+      this.worker.postMessage(
+        {
+          type: "frame",
+          frame,
+          timestamp,
+          mediaTimestamp,
+          settings: this.settings,
+        },
+        [frame]
+      )
     } catch (error) {
+      frame.close()
       if (generation === this.generation) {
         this.fail(cameraError(error))
       }

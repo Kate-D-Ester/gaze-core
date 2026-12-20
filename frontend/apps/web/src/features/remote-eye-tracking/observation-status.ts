@@ -30,6 +30,7 @@ export function observationStatus(
     blink: "Eyes closed or partly covered — keep your irises visible",
     "eyes-too-small": "Move closer or use a higher-resolution camera",
     "eyes-out-of-frame": "Bring both eyes into the camera view",
+    "eye-obscured": "Gaze paused. Turn slightly until both irises are visible.",
     "invalid-landmarks": "Improve your framing and front lighting",
     "invalid-pose": "Face the camera more directly",
     "head-pose-too-extreme":

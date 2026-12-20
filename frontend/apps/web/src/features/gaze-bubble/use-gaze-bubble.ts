@@ -30,6 +30,7 @@ function createStore(): GazeBubbleStore {
 }
 
 export function useGazeBubble({
+  motion,
   point,
   timestamp,
   view,
@@ -74,7 +75,7 @@ export function useGazeBubble({
   useEffect(() => {
     const sample =
       x !== undefined && y !== undefined && timestamp !== null
-        ? { point: [x, y] as [number, number], timestamp }
+        ? { point: [x, y] as [number, number], timestamp, motion }
         : null
     const options = {
       width,
@@ -86,25 +87,28 @@ export function useGazeBubble({
       maxAgeMs: maxAge,
     }
     let expiry: ReturnType<typeof setTimeout> | undefined
-    function refresh(expiring = false) {
-      const now = performance.now()
-      store.update(sample, options, now)
-      if (sample && (!expiring || profile === "remote-webcam")) {
-        // An early timer must still expire the original frame on time.
-        const remaining = sample.timestamp + maxAge - now
-        if (
-          Number.isFinite(remaining) &&
-          remaining >= 0 &&
-          remaining <= maxAge
-        ) {
-          expiry = setTimeout(() => refresh(true), remaining + 1)
-        }
-      }
+    const now = performance.now()
+    store.update(sample, options, now)
+    if (!sample) {
+      return
     }
-    refresh()
+    const deadline = sample.timestamp + maxAge
+    function checkExpiry() {
+      const current = performance.now()
+      if (current <= deadline) {
+        expiry = setTimeout(checkExpiry, deadline - current + 1)
+        return
+      }
+      store.update(sample, options, current)
+    }
+    const remaining = deadline - now
+    if (Number.isFinite(remaining) && remaining >= 0 && remaining <= maxAge) {
+      expiry = setTimeout(checkExpiry, remaining + 1)
+    }
     return () => clearTimeout(expiry)
   }, [
     store,
+    motion,
     x,
     y,
     timestamp,

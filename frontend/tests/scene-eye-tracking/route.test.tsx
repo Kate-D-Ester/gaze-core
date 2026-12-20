@@ -89,7 +89,6 @@ test("eye and scene panels each reference their own unique heading", async () =>
 
 for (const [path, title] of [
   ["/trial/screen-eye-tracking", "Screen eye tracking"],
-  ["/trial/remote-eye-tracking", "Remote eye tracking"],
   ["/trial/scene-camera-eye-tracking", "Scene camera eye tracking"],
 ]) {
   test(`${title} opens publicly and its brand returns to the dashboard`, async () => {

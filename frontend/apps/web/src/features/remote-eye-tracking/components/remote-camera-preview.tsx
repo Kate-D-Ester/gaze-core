@@ -1,4 +1,5 @@
-import { Camera, LoaderCircle } from "lucide-react"
+import { LoaderCircle } from "lucide-react"
+import { StudioLandscape } from "./remote-mode-picker"
 import { EyeReticle } from "@/features/tracking-ui/eye-reticle"
 import {
   RemotePreviewStyles,
@@ -103,7 +104,7 @@ export function RemoteCameraPreview({
             <rect
               {...observation.faceBox}
               fill="none"
-              stroke="#a7d7c5"
+              stroke="var(--preview-guide)"
               strokeWidth="3"
             />
           )}
@@ -114,7 +115,7 @@ export function RemoteCameraPreview({
                 cy={eye.center[1]}
                 r={Math.max(eye.radius, 3)}
                 fill="none"
-                stroke="#a7d7c5"
+                stroke="var(--preview-guide)"
                 strokeWidth="3"
               />
               <EyeReticle
@@ -188,9 +189,13 @@ export function RemoteCameraPreview({
               className={`remote-spin ${RemoteSpinStyles}`}
             />
           ) : (
-            <Camera size={30} />
+            <div className="absolute inset-0 [&>div]:h-full [&>div]:rounded-none">
+              <StudioLandscape />
+            </div>
           )}
-          <span>{status === "loading" ? "Starting…" : "Camera off"}</span>
+          <span className="relative rounded-full bg-black/60 px-4 py-2 text-white">
+            {status === "loading" ? "Starting…" : "Camera off"}
+          </span>
         </div>
       )}
     </div>

@@ -16,6 +16,7 @@ import {
   WEBCAM_DIRECTION_VERSION,
 } from "./rgb-model-version"
 import { RGB_FEATURE_COUNT } from "./rgb-features"
+import { MAX_WEBCAM_PITCH_GAIN } from "./face-perspective"
 import { isIrSphereModel } from "./ir-perspective"
 import {
   personalizedFeatureCount,
@@ -267,6 +268,10 @@ export function isRemoteCalibration(
       "headCorrection",
       "motionFit",
       "webcamGeometry",
+      "webcamPitch",
+      "webcamDrift",
+      "webcamTurnGain",
+      "webcamSingleEye",
       "webcamFixations",
       "webcamDirection",
       "sphereModel",
@@ -294,6 +299,36 @@ export function isRemoteCalibration(
     return false
   }
   const dimension = value.featureMean.length
+  const drift = value.webcamDrift
+  const gain = value.webcamTurnGain
+  if (
+    gain !== undefined &&
+    (drift !== undefined ||
+      value.mode !== "webcam" ||
+      value.inputKind !== "base-point" ||
+      value.targetCount !== 5 ||
+      !isFiniteNumber(gain) ||
+      Math.abs(gain) > 1)
+  ) {
+    return false
+  }
+  if (
+    drift !== undefined &&
+    (!isRgbMode(value.mode) ||
+      value.inputKind !== "base-point" ||
+      value.targetCount !== 5 ||
+      !isRecord(drift) ||
+      !hasOnlyKeys(drift, ["axis", "reference", "travel", "correction"]) ||
+      typeof drift.axis !== "string" ||
+      !["yaw", "pitch", "roll", "scale", "x", "y"].includes(drift.axis) ||
+      !isFiniteNumber(drift.reference) ||
+      !isFiniteNumber(drift.travel) ||
+      Math.abs(drift.travel) < 0.02 ||
+      !isVector(drift.correction, 2) ||
+      Math.hypot(...drift.correction) > 0.15)
+  ) {
+    return false
+  }
   let coefficientCount = dimension + 1
   if (
     value.inputKind === "appearance" ||
@@ -369,13 +404,29 @@ export function isRemoteCalibration(
         value.headCorrection !== undefined ||
         value.baseModelVersion !== undefined)) ||
     !hasValidWebcamFixations(value) ||
+    (value.webcamPitch !== undefined &&
+      (value.webcamGeometry === undefined ||
+        !isVector(value.webcamPitch, 2) ||
+        value.webcamPitch[1]! <= 0 ||
+        value.webcamPitch[1]! > MAX_WEBCAM_PITCH_GAIN)) ||
     ((value.webcamGeometry !== undefined ||
+      value.webcamSingleEye !== undefined ||
       value.webcamDirection !== undefined) &&
       (!isRgbMode(value.mode) ||
         value.inputKind !== "base-point" ||
         value.targetCount !== 5 ||
         value.motionFit !== undefined ||
         value.headCorrection !== undefined ||
+        (value.webcamSingleEye !== undefined &&
+          (!isRecord(value.webcamSingleEye) ||
+            !hasOnlyKeys(value.webcamSingleEye, ["leftEye", "rightEye"]) ||
+            Object.keys(value.webcamSingleEye).length === 0 ||
+            Object.values(value.webcamSingleEye).some(
+              (map) =>
+                !isWebcamReadout(map, "webcam-geometry-v1") ||
+                (isRecord(map) &&
+                  (map.axis === "horizontal" || map.axis === "vertical"))
+            ))) ||
         (value.webcamGeometry !== undefined &&
           !isWebcamReadout(value.webcamGeometry, "webcam-geometry-v1")) ||
         (value.webcamDirection !== undefined &&

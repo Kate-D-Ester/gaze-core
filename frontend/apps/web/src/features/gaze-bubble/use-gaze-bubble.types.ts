@@ -8,6 +8,7 @@ import type {
 } from "./gaze-bubble.types"
 
 export type UseGazeBubbleOptions = {
+  motion?: GazeBubbleSample["motion"]
   point: Point | null
   timestamp: number | null
   view: GazeView | null

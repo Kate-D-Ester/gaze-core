@@ -8,7 +8,16 @@ The dashboard offers three **Try it out** cards:
 - Remote eye tracking: `/trial/remote-eye-tracking`
 - Scene camera eye tracking: `/trial/scene-camera-eye-tracking`
 
-Each tracker’s GazeCore heading returns to `/dashboard`. The trial routes are public; the dashboard retains its existing account flow. `/trial`, `/trials`, and `/v2` remain redirects for older screen-tracker links.
+All three trial routes work without signing in. Remote’s GazeCore menu links directly to Screen and Scene. The dashboard retains its account flow. `/trial`, `/trials`, and `/v2` redirect to Screen.
+
+## Choose a guide
+
+| Equipment or task | Start here |
+| --- | --- |
+| Laptop webcam, phone selfie camera or remote IR camera | [Remote setup, profiles and accuracy checks](docs/remote-eye-tracking-v3.md) |
+| Near-eye camera aimed at an eye, gaze mapped to a display | [Screen tracking](docs/eye-tracking-v2.md) |
+| Eye camera and outward-facing camera on a headset | [Scene setup, synchronization, recordings and heatmaps](docs/scene-camera-eye-tracking.md) |
+| Develop, test or deploy the web app | [Frontend guide](frontend/README.md) |
 
 ## Try eye tracking
 
@@ -18,24 +27,17 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
-Open `http://localhost:4001/trial/screen-eye-tracking`. Camera access requires localhost or HTTPS and browser permission. USB and network camera frames are processed locally and are not sent to the backend. Network cameras connect directly from the browser; there is no camera relay service or camera API route. The browser resolves ESP32 `.local` and IP URLs and follows camera redirects. If a local HTTP `/stream` URL on the default port is blocked, the app tries the ESP32 stream port 81 on that same host. Working URLs and custom ports are preserved. The camera must allow CORS so the app can read pixels. Browser local-network and mixed-content restrictions still apply. `bun run dev` starts the app on port 4001; `bun run start` and `bun run preview` require `bun run build` first.
+For a normal webcam, open `http://localhost:4001/trial/remote-eye-tracking`. Allow camera access, follow the five dots and run the independent accuracy check before saving a profile. For a near-eye camera, open `http://localhost:4001/trial/screen-eye-tracking` instead.
 
-## Remote eye tracking
+Camera access requires localhost or HTTPS and browser permission. USB and network camera frames are processed locally and are not sent to the backend. `bun run dev` starts the app on port 4001; `bun run start` and `bun run preview` require `bun run build` first.
 
-Open `/trial/remote-eye-tracking` for mobile, webcam, or IR tracking. See
-[the remote tracking guide](docs/remote-eye-tracking-v3.md) for setup, research,
-and validation. Mobile camera access requires a trusted HTTPS origin. All model
-assets are bundled locally; camera frames remain on the device.
+On a phone, use a trusted HTTPS origin. See [local HTTPS setup](frontend/README.md#run-locally).
 
-## Scene-camera tracking
-
-Open `/trial/scene-camera-eye-tracking` for the headset eye-camera + scene-camera flow, hand/marker/one-point calibration, local raw recording, coordinate exports and heatmaps. See [the scene-camera guide](docs/scene-camera-eye-tracking.md) for setup, synchronization and accuracy limits. Integration into another working branch is documented in the [worktree-v4 merge handoff](docs/worktree-v4-merge-handoff.md).
+Network cameras connect directly from the browser; there is no camera relay service or camera API route. The browser resolves ESP32 `.local` and IP URLs and follows camera redirects. If a local HTTP `/stream` URL on the default port is blocked, the app tries the ESP32 stream port 81 on that same host. Working URLs and custom ports are preserved. The camera must allow CORS so the app can read pixels. Browser local-network and mixed-content restrictions still apply.
 
 ## Auth and API keys
 
-The dashboard, Google/email authentication, and API-key management use the separate backend service. Follow [the backend setup guide](backend/README.md) to configure its environment and database. The `/trial/screen-eye-tracking` eye-tracking experience can run without that service.
-
-See [Eye tracking V2](docs/eye-tracking-v2.md) for the tracker workflow, models, limitations, and validation details.
+The dashboard, Google/email authentication, and API-key management use the separate backend service. Follow [the backend setup guide](backend/README.md) to configure its environment and database. All three tracking trials can run without that service.
 
 ## Development checks
 
@@ -43,16 +45,12 @@ From `frontend`, run `bun test`, `bun run lint`, `bun run typecheck`, and
 `bun run build`. The build prepares the local hand-tracking worker and WASM
 assets automatically.
 
-Remote face tracking uses the `@mediapipe/tasks-vision-remote` alias pinned to
-1.0.1. Head and hand tracking use `@mediapipe/tasks-vision` pinned to 0.10.32.
-Keep each runtime paired with its own WASM assets; these versions are not
-interchangeable. See the [remote integration handoff](docs/remote-eye-tracking-v3-handoff.md)
-and [scene integration handoff](docs/worktree-v4-merge-handoff.md) for the
-original implementation and hardware validation notes.
+The [web manifest](frontend/apps/web/package.json) pins MediaPipe and its Remote
+alias. Keep the runtime assets in sync with [build preparation](frontend/apps/web/scripts/prepare-vision.ts).
 
 ## V3 codebase
 
-The frontend uses Next.js 16.3.8, React 19.3.0 and Tailwind CSS 4.3.3.
+The frontend uses Next.js, React and Tailwind CSS.
 See [frontend structure and commands](frontend/README.md) and the
 [v3 audit report](docs/v3-codebase-audit.md) for migration decisions, shared code,
 security fixes and verification. The separate `vision_assistant` Python work is

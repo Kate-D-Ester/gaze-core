@@ -74,25 +74,44 @@ function visibleIrisOpening(
   return (bottom - top) / radius
 }
 
-function eyelidIsClosing(
+function eyelidMotion(
   history: RgbEyelidHistory,
   eye: number,
   aperture: number,
-  timestamp: number
-): boolean {
+  irisY: number,
+  timestamp: number,
+  opening?: number
+) {
   // Compare with a brief window of the same eye to distinguish closure from a
   // steady narrow opening. Old measurements expire when the gaze settles.
-  const recent = (history[eye] ?? []).filter(
+  const retained = (history[eye] ?? []).filter(
+    (reading) =>
+      reading.timestamp < timestamp &&
+      timestamp - reading.timestamp <= (opening === undefined ? 160 : 750)
+  )
+  const recent = retained.filter(
     (reading) =>
       reading.timestamp < timestamp && timestamp - reading.timestamp <= 160
   )
+  const current = { aperture, irisY, timestamp, opening }
   const reference = recent.reduce(
-    (peak, reading) => Math.max(peak, reading.aperture),
-    aperture
+    (peak, reading) => (reading.aperture > peak.aperture ? reading : peak),
+    current
   )
-  recent.push({ aperture, timestamp })
-  history[eye] = recent
-  return aperture < 0.84 * reference
+  history[eye] = [...retained, current]
+  return {
+    recentlyVisible: retained.some((reading) => (reading.opening ?? 0) >= 0.46),
+    closing: aperture < 0.84 * reference.aperture,
+    irisCovered:
+      opening !== undefined &&
+      opening <
+        0.76 *
+          recent.reduce(
+            (peak, reading) => Math.max(peak, reading.opening ?? 0),
+            opening
+          ),
+    downward: irisY - reference.irisY,
+  }
 }
 
 /** No invalid observation carries features or cached landmarks from an earlier frame. */
@@ -103,6 +122,7 @@ export function inspectRgbFace(
   {
     requireIris = true,
     allowPartialEyes = false,
+    trackVisibleEyes = false,
     eyelidHistory,
     timestamp,
   }: RgbFaceInspectionOptions = {}
@@ -130,7 +150,17 @@ export function inspectRgbFace(
   const eyes: RgbFaceGeometry["eyes"] = []
   const offsets: number[] = []
   const eyeReferences: Point[] = []
+  const separateEyes = trackVisibleEyes && requireIris && !allowPartialEyes
+  const visibleEyes: [boolean, boolean] = [true, true]
+  const uncertainIris: [boolean, boolean] = [false, false]
+  const eyeQuality: number[] = []
+  const eyeReasons: string[] = []
+  const irisOpenings: number[] = []
+  const rapidClosure: boolean[] = []
+  const recentlyVisible: boolean[] = []
   let quality = 1
+  let closingDuringGlance = false
+  let downwardIrises = 0
   for (const [eye, indices] of RGB_EYE_INDICES.entries()) {
     const a = landmarks[indices.corners[0]]
     const b = landmarks[indices.corners[1]]
@@ -140,24 +170,86 @@ export function inspectRgbFace(
     const iris = requireIris
       ? landmarks.slice(indices.iris + 1, indices.iris + 5)
       : []
-    if (
-      [center, ...iris, a, b].some(
-        ([x, y]) => x < 0 || x >= width || y < 0 || y >= height
-      )
-    ) {
+    const outside = [center, ...iris, a, b].some(
+      ([x, y]) => x < 0 || x >= width || y < 0 || y >= height
+    )
+    if (outside && !separateEyes) {
       return reject("eyes-out-of-frame")
     }
     const eyeWidth = distance(a, b)
     const radius = requireIris
       ? iris.reduce((sum, p) => sum + distance(p, center), 0) / 4
       : eyeWidth * 0.12
-    if (eyeWidth < 12 || radius < 2) {
+    if (!separateEyes && (eyeWidth < 12 || radius < 2)) {
       return reject("eyes-too-small")
     }
     const [p1, p2, p3, p4, p5, p6] = indices.lids.map((i) => landmarks[i])
     const ear = (distance(p2, p6) + distance(p3, p5)) / (2 * distance(p1, p4))
     const dx = (b[0] - a[0]) / eyeWidth
     const dy = (b[1] - a[1]) / eyeWidth
+    const ix = center[0] - (a[0] + b[0]) / 2
+    const iy = center[1] - (a[1] + b[1]) / 2
+    const irisX = (ix * dx + iy * dy) / eyeWidth
+    const irisY = (-ix * dy + iy * dx) / eyeWidth
+    if (separateEyes) {
+      const blinkScore = blendshapes.find(
+        (c) => c.categoryName === (eye === 0 ? "eyeBlinkRight" : "eyeBlinkLeft")
+      )?.score
+      const opening = visibleIrisOpening(landmarks, indices, [dx, dy], radius)
+      irisOpenings.push(opening)
+      const motion =
+        eyelidHistory && timestamp !== undefined && Number.isFinite(ear + irisY)
+          ? eyelidMotion(eyelidHistory, eye, ear, irisY, timestamp, opening)
+          : null
+      const movesDown = motion && motion.downward * eyeWidth > 0.25 * radius
+      rapidClosure.push(
+        Boolean(motion?.irisCovered && motion.closing && !movesDown)
+      )
+      recentlyVisible.push(Boolean(motion?.recentlyVisible))
+      let reason = ""
+      if (outside) {
+        reason = "eyes-out-of-frame"
+      } else if (eyeWidth < 12 || radius < 2) {
+        reason = "eyes-too-small"
+      } else if (
+        !Number.isFinite(ear + irisX + irisY) ||
+        Math.abs(irisX) >= 0.5
+      ) {
+        reason = "eye-obscured"
+      } else if (
+        (ear < 0.075 && opening < 0.46) ||
+        ((blinkScore ?? 0) >= 0.5 && motion?.closing && !movesDown)
+      ) {
+        reason = "blink"
+      } else if (opening < 0.46 && (ear < 0.15 || (blinkScore ?? 0) >= 0.5)) {
+        reason = (blinkScore ?? 0) >= 0.5 ? "blink" : "iris-uncertain"
+      }
+      visibleEyes[eye] = !reason
+      uncertainIris[eye] = !reason && (blinkScore ?? 0) > 0.85
+      eyeReasons.push(reason)
+      eyeQuality.push(
+        Math.min(
+          radius / 4,
+          eyeWidth / 30,
+          Math.max(ear / 0.3, Math.min(1, opening))
+        )
+      )
+      offsets.push(
+        Number.isFinite(irisX) ? irisX : 0,
+        Number.isFinite(irisY) ? irisY : 0
+      )
+      eyes.push({
+        center,
+        radius,
+        reticleRadius: eyeWidth / 2,
+        apertureRatio: ear,
+      })
+      eyeReferences.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])
+      continue
+    }
+    if (requireIris && !allowPartialEyes && Math.abs(irisX) > 0.5) {
+      return reject("eye-obscured")
+    }
     const side = eye === 0 ? "Right" : "Left"
     const blinkScore = blendshapes.find(
       (category) => category.categoryName === `eyeBlink${side}`
@@ -172,45 +264,63 @@ export function inspectRgbFace(
     if (!Number.isFinite(ear)) {
       return reject("blink")
     }
-    const closing =
+    const motion =
       eyelidHistory &&
       timestamp !== undefined &&
-      eyelidIsClosing(eyelidHistory, eye, ear, timestamp)
+      eyelidMotion(eyelidHistory, eye, ear, irisY, timestamp)
     // Downward gaze and foreshortening narrow the projected opening. Resolve
     // ambiguous RGB scores only with evidence local to the visible iris.
     // Facial IR uses its existing pupil-pixel checks and partial-eye policy.
     let lidQuality = ear / (allowPartialEyes ? 0.15 : 0.3)
     let visibleOpen = false
+    const irisLowered = motion && motion.downward * eyeWidth > 0.25 * radius
     if (
       requireIris &&
       !allowPartialEyes &&
       blinkScore !== undefined &&
       blinkScore >= 0 &&
       blinkScore <= 0.85 &&
-      !(modelBlink && closing) &&
-      (modelBlink || ear < 0.15)
+      (modelBlink || ear < 0.15 || irisLowered)
     ) {
       const opening = visibleIrisOpening(landmarks, indices, [dx, dy], radius)
       const lookDownScore = blendshapes.find(
         (category) => category.categoryName === `eyeLookDown${side}`
       )?.score
-      visibleOpen = opening >= ((lookDownScore ?? 0) >= 0.35 ? 0.48 : 0.75)
-      if (visibleOpen) {
+      const lookingDown = (lookDownScore ?? 0) >= 0.35
+      // A downward glance moves the iris relative to the canthi as the lids
+      // follow. A closing lid over a stationary iris still interrupts gaze.
+      const irisMovedDown = lookingDown && irisLowered && opening >= 0.48
+      if (irisMovedDown) {
+        downwardIrises++
+      }
+      visibleOpen =
+        opening >= (lookingDown ? 0.48 : 0.75) &&
+        (!modelBlink || !motion || !motion.closing || Boolean(irisMovedDown))
+      if (visibleOpen && modelBlink && motion && motion.closing) {
+        closingDuringGlance = true
+      }
+      if (visibleOpen && (modelBlink || ear < 0.15)) {
         lidQuality = Math.max(lidQuality, opening)
       }
     }
     if (!visibleOpen && (modelBlink || ear < minimumAperture)) {
       return reject("blink")
     }
-    const ix = center[0] - (a[0] + b[0]) / 2
-    const iy = center[1] - (a[1] + b[1]) / 2
-    offsets.push(
-      (ix * dx + iy * dy) / eyeWidth,
-      (-ix * dy + iy * dx) / eyeWidth
-    )
-    eyes.push({ center, radius, reticleRadius: eyeWidth / 2 })
+    offsets.push(irisX, irisY)
+    eyes.push({
+      center,
+      radius,
+      reticleRadius: eyeWidth / 2,
+      ...(requireIris && !allowPartialEyes && { apertureRatio: ear }),
+    })
     eyeReferences.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])
     quality = Math.min(quality, radius / 4, eyeWidth / 30, lidQuality)
+  }
+  if (separateEyes && rapidClosure.every(Boolean)) {
+    return reject("blink")
+  }
+  if (closingDuringGlance && downwardIrises !== 2) {
+    return reject("blink")
   }
   const matrix = result.facialTransformationMatrixes[0]
   if (
@@ -252,6 +362,56 @@ export function inspectRgbFace(
   if (Math.abs(yaw) > 1 || Math.abs(pitch) > 0.8) {
     return reject("head-pose-too-extreme")
   }
+  if (
+    separateEyes &&
+    visibleEyes[0] !== visibleEyes[1] &&
+    eyeReasons.some(
+      (reason) => reason === "blink" || reason === "iris-uncertain"
+    )
+  ) {
+    const visible = visibleEyes[0] ? 0 : 1
+    if (
+      Math.max(Math.abs(yaw), Math.abs(pitch)) < 0.2 ||
+      rapidClosure[visible] ||
+      recentlyVisible[1 - visible] ||
+      irisOpenings[1 - visible]! > 0 ||
+      irisOpenings[visible]! < 0.48
+    ) {
+      return reject("blink")
+    }
+  }
+  if (separateEyes && !visibleEyes.some(Boolean)) {
+    const reason = eyeReasons.find((reason) => reason !== "blink")
+    return reject(
+      reason === "iris-uncertain" ? "eye-obscured" : (reason ?? "blink")
+    )
+  }
+  if (
+    !separateEyes &&
+    requireIris &&
+    !allowPartialEyes &&
+    Math.abs(yaw) > 0.25
+  ) {
+    // A far-side iris may still be predicted behind the nose or lids. Only
+    // reject a foreshortened eye when the lid contour also lacks visible iris.
+    const far = eyes[0]!.reticleRadius! < eyes[1]!.reticleRadius! ? 0 : 1
+    const eye = eyes[far]!
+    const span = 2 * eye.reticleRadius!
+    if (eye.reticleRadius! < 0.65 * eyes[1 - far]!.reticleRadius!) {
+      const indices = RGB_EYE_INDICES[far]
+      const [a, b] = indices.corners.map((i) => landmarks[i]!)
+      if (
+        visibleIrisOpening(
+          landmarks,
+          indices,
+          [(b[0] - a[0]) / span, (b[1] - a[1]) / span],
+          eye.radius
+        ) < 0.48
+      ) {
+        return reject("eye-obscured")
+      }
+    }
+  }
   const eyeCenter: Point = [
     (eyeReferences[0][0] + eyeReferences[1][0]) / 2,
     (eyeReferences[0][1] + eyeReferences[1][1]) / 2,
@@ -279,6 +439,13 @@ export function inspectRgbFace(
     landmarks,
     normalizedLandmarks: normalized.map((p) => [p.x, p.y]),
     eyes,
+    ...(separateEyes && {
+      visibleEyes,
+      uncertainIris,
+      possibleBlink: eyeReasons.some(
+        (reason) => reason === "blink" || reason === "iris-uncertain"
+      ),
+    }),
     irisOffsets: offsets as RgbFaceGeometry["irisOffsets"],
     faceBox,
     pose: {
@@ -311,7 +478,15 @@ export function inspectRgbFace(
         Math.hypot(matrix.data[c], matrix.data[4 + c], matrix.data[8 + c]) / 3,
       0
     ),
-    quality: Math.max(0, Math.min(1, quality)),
+    quality: Math.max(
+      0,
+      Math.min(
+        1,
+        separateEyes
+          ? Math.min(...eyeQuality.filter((_, eye) => visibleEyes[eye]))
+          : quality
+      )
+    ),
   }
 }
 /** BlazeGaze predicts centered screen coordinates; preserve out-of-screen predictions for validation. */
@@ -391,8 +566,14 @@ export function buildRgbFeatures(
   const features = [...common, ...interactions, ...perspective]
   return features.every(Number.isFinite) ? features : null
 }
-const multiply = (m: number[][], v: number[]) =>
-  m.map((row) => row.reduce((sum, value, i) => sum + value * v[i], 0))
+function dot(
+  row: number[],
+  horizontal: number,
+  vertical: number,
+  depth: number
+) {
+  return row[0] * horizontal + row[1] * vertical + row[2] * depth
+}
 const transpose = (m: number[][]) => m[0].map((_, i) => m.map((row) => row[i]))
 function eulerMatrix(pitch: number, yaw: number, roll: number): number[][] {
   const cp = Math.cos(pitch)
@@ -418,17 +599,14 @@ export function prepareBlazeGazeGeometry(
   height: number,
   previous?: RgbPhysicalModel
 ): RgbPhysicalPose {
-  const points = geometry.landmarks.map(
-    ([x, y]) => [Math.floor(x), Math.floor(y)] as Point
-  )
-  const irisDiameters = [
-    distance(points[471], points[469]),
-    distance(points[476], points[474]),
-  ]
+  const pixel = (index: number): Point => {
+    const [horizontal, vertical] = geometry.landmarks[index]
+    return [Math.floor(horizontal), Math.floor(vertical)]
+  }
   const faceWidthCm =
     previous?.faceWidthCm ??
-    (1.2 * distance(points[356], points[127])) /
-      ((irisDiameters[0] + irisDiameters[1]) / 2)
+    (2.4 * distance(pixel(356), pixel(127))) /
+      (distance(pixel(471), pixel(469)) + distance(pixel(476), pixel(474)))
   if (!(faceWidthCm > 0 && Number.isFinite(faceWidthCm))) {
     throw new Error("Invalid reconstructed face width")
   }
@@ -444,67 +622,69 @@ export function prepareBlazeGazeGeometry(
   const relative = geometry.normalizedLandmarks.map(([u, v]) => [
     (-(2 * u - 1) * (width / height)) / f / homogeneousW,
     (1 - 2 * v) / f / homogeneousW,
-    initialDepth,
   ])
-  const nose = relative[4]
-  const centered = relative.map(([x, y, z]) => [
-    -(x - nose[0]),
-    -(y - nose[1]),
-    z - nose[2],
-  ])
+  const [noseX, noseY] = relative[4]
   const span = Math.hypot(
-    ...centered[356].map((value, index) => value - centered[127][index])
+    noseX - relative[356][0] - (noseX - relative[127][0]),
+    noseY - relative[356][1] - (noseY - relative[127][1])
   )
   if (!(span > 0)) {
     throw new Error("Degenerate reconstructed face")
   }
-  const normalized = centered.map((p) => p.map((v) => (v / span) * faceWidthCm))
   const legacy = geometry.legacyModelRotation
   const yaw = Math.asin(Math.max(-1, Math.min(1, -legacy[2][0])))
   const pitch = Math.atan2(legacy[2][1], legacy[2][2])
   const roll = Math.atan2(legacy[1][0], legacy[0][0])
   const rotation = eulerMatrix(-pitch, yaw, roll)
   const inverseRotation = transpose(rotation)
-  const canonical = normalized.map((p) => multiply(inverseRotation, p))
-  const rotated = canonical.map((p) =>
-    multiply(rotation, p).map((v) => v / geometry.legacyModelScale)
-  )
-  const project = (p: number[], translation: number[]) => {
-    const z = p[2] + translation[2]
-    if (!(z > 0)) {
-      throw new Error("Reconstructed face is behind the camera")
-    }
+  const rotated = relative.map(([horizontal, vertical]) => {
+    const localX = ((noseX - horizontal) / span) * faceWidthCm
+    const localY = ((noseY - vertical) / span) * faceWidthCm
+    const canonicalX = dot(inverseRotation[0], localX, localY, 0)
+    const canonicalY = dot(inverseRotation[1], localX, localY, 0)
+    const canonicalZ = dot(inverseRotation[2], localX, localY, 0)
     return [
-      Math.round((width * (p[0] + translation[0])) / z + width / 2),
-      Math.round((width * (p[1] + translation[1])) / z + height / 2),
-    ] as Point
-  }
-  const detected = geometry.normalizedLandmarks.map(
-    ([x, y]) => [x * width, y * height] as Point
-  )
-  const originProjection = project(rotated[4], [0, 0, initialDepth])
+      dot(rotation[0], canonicalX, canonicalY, canonicalZ) /
+        geometry.legacyModelScale,
+      dot(rotation[1], canonicalX, canonicalY, canonicalZ) /
+        geometry.legacyModelScale,
+      dot(rotation[2], canonicalX, canonicalY, canonicalZ) /
+        geometry.legacyModelScale,
+    ]
+  })
+  const detected = geometry.landmarks
   const initialTranslation = [
-    ((detected[4][0] - originProjection[0]) * initialDepth) / width,
-    ((detected[4][1] - originProjection[1]) * initialDepth) / width,
+    ((detected[4][0] - Math.round(width / 2)) * initialDepth) / width,
+    ((detected[4][1] - Math.round(height / 2)) * initialDepth) / width,
     initialDepth,
   ]
   const translation = [...initialTranslation]
-  const center = detected.reduce<Point>(
-    (acc, p) => [
-      acc[0] + p[0] / detected.length,
-      acc[1] + p[1] / detected.length,
-    ],
-    [0, 0]
-  )
+  const center: Point = [0, 0]
+  for (const point of detected) {
+    center[0] += point[0] / detected.length
+    center[1] += point[1] / detected.length
+  }
   for (let iteration = 0; iteration < 10; iteration++) {
-    const projected = rotated.map((p) => project(p, translation))
-    const radial =
-      projected.reduce((sum, p, index) => {
-        const dx = detected[index][0] - p[0]
-        const dy = detected[index][1] - p[1]
-        const dot = dx * (center[0] - p[0]) + dy * (center[1] - p[1])
-        return sum + (dot < 0 ? -1 : 1) * Math.hypot(dx, dy)
-      }, 0) / projected.length
+    let total = 0
+    for (let index = 0; index < rotated.length; index++) {
+      const point = rotated[index]
+      const depth = point[2] + translation[2]
+      if (!(depth > 0)) {
+        throw new Error("Reconstructed face is behind the camera")
+      }
+      const projectedX = Math.round(
+        (width * (point[0] + translation[0])) / depth + width / 2
+      )
+      const projectedY = Math.round(
+        (width * (point[1] + translation[1])) / depth + height / 2
+      )
+      const dx = detected[index][0] - projectedX
+      const dy = detected[index][1] - projectedY
+      const radialDot =
+        dx * (center[0] - projectedX) + dy * (center[1] - projectedY)
+      total += (radialDot < 0 ? -1 : 1) * Math.hypot(dx, dy)
+    }
+    const radial = total / rotated.length
     const delta = Math.max(-5, Math.min(5, 0.1 * radial))
     if (Math.abs(delta) < 0.25) {
       break

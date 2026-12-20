@@ -54,7 +54,8 @@ export async function createLandmarker({
       canvas.width = canvas.height = 0
       if (delegate === "CPU") {
         throw new Error(
-          `Unable to initialize local face/iris inference: ${error instanceof Error ? error.message : String(error)}`
+          `Unable to initialize local face/iris inference: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error }
         )
       }
     } finally {

@@ -1,10 +1,15 @@
 import { fitScreenCoordinates } from "../eye-tracking/calibration-least-squares"
+import { GazeBubbleProcessor } from "../gaze-bubble/gaze-bubble"
 import { fixationMedian } from "./ir-fixation-statistics"
 import { SCREEN_ACCURACY_TARGETS } from "../tracking-calibration/screen-calibration"
 import { SCREEN_FRAME_MAX_AGE_MS } from "../tracking-calibration/screen-calibration-protocol"
 import { identifiableHeadMotionBasis } from "./head-motion-basis"
 import {
   poseVector,
+  webcamMotion,
+  webcamTurn,
+  turnAdjustment,
+  applyWebcamDrift,
   predictRemoteGazeWithoutHeadCorrection,
 } from "./calibration"
 import type { CaptureViewport } from "./calibration-overlay.types"
@@ -17,6 +22,8 @@ import type {
   MotionTargetSample,
   RemoteHeadCorrection,
   RemoteMotionHold,
+  WebcamDrift,
+  DriftPair,
 } from "./head-motion-calibration.types"
 import type {
   CalibrationSample,
@@ -159,6 +166,377 @@ export const HEAD_CHECK_TARGETS = HEAD_CHECK_LOCATIONS.flatMap((target) =>
   HEAD_CHECK_PHASES.map(() => target)
 )
 
+export const FREE_MOTION_PHASES = [
+  HEAD_CHECK_PHASES[0],
+  { name: "free", durationMs: 20000, settleMs: 0 },
+  { name: "return", durationMs: 3000, settleMs: 1200 },
+] as const
+
+export const GAZE_SHIFT_PHASES = [
+  { name: "shift", durationMs: 1500, settleMs: 0 },
+] as const
+
+export function gazeShiftTargets(width: number): Point[] {
+  const step = Math.min(40 / width, 0.1)
+  const targets: Point[] = []
+  for (let block = 0; block < 2; block++) {
+    targets.push([0.5, 0.5])
+    const directions = [1, 1, -1, -1]
+    const corners: Point[] = [
+      [0.13, 0.32],
+      [0.87, 0.32],
+      [0.13, 0.68],
+      [0.87, 0.68],
+    ]
+    while (corners.length) {
+      const index = Math.floor(Math.random() * corners.length)
+      const [horizontal, vertical] = corners.splice(index, 1)[0]!
+      const direction = directions.splice(
+        Math.floor(Math.random() * directions.length),
+        1
+      )[0]!
+      const start = horizontal - (direction * step) / 2
+      targets.push([start, vertical], [start + direction * step, vertical])
+    }
+  }
+  return targets
+}
+
+function motionReadings(
+  attempts: CalibrationSample[],
+  viewport: CaptureViewport,
+  project: (observation: RemoteObservation | null) => Point | null,
+  useHeadMotion = true
+) {
+  const cursor = new GazeBubbleProcessor()
+  const options = {
+    ...viewport,
+    profile: "remote-webcam" as const,
+    stabilize: false,
+    verified: false,
+    errorRadiusPx: null,
+  }
+  return attempts.map(({ targetId, observation }) => {
+    const pose = observation.pose
+    const usable =
+      !observation.reason &&
+      observation.source !== "video" &&
+      pose?.kind === "face"
+    const projected = project(usable ? observation : null)
+    const point = usable && projected?.every(Number.isFinite) ? projected : null
+    const timestamp = observation.timestamp
+    const sample = point && {
+      point,
+      timestamp,
+      motion: useHeadMotion ? webcamMotion(observation) : undefined,
+    }
+    const cursorPoint =
+      cursor.update(sample, options, timestamp)?.center ?? null
+    return {
+      cursorPoint,
+      targetId,
+      timing: observation.timing,
+      timestamp: observation.timestamp,
+      pose,
+      point,
+      reason: observation.reason,
+      quality: observation.quality,
+      singleEye: observation.singleRgbEye,
+      aperture: observation.eyes.map((eye) => eye.apertureRatio),
+      feature: observation.feature,
+      basePoint: observation.basePoint,
+      webcamDirection: observation.webcamDirection,
+      lidAdjustment: observation.lidAdjustment,
+    }
+  })
+}
+
+function pixelDistance(viewport: CaptureViewport, point: Point, origin: Point) {
+  return Math.hypot(
+    (point[0] - origin[0]) * viewport.width,
+    (point[1] - origin[1]) * viewport.height
+  )
+}
+
+export function scoreGazeShifts(
+  attempts: CalibrationSample[],
+  viewport: CaptureViewport,
+  project: (observation: RemoteObservation | null) => Point | null,
+  useHeadMotion: boolean,
+  locations: Point[],
+  starts: number[]
+) {
+  const readings = motionReadings(attempts, viewport, project, useHeadMotion)
+  const settleMs = 500
+  const byTarget = locations.map(() => [] as typeof readings)
+  for (const row of readings) {
+    const start = starts[row.targetId]
+    if (start !== undefined && row.timestamp >= start) {
+      byTarget[row.targetId]?.push(row)
+    }
+  }
+  const holds = byTarget.map((rows, index) =>
+    rows.filter((row) => row.timestamp >= starts[index]! + settleMs)
+  )
+  const targets = locations.map((target, targetId) => {
+    const startedAt = starts[targetId] ?? null
+    const rows = byTarget[targetId]!
+    const settled = holds[targetId]!
+    const previous = locations[targetId - 1]
+    const stepPx = previous ? pixelDistance(viewport, target, previous) : null
+    function measure(key: "point" | "cursorPoint") {
+      const points = settled.flatMap((row) => (row[key] ? [row[key]] : []))
+      const errors = points.map((point) =>
+        pixelDistance(viewport, point, target)
+      )
+      const prior =
+        holds[targetId - 1]?.flatMap((row) => (row[key] ? [row[key]] : [])) ??
+        []
+      let responseErrorPx = null
+      if (previous && points.length >= 3 && prior.length >= 3) {
+        const before = fixationMedian(prior)
+        const after = fixationMedian(points)
+        responseErrorPx = pixelDistance(
+          viewport,
+          [after[0] - before[0], after[1] - before[1]],
+          [target[0] - previous[0], target[1] - previous[1]]
+        )
+      }
+      const arrival = stepPx
+        ? rows.find(
+            (row) =>
+              row[key] &&
+              pixelDistance(viewport, row[key], target) <= stepPx * 0.35
+          )
+        : null
+      return {
+        responseErrorPx,
+        valid: errors.length,
+        below100: errors.filter((error) => error < 100).length,
+        maxErrorPx: errors.length ? Math.max(...errors) : null,
+        firstHitMs:
+          arrival && startedAt !== null ? arrival.timestamp - startedAt : null,
+      }
+    }
+    return {
+      targetId,
+      target,
+      startedAt,
+      stepPx,
+      attempted: settled.length,
+      raw: measure("point"),
+      cursor: measure("cursorPoint"),
+    }
+  })
+  return { viewport, targets, readings, settleMs }
+}
+
+export function scoreFreeMotion(...inputs: Parameters<typeof motionReadings>) {
+  const viewport = inputs[1]
+  const distance = (point: Point, origin: Point) =>
+    pixelDistance(viewport, point, origin)
+  const axes = ["yaw", "pitch", "roll", "x", "y", "scale"] as const
+  const readings = motionReadings(...inputs).map((row) => ({
+    ...row,
+    targetId: Math.floor(row.targetId / FREE_MOTION_PHASES.length),
+    phase: FREE_MOTION_PHASES[row.targetId % FREE_MOTION_PHASES.length]!.name,
+  }))
+  const targets = HEAD_CHECK_LOCATIONS.map((target, targetId) => {
+    const rows = readings.filter((row) => row.targetId === targetId)
+    const center = (
+      phase: "neutral" | "return",
+      key: "point" | "cursorPoint" = "point"
+    ) => {
+      const points = rows.flatMap((row) =>
+        row.phase === phase && row[key] ? [row[key]] : []
+      )
+      return points.length >= 5 ? fixationMedian(points) : null
+    }
+    const baseline = center("neutral")
+    const returned = center("return")
+    const motion = rows.filter((row) => row.phase === "free")
+    const points = motion.flatMap((row) => (row.point ? [row.point] : []))
+    const cursorPoints = motion.flatMap((row) =>
+      row.cursorPoint ? [row.cursorPoint] : []
+    )
+    const p95 = (origin: Point | null, points: Point[]) => {
+      if (!origin || points.length < 10) {
+        return null
+      }
+      const ordered = points
+        .map((point) => distance(point, origin))
+        .sort((first, second) => first - second)
+      return ordered[Math.ceil(ordered.length * 0.95) - 1]!
+    }
+    const coveredAxes = axes.filter((axis) => {
+      const values = motion
+        .flatMap((row) => {
+          const value = row.pose?.[axis]
+          if (!row.point || value == null) {
+            return []
+          }
+          const coordinate = axis === "scale" ? Math.log(value) : value
+          return Number.isFinite(coordinate) ? [coordinate] : []
+        })
+        .sort((first, second) => first - second)
+      return (
+        values.length >= 10 &&
+        values[Math.floor(values.length * 0.95)]! -
+          values[Math.floor(values.length * 0.05)]! >=
+          HEAD_CHECK_MOVEMENTS[axis].span
+      )
+    })
+    return {
+      target,
+      targetId,
+      baseline,
+      coveredAxes,
+      attempted: motion.length,
+      valid: points.length,
+      driftP95Px: p95(baseline, points),
+      errorP95Px: p95(target, points),
+      cursorDriftP95Px: p95(center("neutral", "cursorPoint"), cursorPoints),
+      cursorErrorP95Px: p95(target, cursorPoints),
+      returnDriftPx: baseline && returned ? distance(returned, baseline) : null,
+    }
+  })
+  return { viewport, phases: FREE_MOTION_PHASES, targets, readings }
+}
+
+export function fitWebcamTurn(
+  report: ReturnType<typeof scoreFreeMotion>,
+  bounds: RemoteCalibration["poseBounds"]
+) {
+  const { width, height } = report.viewport
+  const groups = report.targets.map(({ targetId, target }) => {
+    const rows = report.readings.filter(
+      (row) => row.targetId === targetId && row.phase === "free"
+    )
+    const samples = rows.flatMap(({ point, pose, singleEye }) =>
+      point && pose && !singleEye && pose.yaw !== null && pose.roll !== null
+        ? [
+            {
+              turn: webcamTurn(pose, bounds),
+              horizontal: (point[0] - target[0]) * width,
+              vertical: point[1] - target[1],
+            },
+          ]
+        : []
+    )
+    const mean =
+      samples.reduce((sum, row) => sum + row.turn, 0) / samples.length
+    const spread = samples.reduce((sum, row) => sum + (row.turn - mean) ** 2, 0)
+    const gain =
+      samples.length >= Math.max(40, rows.length * 0.75) &&
+      spread >= samples.length * 0.08 ** 2
+        ? -samples.reduce(
+            (sum, row) => sum + (row.turn - mean) * row.vertical,
+            0
+          ) / spread
+        : 0
+    const error = (candidate: number) =>
+      samples.reduce(
+        (sum, row) =>
+          sum +
+          Math.hypot(
+            row.horizontal,
+            height * (row.vertical + turnAdjustment(candidate, row.turn))
+          ),
+        0
+      ) / samples.length
+    return { gain, error }
+  })
+  const gains = groups.map((group) => group.gain)
+  const gain = Math.max(-1, Math.min(1, median(gains)))
+  if (!gains.every((value) => value * Math.sign(gain) > 0.05)) {
+    return null
+  }
+  let baseline = 0
+  let heldOut = 0
+  for (const [index, group] of groups.entries()) {
+    const other = median(gains.filter((_, position) => position !== index))
+    const before = group.error(0)
+    const after = group.error(Math.max(-1, Math.min(1, other)))
+    if (!(after < before && group.error(gain) < before)) {
+      return null
+    }
+    baseline += before
+    heldOut += after
+  }
+  return heldOut < baseline * 0.95 ? gain : null
+}
+
+function driftFromPairs(
+  axis: HeadCheckAxis,
+  pairs: DriftPair[]
+): WebcamDrift | null {
+  const reference = median(pairs.map((pair) => pair.reference))
+  const travel = median(pairs.map((pair) => pair.travel))
+  if (
+    pairs.some(
+      (pair) =>
+        pair.travel * travel <= 0 ||
+        Math.abs(pair.reference - reference) > Math.abs(travel) * 0.4
+    )
+  ) {
+    return null
+  }
+  const component = (index: 0 | 1) =>
+    travel *
+    median(
+      pairs.map((pair) => (pair.start[index] - pair.end[index]) / pair.travel)
+    )
+  const correction: Point = [component(0), component(1)]
+  if (!(Math.hypot(...correction) <= 0.15)) {
+    return null
+  }
+  return { axis, reference, travel, correction }
+}
+
+function validatedDrift(
+  axis: HeadCheckAxis,
+  pairs: DriftPair[],
+  distance: (first: Point, second: Point) => number
+) {
+  if (pairs.length < 4) {
+    return null
+  }
+  for (const pair of pairs) {
+    const drift = driftFromPairs(
+      axis,
+      pairs.filter((other) => other !== pair)
+    )
+    if (!drift) {
+      return null
+    }
+    const start = applyWebcamDrift(pair.start, pair.reference, drift)
+    const end = applyWebcamDrift(pair.end, pair.reference + pair.travel, drift)
+    const shift = distance(pair.start, pair.end)
+    if (
+      shift < 8 ||
+      distance(start, end) > 0.8 * shift ||
+      distance(end, pair.target) >= distance(pair.end, pair.target) ||
+      distance(start, pair.target) > distance(pair.start, pair.target) + 5
+    ) {
+      return null
+    }
+    const gain = pair.moving.reduce(
+      (sum, reading) =>
+        sum +
+        distance(reading.point, pair.target) -
+        distance(
+          applyWebcamDrift(reading.point, reading.value, drift),
+          pair.target
+        ),
+      0
+    )
+    if (!(gain > 0)) {
+      return null
+    }
+  }
+  return driftFromPairs(axis, pairs)
+}
+
 export function scoreHeadMovementCheck(
   axis: HeadCheckAxis,
   attempts: CalibrationSample[],
@@ -169,6 +547,7 @@ export function scoreHeadMovementCheck(
   const distance = (a: Point, b: Point) =>
     Math.hypot((a[0] - b[0]) * width, (a[1] - b[1]) * height)
   const minimum = HEAD_CHECK_MOVEMENTS[axis].span
+  const pairs: DriftPair[] = []
   const targets = HEAD_CHECK_LOCATIONS.map((target, index): HeadCheckTarget => {
     let attempted = 0
     let incompleteStage = false
@@ -185,6 +564,7 @@ export function scoreHeadMovementCheck(
         if (
           !pose ||
           pose.kind !== "face" ||
+          observation.singleRgbEye ||
           observation.reason ||
           observation.source === "video"
         ) {
@@ -266,6 +646,33 @@ export function scoreHeadMovementCheck(
     }
     const startPoint = fixationMedian(neutral!.map((r) => r.point))
     const endPoint = fixationMedian(held!.map((r) => r.point))
+    const isolated = (
+      Object.keys(HEAD_CHECK_MOVEMENTS) as HeadCheckAxis[]
+    ).every((key) => {
+      if (key === axis) {
+        return true
+      }
+      const delta =
+        median(held!.map((reading) => reading.values[key]!)) -
+        median(neutral!.map((reading) => reading.values[key]!))
+      return (
+        Math.abs(delta) / HEAD_CHECK_MOVEMENTS[key].span <
+        Math.abs(change) / minimum
+      )
+    })
+    if (isolated) {
+      pairs.push({
+        reference: initial,
+        travel: change,
+        start: startPoint,
+        end: endPoint,
+        target,
+        moving: move!.map((reading) => ({
+          point: reading.point,
+          value: reading.values[axis]!,
+        })),
+      })
+    }
     const errors = move!
       .map((r) => distance(r.point, target))
       .sort((a, b) => a - b)
@@ -277,7 +684,12 @@ export function scoreHeadMovementCheck(
       heldErrorPx: distance(endPoint, target),
     }
   })
-  return { axis, targets, viewport }
+  return {
+    axis,
+    targets,
+    viewport,
+    candidate: validatedDrift(axis, pairs, distance),
+  }
 }
 
 function bounds(poses: number[][]): RemoteHeadCorrection["poseBounds"] {

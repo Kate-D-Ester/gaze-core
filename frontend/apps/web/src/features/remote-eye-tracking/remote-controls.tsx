@@ -46,12 +46,16 @@ export function IconButton({
       className={`remote-icon-button ${RemoteIconButtonStyles} ${primary ? "primary" : ""} ${className}`}
     >
       <Icon size={19} aria-hidden="true" />
-      <span
-        className={`remote-tooltip ${RemoteTooltipStyles}`}
-        aria-hidden="true"
-      >
-        {label}
-      </span>
+      {primary ? (
+        <span>{label}</span>
+      ) : (
+        <span
+          className={`remote-tooltip ${RemoteTooltipStyles}`}
+          aria-hidden="true"
+        >
+          {label}
+        </span>
+      )}
     </button>
   )
 }

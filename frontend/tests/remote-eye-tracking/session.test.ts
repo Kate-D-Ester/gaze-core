@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { desktopProjection } from "../../apps/web/src/features/remote-eye-tracking/use-remote-tracker"
+import { projectViewport } from "../../apps/web/src/features/remote-eye-tracking/calibration"
 import type { RemoteRequest } from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
 import {
   RemoteSession,
@@ -91,6 +93,115 @@ const flush = async () => {
   await Promise.resolve()
 }
 
+test("app switching drops stale frames without releasing the live camera", async () => {
+  const camera = fixture()
+  const started = camera.session.start("webcam")
+  camera.resolve()
+  await started
+  camera.ready()
+  camera.session.setCameraHidden(true)
+  camera.tick()
+  expect(camera.captured()).toBe(0)
+  expect(camera.stopped()).toBe(0)
+  expect(camera.terminated()).toBe(0)
+  expect(camera.states.at(-1)?.observation).toBeNull()
+  camera.session.setCameraHidden(false)
+  camera.tick()
+  await flush()
+  expect(camera.captured()).toBe(1)
+  expect(camera.states.at(-1)?.status).toBe("ready")
+  camera.session.dispose()
+  expect(camera.stopped()).toBe(1)
+})
+
+test.each(["mobile", "webcam"] as const)(
+  "%s discards obsolete captures before inference and accepts the next frame",
+  async (mode) => {
+    const originalNow = performance.now
+    let clock = 100
+    performance.now = () => clock
+    let finishCapture!: (bitmap: ImageBitmap) => void
+    let rejectCapture!: (reason: Error) => void
+    let closed = 0
+    const bitmap = { close: () => closed++ } as ImageBitmap
+    const camera = fixture({
+      capture: () =>
+        new Promise((resolve, reject) => {
+          finishCapture = resolve
+          rejectCapture = reject
+        }),
+    })
+    let resize!: () => void
+    Object.assign(camera.video, {
+      addEventListener(event: string, callback: () => void) {
+        if (event === "resize") resize = callback
+      },
+    })
+    try {
+      const started = camera.session.start(mode)
+      camera.resolve()
+      await started
+      camera.ready()
+      camera.tick()
+      clock += 10
+      camera.session.setCameraHidden(true)
+      camera.session.setCameraHidden(false)
+      rejectCapture(new DOMException("Interrupted", "InvalidStateError"))
+      await flush()
+      expect(camera.states.at(-1)?.status).toBe("ready")
+      for (const reason of ["resume", "resize", "timeout"]) {
+        camera.video.currentTime++
+        camera.tick()
+        clock += 10
+        if (reason === "resume") {
+          camera.session.setCameraHidden(true)
+          camera.session.setCameraHidden(false)
+        } else if (reason === "resize") {
+          Object.assign(camera.video, { videoWidth: 800 })
+          resize()
+        } else {
+          clock += 1000
+        }
+        finishCapture(bitmap)
+        await flush()
+        expect(
+          camera.requests.some((request) => request.type === "frame")
+        ).toBe(false)
+      }
+      expect(closed).toBe(3)
+      camera.video.currentTime++
+      camera.tick()
+      finishCapture(bitmap)
+      await flush()
+      expect(camera.requests.at(-1)?.type).toBe("frame")
+      expect(camera.states.at(-1)?.status).toBe("ready")
+    } finally {
+      performance.now = originalNow
+      camera.session.dispose()
+    }
+  }
+)
+
+test("desktop projections preserve physical pixels and reject incompatible displays", () => {
+  const full = {
+    width: 1512,
+    height: 949,
+    top: 33,
+    left: 0,
+    screenWidth: 1512,
+    screenHeight: 982,
+    ratio: 2,
+  }
+  const resized = { ...full, width: 1024, height: 720, left: 120, top: 142 }
+  const point = projectViewport([0.5, 0.5], desktopProjection(full, resized))!
+  expect(point[0] * 1024 + 120).toBeCloseTo(756)
+  expect(point[1] * 720 + 142).toBeCloseTo(507.5)
+  expect(projectViewport(null, desktopProjection(full, resized))).toBeNull()
+  expect(desktopProjection(full, { ...resized, ratio: 1 })).toBeNull()
+  expect(desktopProjection(full, { ...resized, left: 1600 })).toBeNull()
+  expect(desktopProjection(full, full)?.changed).toBe(false)
+})
+
 test.each(["mobile", "webcam"] as const)(
   "%s returns retain loss markers even if the UI skips intermediate observations",
   async (mode) => {
@@ -120,6 +231,7 @@ test.each(["mobile", "webcam"] as const)(
       }
       expect(observe(100)).toEqual([0, 0])
       expect(observe(210, "blink")).toEqual([0, 0])
+      expect(observe(270, "eye-obscured")).toEqual([0, 0])
       expect(observe(320)).toEqual([0, 0])
       expect(observe(400, "face-not-found")).toEqual([1, 0])
       expect(observe(480)).toEqual([1, 0])
@@ -430,6 +542,96 @@ test("camera disconnection clears the last result and releases resources", async
   expect(f.states.at(-1)?.observation).toBeNull()
   expect(f.stopped()).toBe(1)
 })
+test.each(["missing", "ended"])(
+  "a %s camera track fails before playback and releases the stream",
+  async (condition) => {
+    const camera = fixture()
+    const track = camera.stream.getVideoTracks()[0]!
+    if (condition === "ended") {
+      Object.assign(track, { readyState: "ended" })
+    } else {
+      camera.stream.getVideoTracks = () => []
+    }
+    const start = camera.session.start("mobile")
+    camera.resolve()
+    await start
+    expect(camera.states.at(-1)?.status).toBe("error")
+    expect(camera.states.at(-1)?.error).toContain("camera")
+    expect(camera.video.srcObject).toBeNull()
+    expect(camera.stopped()).toBe(1)
+    expect(camera.terminated()).toBe(1)
+    camera.session.dispose()
+  }
+)
+
+test("an unavailable device suggests choosing another camera", async () => {
+  const camera = fixture({
+    getStream: async () => {
+      throw new DOMException("deviceId", "OverconstrainedError")
+    },
+  })
+  await camera.session.start("webcam", "disconnected")
+  expect(camera.states.at(-1)?.error).toContain("another camera")
+  expect(camera.terminated()).toBe(1)
+  camera.session.dispose()
+})
+
+test("a current capture failure releases the camera", async () => {
+  const camera = fixture({
+    capture: async () => {
+      throw new DOMException("Unavailable", "InvalidStateError")
+    },
+  })
+  const start = camera.session.start("webcam")
+  camera.resolve()
+  await start
+  camera.ready()
+  camera.tick()
+  await flush()
+  expect(camera.states.at(-1)?.status).toBe("error")
+  expect(camera.stopped()).toBe(1)
+  camera.session.dispose()
+})
+
+test("a stalled bitmap capture times out and closes its late result", async () => {
+  let finish!: (frame: ImageBitmap) => void
+  const camera = fixture({
+    capture: () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  })
+  const start = camera.session.start("webcam")
+  camera.resolve()
+  await start
+  camera.ready()
+  const originalTimeout = globalThis.setTimeout
+  let timeout: (() => void) | undefined
+  try {
+    globalThis.setTimeout = ((callback: () => void, delay: number) => {
+      if (delay === 10000) {
+        timeout = callback
+      }
+      return originalTimeout(callback, delay)
+    }) as typeof setTimeout
+    camera.tick()
+    expect(timeout).toBeDefined()
+    timeout?.()
+    expect(camera.states.at(-1)?.status).toBe("error")
+    expect(camera.stopped()).toBe(1)
+    let closed = 0
+    finish({ close: () => closed++ } as ImageBitmap)
+    await flush()
+    expect(closed).toBe(1)
+    expect(camera.requests.some((request) => request.type === "frame")).toBe(
+      false
+    )
+  } finally {
+    globalThis.setTimeout = originalTimeout
+    camera.session.dispose()
+  }
+})
+
 test("a frame captured after Stop is closed instead of posted to a terminated worker", async () => {
   const f = fixture()
   const start = f.session.start("webcam")
@@ -466,21 +668,30 @@ test("an unchanged physical video frame is not captured again as a fresh observa
   f.session.stop()
 })
 
-test("last gaze expires when the camera presents no further source frames", async () => {
+test("gaze and frame rate expire when the camera stops presenting frames", async () => {
   const f = fixture()
   const start = f.session.start("webcam")
   f.resolve()
   await start
   f.ready()
-  f.worker.onmessage?.({
-    data: {
-      type: "result",
-      observation: { timestamp: performance.now(), feature: [0.5] },
-    },
-  } as MessageEvent)
+  const present = () => {
+    f.worker.onmessage?.({
+      data: {
+        type: "result",
+        observation: { timestamp: performance.now(), feature: [0.5] },
+      },
+    } as MessageEvent)
+  }
+  present()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  present()
+  expect(f.states.at(-1)?.fps).toBeGreaterThan(0)
   expect(f.states.at(-1)?.observation).not.toBeNull()
   await new Promise((resolve) => setTimeout(resolve, 1050))
   expect(f.states.at(-1)?.observation).toBeNull()
+  expect(f.states.at(-1)?.fps).toBe(0)
+  present()
+  expect(f.states.at(-1)?.fps).toBe(0)
   f.session.stop()
 })
 

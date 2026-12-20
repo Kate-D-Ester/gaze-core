@@ -10,7 +10,11 @@ import type {
   BasePointSpatialModel,
 } from "./base-point-spatial.types"
 import { hasRgbBasePoint } from "./base-point-input"
-import { webcamGeometryPoint } from "./face-perspective"
+import {
+  MAX_WEBCAM_PITCH_GAIN,
+  pitchBalancedY,
+  webcamGeometryPoint,
+} from "./face-perspective"
 import { fixationMedian, median } from "./ir-fixation-statistics"
 import {
   CALIBRATION_TARGETS,
@@ -88,6 +92,54 @@ function fitScreenAxis(
     rows,
     targets.filter((_, i) => i !== exclude)
   )?.[axis]
+}
+
+function fitPitchBalance(
+  groups: CalibrationSample[][],
+  targets: Point[],
+  mode: RemoteMode,
+  appearance: BasePointSpatialFit
+): Point | undefined {
+  const frames = groups.map((group) =>
+    group.flatMap(({ observation }) => {
+      const projected = webcamGeometryPoint(observation, mode)
+      return projected ? [{ projected, base: observation.basePoint! }] : []
+    })
+  )
+  if (frames.some((group) => group.length < 12)) {
+    return
+  }
+  const centers = frames.map((group) =>
+    fixationMedian(group.map(({ projected }) => projected))
+  )
+  const fit = (exclude: number): Point | undefined => {
+    const row = fitScreenAxis(centers, targets, 1, exclude)
+    if (row && row[1]! > 0 && row[1]! <= MAX_WEBCAM_PITCH_GAIN) {
+      return [row[0]!, row[1]!]
+    }
+  }
+  for (const [index, group] of frames.entries()) {
+    const axis = fit(index)
+    if (!axis) {
+      return
+    }
+    let squared = 0
+    for (const { base, projected } of group) {
+      const point = predictBasePointSpatial(
+        appearance.heldOutModels[index]!,
+        base
+      )
+      if (!point) {
+        return
+      }
+      const vertical = pitchBalancedY(point[1], projected[1], axis)
+      squared += (vertical - targets[index]![1]) ** 2
+    }
+    if (!(squared / group.length <= MAX_SPATIAL_FIT_ERROR ** 2)) {
+      return
+    }
+  }
+  return fit(-1)
 }
 
 function axisMapping(x?: number[], y?: number[]): BasePointSpatialModel {
@@ -353,6 +405,21 @@ export function analyzeBasePointCalibration(
         0.3
       )
     : undefined
+  const pitch = geometry && fitPitchBalance(groups, targets, mode, fitted)
+  const singleEye: NonNullable<RemoteCalibration["webcamSingleEye"]> = {}
+  if (fiveDotWebcam) {
+    for (const eye of ["leftEye", "rightEye"] as const) {
+      const readout = fitWebcamReadout(
+        groups,
+        targets,
+        (observation) => webcamGeometryPoint(observation, mode, eye),
+        0.25
+      )
+      if (readout && (readout.axis === undefined || readout.axis === "both")) {
+        singleEye[eye] = { ...readout, version: "webcam-geometry-v1" }
+      }
+    }
+  }
   const model: RemoteCalibration = {
     mode,
     inputKind: "base-point",
@@ -367,6 +434,10 @@ export function analyzeBasePointCalibration(
     sampleCount: samples.length,
     ...(geometry && {
       webcamGeometry: { ...geometry, version: "webcam-geometry-v1" },
+    }),
+    ...(pitch && { webcamPitch: pitch }),
+    ...((singleEye.leftEye || singleEye.rightEye) && {
+      webcamSingleEye: singleEye,
     }),
     ...(direction && {
       webcamDirection: { ...direction, version: WEBCAM_DIRECTION_VERSION },

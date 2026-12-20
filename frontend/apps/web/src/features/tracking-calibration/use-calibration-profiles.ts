@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { screenProfileModel } from "../eye-tracking/calibration-profile-adapter"
 import {
   checkCalibrationCompatibility,
@@ -22,11 +22,22 @@ export function useSavedCalibration(
   const [error, setError] = useState("")
   const [message, setMessage] = useState("")
   const callbacks = useRef(options)
-  callbacks.current = options
+  useLayoutEffect(() => {
+    callbacks.current = options
+  }, [options])
   const restoredContext = useRef("")
-  const selectedModel = useRef<object | null>(null)
+  const [selectionModel, setSelectionModel] = useState<object | null>(
+    options.payload?.model ?? null
+  )
   const modelContext = useRef<ModelContextBinding | null>(null)
   const { context, payload, ready, disabled } = options
+  const currentModel = payload?.model ?? null
+  if (selectionModel !== currentModel) {
+    setSelectionModel(currentModel)
+    setSelectedId(null)
+    setMessage("")
+    setError("")
+  }
   const contextKey = JSON.stringify(context)
   const canLoad = ready && !!context && !disabled
   const canSave = canLoad && !!payload
@@ -62,7 +73,7 @@ export function useSavedCalibration(
         profile.offset,
         profile.alignment ?? null
       )
-      selectedModel.current = profile.payload.model
+      setSelectionModel(profile.payload.model)
       setSelectedId(profile.id)
       setLibrary(selectedLibrary)
       setMessage(compatibility.reason)
@@ -127,19 +138,6 @@ export function useSavedCalibration(
       setMessage(current.loadIssue?.(previous.payload) ?? "")
     }
   }, [canLoad, contextKey, library])
-  useEffect(() => {
-    const currentModel = payload?.model ?? null
-    if (selectedModel.current === currentModel) {
-      return
-    }
-    if (!currentModel && !selectedId) {
-      return
-    }
-    setSelectedId(null)
-    setMessage("")
-    setError("")
-    selectedModel.current = null
-  }, [payload?.model, selectedId])
   function save(name: string, profileId?: string): boolean {
     if (!canSave || !payload || !context) {
       return false
@@ -159,7 +157,6 @@ export function useSavedCalibration(
         alignment: options.alignment ?? null,
       }
       saveCalibrationProfile(profile)
-      selectedModel.current = payload.model
       setSelectedId(profile.id)
       setLibrary(readCalibrationProfiles())
       setError("")

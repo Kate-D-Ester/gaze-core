@@ -3,6 +3,7 @@ import type { Point } from "../eye-tracking/eye-tracking.types"
 import type { MutableRefObject } from "react"
 import type {
   GazeBubbleState,
+  GazeBubbleSample,
   GazeBubbleProfile,
   GazeImageSize,
   GazeView,
@@ -15,6 +16,7 @@ export type GazeBubbleOverlaySnapshot = {
 }
 
 export type GazeBubbleOverlayProps = {
+  motion?: GazeBubbleSample["motion"]
   correction?: GazeCorrectionOptions
   point: Point | null
   timestamp: number | null
