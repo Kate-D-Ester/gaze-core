@@ -14,6 +14,7 @@ export function remotePerformanceText(observation: RemoteObservation | null) {
   }
   const timing = observation.timing
   const stages = [
+    ["Between frames", timing?.waitMs],
     ["Capture", timing?.captureMs],
     ["Face", timing?.landmarksMs],
     ["Readback", timing?.readbackMs],
@@ -23,6 +24,9 @@ export function remotePerformanceText(observation: RemoteObservation | null) {
     ["Total latency", timing?.endToEndMs],
   ] as const
   const lines = [observation.method]
+  if (timing?.inputFps !== undefined && Number.isFinite(timing.inputFps)) {
+    lines.unshift(`Video input: ${timing.inputFps.toFixed(0)} fps`)
+  }
   for (const [label, milliseconds] of stages) {
     if (milliseconds !== undefined && Number.isFinite(milliseconds)) {
       lines.push(`${label}: ${milliseconds.toFixed(0)} ms`)

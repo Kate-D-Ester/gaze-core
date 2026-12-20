@@ -28,6 +28,16 @@ The transparent overlay follows one display and passes clicks through. A visual 
 
 Use **Controls → Local SDK access** to generate a temporary code for a trusted program on this computer. Run `uv run --no-project sdk/gazecore.py` from the repository root and enter the code. Never share it or save it with a recording. A dashboard API key grants backend access independently of this local consent.
 
+## Performance and storage
+
+Open **Tracking FPS** above the preview to see the time spent waiting between frames, capturing a frame, and running each model. **Video input** appears when the webview reports a displayed-frame counter. It measures the rate reaching the preview, which can differ from the camera setting. Tracking FPS counts completed analyses, including frames where the eyes were lost. Only valid gaze points reach the bubble.
+
+- Ordinary tracking processes camera frames locally. The tracking connection starts when a calibration is available. Preview sends numerical eye and head measurements plus calibration samples or a fitted model to the local backend. The backend drops its in-memory prediction state when the connection closes. The local PostgreSQL database keeps account, session, device authorization and API key records.
+- Camera preferences and explicitly saved calibration profiles use local storage. Compatible profiles may load automatically. Use **Delete calibration profile** to remove a saved profile.
+- A recording made with the heatmap tool saves timestamped points and a background image in the local IndexedDB history. Saved profiles and heatmaps belong to this app's local webview storage. Signing out leaves them accessible to other people using the same OS account.
+- **Record session** and **Record calibration for download** can include silent webcam video, measurements and targets. Downloading the ZIP creates a separate file that stays on disk until you delete it.
+- SDK sharing is optional. An authorized reader can store its own copy of the coordinates. Revocation stops future access.
+
 ## Tests
 
 Run `bun test ./tests/remote-eye-tracking ./apps/desktop/motion.test.ts ./apps/desktop/device.test.ts` from frontend and `cargo test` from src-tauri. To run the native smoke test, build with VITE_NATIVE_TEST=1, then add a disposable local account JSON with email and password as dist/test-login.json before running the debug binary. Optionally build with VITE_FACE_FIXTURE=1 and add dist/test-frame.jpg. The test substitutes a video stream for hardware capture. Rebuild normally and clear debug artifacts before distribution. Never ship test assets.

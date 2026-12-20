@@ -1,6 +1,10 @@
 import type { RemoteObservation } from "./remote-eye-tracking.types"
 
-export type RemoteFrameTiming = { timestamp: number; captureMs: number }
+export type RemoteFrameTiming = {
+  timestamp: number
+  captureMs: number
+  waitMs?: number
+}
 
 export type SessionState = {
   status: "idle" | "loading" | "ready" | "error"

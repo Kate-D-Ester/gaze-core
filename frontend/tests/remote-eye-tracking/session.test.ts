@@ -11,9 +11,9 @@ import {
 function fixture(overrides: Partial<SessionEnvironment> = {}) {
   let resolveStream!: (stream: MediaStream) => void
   let ended: (() => void) | null = null
-  let stopped = 0,
-    terminated = 0,
-    closed = 0
+  let stopped = 0
+  let terminated = 0
+  let closed = 0
   let frame:
     ((now: number, metadata?: VideoFrameCallbackMetadata) => void) | null = null
   let captured = 0
@@ -134,7 +134,9 @@ test.each(["mobile", "webcam"] as const)(
     let resize!: () => void
     Object.assign(camera.video, {
       addEventListener(event: string, callback: () => void) {
-        if (event === "resize") resize = callback
+        if (event === "resize") {
+          resize = callback
+        }
       },
     })
     try {
@@ -274,7 +276,9 @@ test.each(["ir", "webcam", "mobile"] as const)(
       await flush()
       const request = f.requests.at(-1)
       expect(request?.type).toBe("frame")
-      if (request?.type !== "frame") throw new Error("Expected a camera frame")
+      if (request?.type !== "frame") {
+        throw new Error("Expected a camera frame")
+      }
       expect(request.timestamp).toBe(800)
       clock = 1080
       f.worker.onmessage?.({
@@ -439,8 +443,9 @@ test("changing only IR roll compensation reaches the next source frame", async (
       await flush()
       const request = f.requests.at(-1)
       expect(request?.type).toBe("frame")
-      if (request?.type !== "frame")
+      if (request?.type !== "frame") {
         throw new Error("Expected a captured frame")
+      }
       expect(Boolean(request.settings.irRollCompensation)).toBe(enabled)
       f.worker.onmessage?.({
         data: {
@@ -797,7 +802,9 @@ test("a failed camera refresh preserves known choices and reports discovery fail
   let reject = false
   const f = fixture({
     enumerate: async () => {
-      if (reject) throw new DOMException("Blocked", "NotAllowedError")
+      if (reject) {
+        throw new DOMException("Blocked", "NotAllowedError")
+      }
       return [camera("usb", "USB camera")]
     },
   })
@@ -977,12 +984,16 @@ test.each([false, true])(
       expect(states.at(-1)?.devices).toEqual([])
     } finally {
       session?.dispose()
-      if (originalNavigator)
+      if (originalNavigator) {
         Object.defineProperty(globalThis, "navigator", originalNavigator)
-      else Reflect.deleteProperty(globalThis, "navigator")
-      if (originalSecure)
+      } else {
+        Reflect.deleteProperty(globalThis, "navigator")
+      }
+      if (originalSecure) {
         Object.defineProperty(globalThis, "isSecureContext", originalSecure)
-      else Reflect.deleteProperty(globalThis, "isSecureContext")
+      } else {
+        Reflect.deleteProperty(globalThis, "isSecureContext")
+      }
     }
   }
 )
@@ -1015,8 +1026,9 @@ test("blocked preview playback can resume without requesting the camera again", 
   const camera = fixture()
   let plays = 0
   camera.video.play = async () => {
-    if (++plays === 1)
+    if (++plays === 1) {
       throw new DOMException("Gesture required", "NotAllowedError")
+    }
   }
   const started = camera.session.start("webcam")
   camera.resolve()
@@ -1052,4 +1064,98 @@ test("a dismissed preview cannot replay a stopped camera", async () => {
   expect(camera.stopped()).toBe(1)
   expect(camera.states.at(-1)?.resumePreview).toBeUndefined()
   camera.session.dispose()
+})
+
+test("desktop takes the newest displayed frame immediately when inference finishes, once", async () => {
+  const { configurePreview } =
+    await import("../../apps/web/src/features/remote-eye-tracking/preview")
+  configurePreview({
+    desktop: true,
+    endpoint: "http://localhost",
+    ticket: async () => "unused",
+    clock: { request: () => 1, cancel: () => {} },
+  })
+  const f = fixture()
+  let total = 1
+  let dropped = 0
+  f.video.getVideoPlaybackQuality = () =>
+    ({
+      totalVideoFrames: total,
+      droppedVideoFrames: dropped,
+    }) as VideoPlaybackQuality
+  const finish = () =>
+    f.worker.onmessage?.({
+      data: {
+        type: "result",
+        observation: { timestamp: performance.now(), feature: null },
+      },
+    } as MessageEvent)
+  try {
+    const start = f.session.start("webcam")
+    f.resolve()
+    await start
+    f.ready()
+    f.tick()
+    await flush()
+    total = 4
+    f.tick()
+    expect(f.captured()).toBe(1)
+    finish()
+    await flush()
+    expect(f.captured()).toBe(2)
+    total++
+    dropped++
+    f.video.currentTime += 0.1
+    finish()
+    f.tick()
+    expect(f.captured()).toBe(2)
+    total++
+    f.tick()
+    expect(f.captured()).toBe(3)
+    f.session.stop()
+    total++
+    finish()
+    expect(f.captured()).toBe(3)
+  } finally {
+    f.session.dispose()
+    configurePreview(undefined)
+  }
+})
+
+test("diagnostics distinguish camera throughput from time spent waiting for a new frame", async () => {
+  const original = performance.now
+  let now = 1000
+  performance.now = () => now
+  const f = fixture()
+  let frames = 10
+  f.video.getVideoPlaybackQuality = () =>
+    ({
+      totalVideoFrames: frames,
+      droppedVideoFrames: 2,
+    }) as VideoPlaybackQuality
+  try {
+    const start = f.session.start("webcam")
+    f.resolve()
+    await start
+    f.ready()
+    for (let i = 0; i < 5; i++) {
+      f.tick()
+      await flush()
+      const timestamp = now
+      now += 40
+      f.worker.onmessage?.({
+        data: { type: "result", observation: { timestamp, feature: null } },
+      } as MessageEvent)
+      frames += 6
+      now += i % 2 ? 360 : 60
+    }
+    const result = f.states.at(-1)!
+    expect(result.fps).toBe(4)
+    expect(result.observation?.timing?.inputFps).toBe(24)
+    expect(result.observation?.timing?.waitMs).toBe(360)
+    expect(result.observation?.timing?.endToEndMs).toBe(40)
+  } finally {
+    f.session.dispose()
+    performance.now = original
+  }
 })

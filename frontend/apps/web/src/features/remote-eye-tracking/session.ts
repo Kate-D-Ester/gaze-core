@@ -138,6 +138,7 @@ export class RemoteSession {
   private stream: MediaStream | null = null
   private worker: Worker | null = null
   private frameId = 0
+  private onWorkerIdle?: () => void
   private busy = false
   private modelReady = false
   private mediaReady = false
@@ -145,7 +146,7 @@ export class RemoteSession {
   private resumeReplay = false
   private removeMediaEvents: (() => void) | undefined
   private resetReplay: (() => void) | undefined
-  private lastResult = 0
+  private results: { time: number; frame: number }[] = []
   private liveWebcam = false
   private lastWebcamFaceAt: number | null = null
   private resizedAt = -Infinity
@@ -319,7 +320,7 @@ export class RemoteSession {
         clearTimeout(this.freshnessTimer)
       }
       this.lastWebcamFaceAt = null
-      this.lastResult = 0
+      this.results.length = 0
       this.update({
         observation: null,
         fps: 0,
@@ -358,6 +359,7 @@ export class RemoteSession {
     this.cameraHidden = false
     this.liveWebcam = false
     this.lastWebcamFaceAt = null
+    this.onWorkerIdle = undefined
     this.env.cancelFrame(this.frameId)
     if (this.initTimer) {
       clearTimeout(this.initTimer)
@@ -373,7 +375,7 @@ export class RemoteSession {
     this.worker?.terminate()
     this.worker = null
     this.modelReady = this.busy = false
-    this.lastResult = 0
+    this.results.length = 0
     this.resizedAt = -Infinity
     this.lastCapture = null
     this.lastVideoTime = -1
@@ -419,6 +421,29 @@ export class RemoteSession {
     this.stop()
     this.update({ status: "error", error: message })
   }
+  // Measure both rates across the same second. Averaging individual 1/dt
+  // values overstates throughput when inference alternates fast and slow.
+  private measureRates(now: number) {
+    const frame = this.lastPresentedFrame
+    const results = this.results
+    if (frame < (results.at(-1)?.frame ?? -1)) {
+      results.length = 0
+    }
+    results.push({ time: now, frame })
+    while (results.length > 1 && now - results[1]!.time >= 1000) {
+      results.shift()
+    }
+    const first = results[0]!
+    const seconds = (now - first.time) / 1000
+    return {
+      fps: seconds > 0 ? (results.length - 1) / seconds : 0,
+      inputFps:
+        first.frame >= 0 && seconds > 0
+          ? (frame - first.frame) / seconds
+          : undefined,
+    }
+  }
+
   private releaseFrame(): void {
     this.busy = false
     if (this.frameTimer) {
@@ -458,9 +483,11 @@ export class RemoteSession {
           return
         }
         const now = performance.now()
-        const elapsed = now - this.lastResult
-        const fps = this.lastResult && elapsed > 0 ? 1000 / elapsed : 0
-        this.lastResult = now
+        const { fps, inputFps } = this.measureRates(now)
+        const capture =
+          this.lastCapture?.timestamp === message.observation.timestamp
+            ? this.lastCapture
+            : undefined
         const observation =
           now - message.observation.timestamp < FRAME_MAX_AGE_MS
             ? {
@@ -468,11 +495,9 @@ export class RemoteSession {
                 source: this.state.source ?? "camera",
                 timing: {
                   ...message.observation.timing,
-                  captureMs:
-                    this.lastCapture?.timestamp ===
-                    message.observation.timestamp
-                      ? this.lastCapture.captureMs
-                      : undefined,
+                  captureMs: capture?.captureMs,
+                  waitMs: capture?.waitMs,
+                  inputFps,
                   endToEndMs: now - message.observation.timestamp,
                 },
               }
@@ -483,7 +508,7 @@ export class RemoteSession {
         this.freshnessTimer = setTimeout(
           () => {
             if (generation === this.generation) {
-              this.lastResult = 0
+              this.results.length = 0
               this.update({ observation: null, fps: 0 })
             }
           },
@@ -491,8 +516,9 @@ export class RemoteSession {
         )
         this.update({
           observation,
-          fps: this.state.fps ? this.state.fps * 0.8 + fps * 0.2 : fps,
+          fps,
         })
+        this.onWorkerIdle?.()
       }
     }
     worker.onerror = () => {
@@ -755,7 +781,10 @@ export class RemoteSession {
         }
       })
     }
-    const tick = (_now?: number, metadata?: VideoFrameCallbackMetadata) => {
+    const readFrame = (
+      metadata?: VideoFrameCallbackMetadata,
+      requireCounter = false
+    ) => {
       if (generation !== this.generation) {
         return
       }
@@ -764,6 +793,9 @@ export class RemoteSession {
         performance.now() - this.state.observation.timestamp >= FRAME_MAX_AGE_MS
       ) {
         this.update({ observation: null })
+      }
+      if (this.busy || this.cameraHidden) {
+        return
       }
       const now = performance.now()
       const replaying = this.state.source === "video"
@@ -790,6 +822,9 @@ export class RemoteSession {
         presentedFrames !== undefined &&
         Number.isFinite(presentedFrames) &&
         presentedFrames >= 0
+      if (requireCounter && !hasFrameCounter) {
+        return
+      }
       const advancedMediaTime = replaying
         ? Number.isFinite(mediaTime) && mediaTime > this.lastVideoTime
         : mediaTime !== this.lastVideoTime
@@ -799,8 +834,6 @@ export class RemoteSession {
         : advancedMediaTime
       const timestamp = metadata ? videoFrameTimestamp(metadata, now) : now
       if (
-        !this.busy &&
-        !this.cameraHidden &&
         !this.video.seeking &&
         !this.video.ended &&
         this.video.readyState >= 2 &&
@@ -812,10 +845,22 @@ export class RemoteSession {
         this.lastVideoTime = mediaTime
         if (hasFrameCounter) {
           this.lastPresentedFrame = presentedFrames
+        } else {
+          this.lastPresentedFrame = -1
         }
         void this.sendFrame(generation, timestamp, mediaTime)
       }
-      this.frameId = this.env.requestFrame(tick)
+    }
+    // Desktop polls even when hidden. A new frame may already be waiting when the
+    // worker returns. Only a displayed-frame counter can prove it is new here.
+    if (this.liveWebcam && preview()?.clock && !preview()?.phone) {
+      this.onWorkerIdle = () => readFrame(undefined, true)
+    }
+    const tick = (_now?: number, metadata?: VideoFrameCallbackMetadata) => {
+      readFrame(metadata)
+      if (generation === this.generation) {
+        this.frameId = this.env.requestFrame(tick)
+      }
     }
     // A paused seek already presents its selected frame; no future video callback is guaranteed.
     if (this.state.source === "video" && this.video.paused) {
@@ -869,7 +914,12 @@ export class RemoteSession {
       this.releaseFrame()
       return
     }
-    this.lastCapture = { timestamp, captureMs: capturedAt - captureStarted }
+    const previous = this.results.at(-1)
+    this.lastCapture = {
+      timestamp,
+      captureMs: capturedAt - captureStarted,
+      waitMs: previous ? captureStarted - previous.time : undefined,
+    }
     try {
       this.worker.postMessage(
         {

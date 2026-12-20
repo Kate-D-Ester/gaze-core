@@ -76,6 +76,8 @@ export type HeadPose = {
 }
 export type WebcamHeadAngles = Record<"yaw" | "pitch" | "roll", number>
 export type RemoteProcessingTiming = {
+  inputFps?: number
+  waitMs?: number
   captureMs?: number
   endToEndMs?: number
   landmarksMs?: number
