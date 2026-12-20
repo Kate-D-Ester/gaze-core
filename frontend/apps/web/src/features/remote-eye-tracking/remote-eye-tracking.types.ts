@@ -152,7 +152,7 @@ export interface RemoteProcessor {
   dispose(): void
 }
 export type RemoteRequest =
-  | { type: "init"; mode: RemoteMode }
+  | { type: "init"; mode: RemoteMode; preferCpu?: boolean }
   | {
       type: "frame"
       frame: ImageBitmap

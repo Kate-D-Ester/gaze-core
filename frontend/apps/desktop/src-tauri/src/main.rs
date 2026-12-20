@@ -2,6 +2,25 @@
 #[cfg(target_os = "macos")]
 mod activity;
 mod sdk;
+use tauri_plugin_opener::OpenerExt;
+
+#[tauri::command]
+fn open_device(window: WebviewWindow, code: String) -> Result<(), String> {
+    if window.label() != "main"
+        || code.len() != 8
+        || !code
+            .bytes()
+            .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit())
+    {
+        return Err("Invalid sign-in code".into());
+    }
+    let site = option_env!("VITE_SITE_URL").unwrap_or("http://localhost:4078");
+    let url = format!("{}/device?user_code={code}", site.trim_end_matches('/'));
+    window
+        .opener()
+        .open_url(url, None::<&str>)
+        .map_err(|_| "Could not open your browser".to_string())
+}
 
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,6 +45,7 @@ fn tracking_activity(window: WebviewWindow, running: bool) {
 struct Runtime {
     hub: sdk::Hub,
     overlay: AtomicBool,
+    sharing: AtomicBool,
     sequence: AtomicU64,
 }
 #[tauri::command]
@@ -47,6 +67,23 @@ fn sdk_access(
     state.hub.disable();
     Ok(String::new())
 }
+impl Runtime {
+    fn has_consumer(&self) -> bool {
+        self.overlay.load(Ordering::Relaxed)
+            || self.sharing.load(Ordering::Relaxed)
+            || self.hub.enabled()
+    }
+}
+#[tauri::command]
+fn set_sharing(window: WebviewWindow, state: tauri::State<Runtime>, enabled: bool) {
+    if window.label() != "main" {
+        return;
+    }
+    let was_sharing = state.sharing.swap(enabled, Ordering::Relaxed);
+    if was_sharing && !enabled && !state.has_consumer() && !window.is_visible().unwrap_or(true) {
+        let _ = window.emit("pause-camera", ());
+    }
+}
 #[tauri::command]
 fn publish(
     window: WebviewWindow,
@@ -54,12 +91,12 @@ fn publish(
     point: Option<[f64; 2]>,
     quality: f64,
     timestamp: f64,
-) -> Result<(), String> {
+) -> Result<Option<[f64; 2]>, String> {
     if window.label() != "main" {
         return Err("Access denied".into());
     }
-    if !state.overlay.load(Ordering::Relaxed) && !state.hub.enabled() {
-        return Ok(());
+    if !state.has_consumer() {
+        return Ok(None);
     }
     let monitor = window
         .current_monitor()
@@ -105,7 +142,7 @@ fn publish(
             let _ = overlay.emit("sample", sample);
         }
     }
-    Ok(())
+    Ok(normalized.filter(|_| valid))
 }
 fn show(window: &WebviewWindow) {
     let _ = window.unminimize();
@@ -165,11 +202,14 @@ fn smoke_report(value: String) {
 fn main() {
     tauri::Builder::default()
         .manage(Runtime::default())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            open_device,
             tracking_activity,
             frame_delay,
+            set_sharing,
             sdk_access,
             publish,
             smoke_report,
@@ -181,7 +221,7 @@ fn main() {
                     api.prevent_close();
                     let _ = w.hide();
                     let state = w.state::<Runtime>();
-                    if !state.overlay.load(Ordering::Relaxed) && !state.hub.enabled() {
+                    if !state.has_consumer() {
                         let _ = w.emit("pause-camera", ());
                     }
                 }
@@ -231,7 +271,11 @@ fn main() {
                         }
                         "bubble" => {
                             let enabled = bubble.is_checked().unwrap_or(false);
-                            if !enabled && !w.is_visible().unwrap_or(true) && !state.hub.enabled() {
+                            if !enabled
+                                && !w.is_visible().unwrap_or(true)
+                                && !state.hub.enabled()
+                                && !state.sharing.load(Ordering::Relaxed)
+                            {
                                 let _ = w.emit("pause-camera", ());
                             }
                             if set_overlay(&w, enabled).is_err() {

@@ -1,3 +1,4 @@
+import { Relay } from "./relay";
 import { Elysia } from "elysia";
 import { clientOrigins } from "../lib/frontend-origins";
 import { auth } from "../lib/auth";
@@ -26,6 +27,12 @@ export function trackingRoutes(verify = authorize) {
   >();
   const allowed = (origin: string | null) =>
     !origin || clientOrigins().includes(origin);
+  const redeem = (ticket: string) => {
+    const until = tickets.get(ticket);
+    tickets.delete(ticket);
+    return !!until && until > Date.now();
+  };
+  const relay = new Relay(redeem);
   return new Elysia({ prefix: "/api/tracking" })
     .post("/ticket", async ({ request, status, set }) => {
       if (!allowed(request.headers.get("Origin")))
@@ -45,6 +52,20 @@ export function trackingRoutes(verify = authorize) {
       set.headers["cache-control"] = "no-store";
       return { ticket };
     })
+    .ws("/relay", {
+      maxPayloadLength: 1024,
+      idleTimeout: 60,
+      beforeHandle({ request, status }) {
+        if (!allowed(request.headers.get("origin")))
+          return status(403, "Origin denied");
+      },
+      message(ws, data) {
+        relay.receive(ws, data);
+      },
+      close(ws) {
+        relay.close(ws.id);
+      },
+    })
     .ws("/stream", {
       maxPayloadLength: 2 * 1024 * 1024,
       idleTimeout: 60,
@@ -60,11 +81,10 @@ export function trackingRoutes(verify = authorize) {
             data && typeof data === "object" && "ticket" in data
               ? data.ticket
               : null;
-          if (typeof ticket !== "string" || (tickets.get(ticket) ?? 0) <= now) {
+          if (typeof ticket !== "string" || !redeem(ticket)) {
             ws.close(4401, "Invalid ticket");
             return;
           }
-          tickets.delete(ticket);
           sockets.set(ws.id, {
             engine: new TrackingEngine(),
             expires: now + 15 * 60 * 1000,

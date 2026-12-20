@@ -102,7 +102,8 @@ async function activateTensorBackend(backend: RgbBackend): Promise<boolean> {
   }
 }
 async function initializeTensorBackend(
-  mode: "mobile" | "webcam"
+  mode: "mobile" | "webcam",
+  preferCpu: boolean
 ): Promise<RgbBackend> {
   const { setWasmPaths } = await import("@tensorflow/tfjs-backend-wasm")
   setWasmPaths(`${ASSETS}/tfjs-wasm/`)
@@ -112,6 +113,9 @@ async function initializeTensorBackend(
   const candidates: RgbBackend[] =
     mode === "mobile" ? ["wasm", "webgl", "cpu"] : ["webgl", "wasm", "cpu"]
   for (const backend of candidates) {
+    if (preferCpu && backend === "webgl") {
+      continue
+    }
     if (await activateTensorBackend(backend)) {
       return backend
     }
@@ -135,14 +139,15 @@ function createBenchmarkEyePatch(sample: number): RgbPixels {
 }
 /** Lazy, entirely same-origin inference. The caller owns and closes each transferred bitmap. */
 export async function createRgbProcessor(
-  mode: "mobile" | "webcam"
+  mode: "mobile" | "webcam",
+  preferCpu = false
 ): Promise<RemoteProcessor> {
-  const preferredBackend = await initializeTensorBackend(mode)
+  const preferredBackend = await initializeTensorBackend(mode, preferCpu)
   const {
     landmarker,
     canvas: visionCanvas,
     delegate,
-  } = await createLandmarker()
+  } = await createLandmarker({ preferCpu })
   let model: tf.LayersModel
   try {
     model = await loadRgbAppearanceModel(`${ASSETS}/blazegaze/model.json`)
@@ -157,7 +162,10 @@ export async function createRgbProcessor(
     readout = createRgbAppearanceReadout(model)
     const patches = [createBenchmarkEyePatch(0), createBenchmarkEyePatch(1)]
     backend = await selectRgbBackend(preferredBackend, {
-      activate: activateTensorBackend,
+      activate: (kind) =>
+        preferCpu && kind === "webgl"
+          ? Promise.resolve(false)
+          : activateTensorBackend(kind),
       predict: (sample) =>
         runRgbAppearanceModel(
           readout!,

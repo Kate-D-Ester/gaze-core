@@ -54,7 +54,7 @@ self.onmessage = async (
           ? await (await import("./ir-processor")).createIrProcessor()
           : await (
               await import("./rgb-processor")
-            ).createRgbProcessor(request.mode)
+            ).createRgbProcessor(request.mode, request.preferCpu)
       respond({
         type: "ready",
         method:

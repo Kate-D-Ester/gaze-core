@@ -1,10 +1,10 @@
 # GazeCore Preview
 
-This Tauri app imports the web Remote page and exposes the RGB webcam option. Sign in with a verified email account or a valid dashboard API key. Desktop requires the tracking service for gaze output. The public browser trial remains independent.
+This Tauri app imports the web Remote page and exposes the RGB webcam option. Sign in with Google in the system browser, a verified email account or a valid dashboard API key. Desktop requires the tracking service for gaze output. The public browser trial remains independent.
 
 ## Running locally
 
-Install Bun, Rust and the Tauri platform dependencies. Start the existing backend with a local PostgreSQL database, Better Auth configuration and PORT=4077. Use a verified test account. From frontend run the following commands.
+Install Bun, Rust and the Tauri platform dependencies. Start the existing backend with a local PostgreSQL database, Better Auth configuration and PORT=4000. Apply backend/migrations/device-code.sql to the development database. Set BETTER_AUTH_URL to http://localhost:4000 and FRONTEND_URL to http://localhost:4078. Run the website on port 4078 with GAZECORE_BACKEND_URL=http://localhost:4000. Configure the Google web client on the server with the redirect URI http://localhost:4000/api/auth/callback/google. Use a verified test account. From frontend run the following commands.
 
 ```sh
 bun install --frozen-lockfile
@@ -15,7 +15,7 @@ cd src-tauri
 cargo run --features tauri/custom-protocol
 ```
 
-The default API is http://localhost:4077. Set VITE_API_URL and VITE_SITE_URL before building for another deployment. Use HTTPS outside loopback. The Preview update feed on 127.0.0.1:4079 is optional. Updates require a matching signing key. Stable releases use their own configuration and identity.
+The default API is http://localhost:4000. Set VITE_API_URL and VITE_SITE_URL before building for another deployment. Use HTTPS outside loopback. The Preview update feed on 127.0.0.1:4079 is optional. Updates require a matching signing key. Stable releases use their own configuration and identity.
 
 ## Using the desktop bubble
 
@@ -30,4 +30,6 @@ Use **Manage SDK access** to generate a temporary code for a trusted program on 
 
 ## Tests
 
-Run `bun test ./tests/remote-eye-tracking ./apps/desktop/motion.test.ts` from frontend and `cargo test` from src-tauri. To run the native smoke test, build with VITE_NATIVE_TEST=1, then add a disposable local account JSON with email and password as dist/test-login.json before running the debug binary. Optionally build with VITE_FACE_FIXTURE=1 and add dist/test-frame.jpg. The test substitutes a video stream for hardware capture. Rebuild normally and clear debug artifacts before distribution. Never ship test assets.
+Run `bun test ./tests/remote-eye-tracking ./apps/desktop/motion.test.ts ./apps/desktop/device.test.ts` from frontend and `cargo test` from src-tauri. To run the native smoke test, build with VITE_NATIVE_TEST=1, then add a disposable local account JSON with email and password as dist/test-login.json before running the debug binary. Optionally build with VITE_FACE_FIXTURE=1 and add dist/test-frame.jpg. The test substitutes a video stream for hardware capture. Rebuild normally and clear debug artifacts before distribution. Never ship test assets.
+
+See [SDK access](../../../sdk/README.md) for cross-device sharing and [mobile setup](../phone/README.md) for Android and iOS. Preview checks for signed updates on startup and every five minutes, and waits for tracking to stop before installing. Publication is manual. Use a separate production signing key and a consistent platform signing identity before release. The updater signature does not replace OS signing, notarization or user-granted camera permissions.

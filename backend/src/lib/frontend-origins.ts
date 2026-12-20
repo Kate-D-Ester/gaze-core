@@ -1,5 +1,5 @@
 const LOCAL_FRONTEND_HOSTNAMES = ["localhost", "127.0.0.1"]
-const LOCAL_FRONTEND_PORTS = ["4001", "4013"]
+const LOCAL_FRONTEND_PORTS = ["4001", "4013", "4081"]
 
 export function getFrontendOrigins(
   frontendUrl = process.env.FRONTEND_URL || "http://localhost:4001",
@@ -13,6 +13,14 @@ export function getFrontendOrigins(
   }
 
   const origins = new Set([frontendOrigin.origin])
+  const mobile = process.env.GAZECORE_MOBILE_ORIGIN
+  if (mobile) {
+    const url = new URL(mobile)
+    if (url.protocol !== "https:" || mobile !== url.origin) {
+      throw Error("GAZECORE_MOBILE_ORIGIN must be a bare HTTPS origin")
+    }
+    origins.add(url.origin)
+  }
   const isLocalFrontend = LOCAL_FRONTEND_HOSTNAMES.includes(
     frontendOrigin.hostname
   )

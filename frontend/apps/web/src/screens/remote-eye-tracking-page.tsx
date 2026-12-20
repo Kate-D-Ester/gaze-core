@@ -785,7 +785,7 @@ export function RemoteEyeTrackingPage() {
       ? null
       : projectedPoint
   usePreviewOutput(
-    mode === "webcam" &&
+    (mode === "webcam" || mode === "mobile") &&
       step === 5 &&
       !capture &&
       !!activeCalibration &&
@@ -1898,6 +1898,15 @@ export function RemoteEyeTrackingPage() {
             icon={theme === "dark" ? Sun : Moon}
             onClick={toggleTheme}
           />
+          {preview()?.phone && (
+            <button
+              type="button"
+              className={EyeButtonStyles}
+              onClick={preview()?.manageAccess}
+            >
+              App
+            </button>
+          )}
           <SetupHelp preparation={selected?.preparation} />
         </div>
       </header>

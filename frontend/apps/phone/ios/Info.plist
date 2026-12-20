@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleDisplayName</key><string>GazeCore Preview</string>
+<key>CFBundleExecutable</key><string>GazeCore</string>
+<key>CFBundleIdentifier</key><string>app.gazecore.preview</string>
+<key>CFBundleName</key><string>GazeCore</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>0.1.5</string>
+<key>MinimumOSVersion</key><string>17.0</string>
+<key>NSCameraUsageDescription</key><string>Track your gaze using the front camera. Video stays on your device.</string>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+<key>UILaunchScreen</key><dict/>
+</dict></plist>

@@ -80,6 +80,7 @@ const observation = z
   }));
 const fit = z.strictObject({
   type: z.literal("fit"),
+  mode: z.enum(["webcam", "mobile"]).default("webcam"),
   samples: z
     .array(z.strictObject({ observation, target: point, targetId: z.int() }))
     .min(90)
@@ -99,9 +100,9 @@ export class TrackingEngine {
     if (!input || typeof input !== "object" || !("type" in input))
       throw Error("Invalid message");
     if (input.type === "fit") {
-      const { samples, viewport } = fit.parse(input);
+      const { mode, samples, viewport } = fit.parse(input);
       const state = finishAdaptiveCapture(
-        createAdaptiveCalibration("webcam", false, false, true),
+        createAdaptiveCalibration(mode, false, false, true),
         samples,
         viewport,
       );
@@ -115,7 +116,7 @@ export class TrackingEngine {
         .parse(input);
       if (
         !isRemoteCalibration(model) ||
-        model.mode !== "webcam" ||
+        (model.mode !== "webcam" && model.mode !== "mobile") ||
         model.inputKind !== "base-point"
       )
         throw Error("Unsupported profile");

@@ -135,7 +135,9 @@ function RestingCat() {
 
 export function RemoteModePicker({ onChoose }: RemoteModePickerProps) {
   const modes = preview()?.desktop
-    ? REMOTE_MODES.filter((item) => item.id === "webcam")
+    ? REMOTE_MODES.filter(
+        (item) => item.id === (preview()?.phone ? "mobile" : "webcam")
+      )
     : REMOTE_MODES
   return (
     <div className={`remote-picker ${RemotePickerStyles}`}>

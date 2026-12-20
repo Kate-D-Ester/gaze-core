@@ -93,3 +93,35 @@
     }
   }
 }
+.onboard button.google {
+  background: white;
+  color: #231f1c;
+}
+.separator {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 16px 0;
+  color: #bcaea3;
+  font-size: 13px;
+}
+.separator::before,
+.separator::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: #f9d6b72b;
+}
+.onboard code {
+  font-size: 1.5rem;
+  letter-spacing: 0.16em;
+  text-align: center;
+}
+.onboard.dialog {
+  overflow: auto;
+}
+.onboard code.grant {
+  font-size: 1rem;
+  letter-spacing: 0;
+  user-select: all;
+}

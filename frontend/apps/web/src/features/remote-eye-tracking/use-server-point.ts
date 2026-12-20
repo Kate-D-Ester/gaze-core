@@ -117,6 +117,7 @@ export function useServerPoint(
                 fit
                   ? {
                       type: "fit",
+                      mode: model.mode,
                       samples: training(samples),
                       viewport: { width: innerWidth, height: innerHeight },
                     }

@@ -1,3 +1,6 @@
+import { androidClock, phone, mobileEvent, openDevice, output } from "./native"
+import { Sharing } from "./share"
+import { googleSignIn } from "./device"
 import { frameClock } from "./clock"
 import { createRoot } from "react-dom/client"
 import { useState, useEffect, useRef, type FormEvent } from "react"
@@ -16,10 +19,34 @@ import { startUpdates, trackingBusy } from "./updates"
 import "@workspace/ui/globals.css"
 import "./shell.css"
 
-const endpoint = import.meta.env.VITE_API_URL || "http://localhost:4077"
+const endpoint = import.meta.env.VITE_API_URL || "http://localhost:4000"
 const title =
   import.meta.env.VITE_CHANNEL === "stable" ? "GazeCore" : "GazeCore Preview"
 function App() {
+  const [sharing] = useState(() => new Sharing())
+  const [shareCode, setShareCode] = useState("")
+  const [permitted, setPermitted] = useState(false)
+  const [overlay, setOverlay] = useState(false)
+  const updateShare = (code: string) => {
+    setShareCode(code)
+    if (!phone) void invoke("set_sharing", { enabled: !!code })
+  }
+  const stopShare = () => {
+    sharing.stop()
+    updateShare("")
+  }
+  const stopCamera = () => {
+    stopShare()
+    setOverlay(false)
+    if (phone) mobileEvent("stop")
+    stageTo((current) => (current === "tracker" ? "camera" : current))
+    setToken("")
+    showSdk(false)
+    trackingBusy(false)
+    void output({ point: null, timestamp: 0, quality: 0 })
+  }
+  const login = useRef<AbortController | null>(null)
+  const [code, setCode] = useState("")
   const session = useRef<string | null>(null)
   const [stage, stageTo] = useState("welcome")
   const [error, fail] = useState("")
@@ -28,14 +55,25 @@ function App() {
   const [token, setToken] = useState("")
   const [update, report] = useState("")
   useEffect(() => {
+    if (phone) {
+      const stop = () => stopCamera()
+      const permitted = () => setPermitted(true)
+      const disabled = () => {
+        setPermitted(false)
+        setOverlay(false)
+        report("Overlay unavailable. Check display permissions and try again.")
+      }
+      window.addEventListener("gaze-overlay-permitted", permitted)
+      window.addEventListener("gaze-stop", stop)
+      window.addEventListener("gaze-overlay-denied", disabled)
+      return () => {
+        window.removeEventListener("gaze-overlay-permitted", permitted)
+        window.removeEventListener("gaze-stop", stop)
+        window.removeEventListener("gaze-overlay-denied", disabled)
+      }
+    }
     if (import.meta.env.VITE_NATIVE_TEST !== "1") startUpdates(report)
-    void listen("pause-camera", () => {
-      stageTo((current) => (current === "tracker" ? "camera" : current))
-      setToken("")
-      showSdk(false)
-      trackingBusy(false)
-      void invoke("publish", { point: null, timestamp: 0, quality: 0 })
-    })
+    void listen("pause-camera", stopCamera)
     void listen("manage-sdk", () => {
       if (!preview()?.ticket) {
         fail("Sign in before enabling SDK access.")
@@ -76,8 +114,11 @@ function App() {
         .catch(() => report("Signed out locally. Could not reach GazeCore."))
     }
     trackingBusy(false)
-    void invoke("sdk_access", { enabled: false })
-    void invoke("publish", { point: null, timestamp: 0, quality: 0 })
+    stopShare()
+    setOverlay(false)
+    if (phone) mobileEvent("stop")
+    else void invoke("sdk_access", { enabled: false })
+    void output({ point: null, timestamp: 0, quality: 0 })
     showSdk(false)
     setToken("")
     stageTo("welcome")
@@ -86,19 +127,56 @@ function App() {
   function configure(secret: string) {
     configurePreview({
       desktop: true,
-      clock: frameClock(),
+      phone,
+      manageAccess: () => showSdk(true),
+      clock:
+        phone === "android" ? androidClock() : phone ? undefined : frameClock(),
       endpoint,
       ticket: () => trackingTicket(endpoint, secret),
       unauthorized: () => signOut("Your session expired. Sign in again."),
       busy: trackingBusy,
-      publish: (output) => {
-        void invoke("publish", output).catch(() =>
-          report("Desktop output unavailable")
-        )
+      publish: (sample) => {
+        void output(sample)
+          .then((point) => sharing.send({ ...sample, point }))
+          .catch(() => report("Gaze output unavailable"))
       },
     })
     fail("")
     stageTo("camera")
+  }
+  async function google() {
+    const attempt = new AbortController()
+    login.current = attempt
+    setPending(true)
+    fail("")
+    try {
+      const secret = await googleSignIn(
+        endpoint,
+        phone ?? "desktop",
+        attempt.signal,
+        async (code) => {
+          setCode(code)
+          await openDevice(code)
+        }
+      )
+      await trackingTicket(endpoint, secret)
+      if (attempt.signal.aborted) return
+      session.current = secret
+      configure(secret)
+    } catch (error) {
+      if (!attempt.signal.aborted)
+        fail(
+          error instanceof Error
+            ? error.message
+            : "Could not open Google sign-in."
+        )
+    } finally {
+      if (login.current === attempt) {
+        login.current = null
+        setCode("")
+        setPending(false)
+      }
+    }
   }
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -169,16 +247,56 @@ function App() {
         <main className="onboard">
           <section key={stage}>
             <small>{title}</small>
-            {stage === "camera" ? (
+            {code ? (
+              <>
+                <h1>Check your browser</h1>
+                <p>
+                  Sign in with Google, then approve only if the code matches.
+                </p>
+                <code>{code}</code>
+                <button
+                  className="secondary"
+                  onClick={() => {
+                    login.current?.abort()
+                    login.current = null
+                    setCode("")
+                    setPending(false)
+                  }}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : stage === "camera" ? (
               <>
                 <h1>Allow camera access</h1>
-                <p>
-                  GazeCore needs your camera to find your eyes. Video stays on
-                  your device. After calibration, choose Desktop gaze bubble in
-                  the menu bar or system tray. Closing the window keeps tracking
-                  while the bubble or SDK access is on. Stop camera or Quit ends
-                  tracking.
-                </p>
+                {phone ? (
+                  <p>
+                    Your front camera measures your gaze. Video stays on this
+                    device.{" "}
+                    {phone === "android"
+                      ? "For a floating bubble, allow display over other apps before starting the camera. Turn it on in App after calibration."
+                      : "Keep GazeCore open while tracking."}
+                  </p>
+                ) : (
+                  <p>
+                    GazeCore needs your camera to find your eyes. Video stays on
+                    your device. After calibration, choose Desktop gaze bubble
+                    in the menu bar or system tray. Closing the window keeps
+                    tracking while the bubble or SDK access is on. Stop camera
+                    or Quit ends tracking.
+                  </p>
+                )}
+                {phone === "android" && (
+                  <button
+                    disabled={pending || permitted}
+                    className="secondary"
+                    onClick={() => mobileEvent("permission")}
+                  >
+                    {permitted
+                      ? "Display permission granted"
+                      : "Allow floating bubble (optional)"}
+                  </button>
+                )}
                 <button disabled={pending} onClick={allow}>
                   Allow camera
                 </button>
@@ -197,6 +315,19 @@ function App() {
                   Your camera video stays on this device. GazeCore uses your
                   measurements to calculate gaze coordinates.
                 </p>
+                {stage === "welcome" && (
+                  <>
+                    <button
+                      type="button"
+                      className="google"
+                      disabled={pending}
+                      onClick={google}
+                    >
+                      Continue with Google
+                    </button>
+                    <div className="separator">or</div>
+                  </>
+                )}
                 <form onSubmit={signIn}>
                   {stage === "key" ? (
                     <input
@@ -247,15 +378,61 @@ function App() {
       {sdk && (stage === "camera" || stage === "tracker") && (
         <div className="onboard dialog">
           <section>
-            <h1>Local SDK access</h1>
+            <h1>{phone ? "App controls" : "SDK access"}</h1>
+            {phone === "android" && (
+              <button
+                onClick={() => {
+                  if (!overlay) {
+                    setOverlay(true)
+                    mobileEvent("overlay")
+                  } else {
+                    setOverlay(false)
+                    mobileEvent("stop")
+                  }
+                }}
+              >
+                {overlay ? "Stop floating bubble" : "Enable floating bubble"}
+              </button>
+            )}
+            {!phone && (
+              <>
+                <p>
+                  Only share this code with a trusted app. Anyone with it on
+                  this computer can read live gaze after webcam calibration.
+                </p>
+                {token && <code>{token}</code>}
+                <button onClick={() => access(!token)}>
+                  {token ? "Revoke access" : "Generate access code"}
+                </button>
+              </>
+            )}
             <p>
-              Only share this code with a trusted app. Anyone with it on this
-              computer can read live gaze after webcam calibration.
+              Share calibrated coordinates with a trusted app for up to 15
+              minutes. The reader also needs a valid GazeCore API key or
+              session.
             </p>
-            {token && <code>{token}</code>}
-            <button onClick={() => access(!token)}>
-              {token ? "Revoke access" : "Generate access code"}
+            {shareCode && <code className="grant">{shareCode}</code>}
+            <button
+              disabled={shareCode === "Connecting…"}
+              onClick={() => {
+                if (shareCode) {
+                  stopShare()
+                  return
+                }
+                setShareCode("Connecting…")
+                void sharing.start(updateShare).catch(() => {
+                  setShareCode("")
+                  report("Could not start sharing")
+                })
+              }}
+            >
+              {shareCode ? "Stop sharing" : "Share across devices"}
             </button>
+            {phone && (
+              <button className="secondary" onClick={() => signOut()}>
+                Sign out
+              </button>
+            )}
             <button className="secondary" onClick={() => showSdk(false)}>
               Done
             </button>

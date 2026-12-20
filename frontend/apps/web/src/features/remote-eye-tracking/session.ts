@@ -48,7 +48,9 @@ function cameraDevices(): MediaDevices {
   }
   return devices
 }
-export function browserEnvironment(video: HTMLVideoElement): SessionEnvironment {
+export function browserEnvironment(
+  video: HTMLVideoElement
+): SessionEnvironment {
   return {
     getStream: async (constraints) => {
       const devices = cameraDevices()
@@ -494,7 +496,11 @@ export class RemoteSession {
         this.fail("Tracking worker failed. Reload or restart tracking.")
       }
     }
-    worker.postMessage({ type: "init", mode })
+    worker.postMessage({
+      type: "init",
+      mode,
+      ...(preview()?.phone === "android" && { preferCpu: true }),
+    })
     this.initTimer = setTimeout(
       () => {
         if (generation === this.generation) {

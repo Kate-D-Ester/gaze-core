@@ -8,6 +8,7 @@ import type {
 const ASSETS = "/models/remote-eye-tracking"
 export async function createLandmarker({
   outputFaceBlendshapes = true,
+  preferCpu = false,
 }: FaceLandmarkerOptions = {}): Promise<FaceLandmarkerRuntime> {
   if (typeof OffscreenCanvas === "undefined") {
     throw new Error(
@@ -26,7 +27,8 @@ export async function createLandmarker({
     /* webpackIgnore: true */ loaderUrl
   )) as ImportedVisionModule
   const scope = globalThis as typeof globalThis & VisionModuleFactory
-  for (const delegate of ["GPU", "CPU"] as const) {
+  const delegates = preferCpu ? (["CPU"] as const) : (["GPU", "CPU"] as const)
+  for (const delegate of delegates) {
     const canvas = new OffscreenCanvas(1, 1)
     try {
       scope.ModuleFactory = loader.default

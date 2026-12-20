@@ -147,3 +147,13 @@ test("real loopback WebSocket, one-use ticket, fit and live prediction", async (
     await app.stop(true);
   }
 });
+
+test("mobile calibration supports five targets and restores the same predictions", () => {
+  const engine = new TrackingEngine();
+  const response = engine.handle({ ...fit, mode: "mobile" });
+  expect(response.model?.mode).toBe("mobile");
+  const restored = new TrackingEngine();
+  restored.handle({ type: "restore", model: response.model });
+  expect(restored.handle(frame)).toEqual(engine.handle(frame));
+  expect(() => engine.handle({ ...fit, mode: "scene" })).toThrow();
+});

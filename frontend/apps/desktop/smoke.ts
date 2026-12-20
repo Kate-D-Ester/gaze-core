@@ -29,7 +29,10 @@ export async function smoke() {
       }
       throw Error("Missing " + selector)
     }
-    if (document.querySelectorAll("button").length !== 2)
+    if (
+      document.querySelectorAll("button").length !== 3 ||
+      !document.body.innerText.includes("Continue with Google")
+    )
       throw Error("Unexpected sign-in action")
     const credentials = await (await fetch("/test-login.json")).json()
     const email = document.querySelector<HTMLInputElement>("input[name=email]")!

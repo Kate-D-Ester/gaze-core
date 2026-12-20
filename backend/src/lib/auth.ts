@@ -1,9 +1,10 @@
+import { nativeAuthorization, signedDeviceSession } from "./device";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { apiKey } from "@better-auth/api-key";
 import { openAPI, bearer } from "better-auth/plugins";
 import { Resend } from "resend";
-import { user, session, verification, account, apikey } from "../db/schema";
+import { user, session, verification, account, deviceCode, apikey } from "../db/schema";
 import { db } from "@/db";
 import type { VerificationEmailPayload } from "./auth.types";
 import { clientOrigins } from "./frontend-origins";
@@ -19,6 +20,7 @@ export const auth = betterAuth({
       session,
       verification,
       account,
+      deviceCode,
       apikey,
     },
   }),
@@ -92,6 +94,8 @@ export const auth = betterAuth({
     },
   },
   plugins: [
+    nativeAuthorization,
+    signedDeviceSession,
     bearer({ requireSignature: true }),
     openAPI({
       disableDefaultReference: true,
