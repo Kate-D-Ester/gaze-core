@@ -1,0 +1,149 @@
+import { test, expect } from "bun:test";
+import { TrackingEngine } from "./engine";
+import { trackingRoutes } from "./routes";
+import {
+  createAdaptiveCalibration,
+  finishAdaptiveCapture,
+} from "../../../frontend/apps/web/src/features/remote-eye-tracking/adaptive-calibration";
+import { WebcamPrediction } from "../../../frontend/apps/web/src/features/remote-eye-tracking/calibration";
+import {
+  measurement,
+  training,
+} from "../../../frontend/apps/web/src/features/remote-eye-tracking/preview";
+import type { CalibrationSample } from "../../../frontend/apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types";
+
+const initial = createAdaptiveCalibration("webcam", false, false, true);
+const viewport = { width: 1200, height: 800 };
+const samples: CalibrationSample[] = initial.setupTargets.flatMap(
+  (target, targetId) =>
+    Array.from({ length: 18 }, (_, frame) => ({
+      target,
+      targetId,
+      observation: {
+        timestamp: targetId * 10000 + frame * 100,
+        width: 640,
+        height: 480,
+        quality: 0.9,
+        reason: null,
+        feature: [(target[0] - 0.5) * 2, (target[1] - 0.5) * 2, 0],
+        basePoint: [(target[0] - 0.03) / 1.1, (target[1] + 0.02) / 0.9],
+        baseModelVersion: "blazegaze-v1",
+        pose: {
+          kind: "face",
+          yaw: 0,
+          pitch: 0,
+          roll: 0,
+          x: 0.5,
+          y: 0.5,
+          scale: 0.2,
+        },
+        eyes: [],
+        faceBox: null,
+        method: "fixture",
+        processingMs: 1,
+        appearanceEmbedding: [2, 3, 4],
+      },
+    })),
+);
+const fit = { type: "fit", samples: training(samples), viewport };
+const local = finishAdaptiveCapture(initial, samples, viewport).result!.model;
+const frame = {
+  type: "frame",
+  sequence: 1,
+  epoch: 0,
+  observation: measurement(samples[0]!.observation),
+};
+test("five-point wire and saved-model parity with the production predictor", () => {
+  const engine = new TrackingEngine();
+  expect(engine.handle(fit)).toEqual({ type: "ready", model: local });
+  const reference = new WebcamPrediction(local);
+  const restored = new TrackingEngine();
+  restored.handle({ type: "restore", model: local });
+  for (const [index, { observation }] of samples.entries()) {
+    const obs = {
+      ...observation,
+      timestamp: index * 32,
+      basePoint: [
+        Math.sin(index) * 0.45 + 0.5,
+        Math.cos(index) * 0.48 + 0.5,
+      ] as [number, number],
+    };
+    const message = {
+      ...frame,
+      sequence: index,
+      observation: measurement(obs),
+    };
+    const expected = reference.predict(obs);
+    expect(expected).not.toBeNull();
+    for (const runtime of [engine, restored])
+      expect(runtime.handle(message).point).toEqual(expected);
+  }
+  expect(() => engine.handle(frame)).toThrow();
+  expect(
+    engine.handle({
+      ...frame,
+      sequence: 99,
+      observation: { ...frame.observation, unavailable: true },
+    }).point,
+  ).toBeNull();
+});
+test("pixels and embeddings cannot enter the tracking protocol", () => {
+  expect(JSON.stringify(fit)).not.toContain("appearanceEmbedding");
+  const engine = new TrackingEngine();
+  engine.handle(fit);
+  for (const field of ["image", "pixels", "appearanceEmbedding", "rawVideo"]) {
+    expect(() =>
+      engine.handle({
+        ...frame,
+        observation: { ...frame.observation, [field]: [] },
+      }),
+    ).toThrow();
+  }
+});
+test("real loopback WebSocket, one-use ticket, fit and live prediction", async () => {
+  const app = trackingRoutes(async (headers) =>
+    headers.get("authorization") === "Bearer fixture" ? "test" : null,
+  ).listen({ hostname: "127.0.0.1", port: 0 });
+  const url = "127.0.0.1:" + app.server!.port + "/api/tracking/";
+  try {
+    const issue = (origin: string) =>
+      fetch("http://" + url + "ticket", {
+        method: "POST",
+        headers: { Origin: origin, Authorization: "Bearer fixture" },
+      });
+    expect((await issue("https://untrusted.example")).status).toBe(403);
+    const { ticket } = await (await issue("http://localhost:4001")).json();
+    const run = () =>
+      new Promise<number>((resolve, reject) => {
+        const socket = new WebSocket("ws://" + url + "stream");
+        const timer = setTimeout(() => {
+          socket.close();
+          reject(Error("timeout"));
+        }, 3000);
+        socket.onopen = () => socket.send(JSON.stringify({ ticket }));
+        socket.onmessage = ({ data }) => {
+          const response = JSON.parse(data);
+          if (response.type === "authorized") socket.send(JSON.stringify(fit));
+          if (response.type === "ready") socket.send(JSON.stringify(frame));
+          if (response.type === "point") {
+            if (
+              JSON.stringify(response.point) !==
+              JSON.stringify(
+                new WebcamPrediction(local).predict(samples[0]!.observation),
+              )
+            )
+              reject(Error("prediction mismatch"));
+            socket.close(1000);
+          }
+        };
+        socket.onclose = (e) => {
+          clearTimeout(timer);
+          resolve(e.code);
+        };
+      });
+    expect(await run()).toBe(1000);
+    expect(await run()).toBe(4401);
+  } finally {
+    await app.stop(true);
+  }
+});

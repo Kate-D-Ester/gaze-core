@@ -1,12 +1,12 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { apiKey } from "@better-auth/api-key";
-import { openAPI } from "better-auth/plugins";
+import { openAPI, bearer } from "better-auth/plugins";
 import { Resend } from "resend";
 import { user, session, verification, account, apikey } from "../db/schema";
 import { db } from "@/db";
 import type { VerificationEmailPayload } from "./auth.types";
-import { getFrontendOrigins } from "./frontend-origins";
+import { clientOrigins } from "./frontend-origins";
 
 const resend = new Resend(process.env.RESEND_API_KEY);
 const isProduction = process.env.NODE_ENV === "production";
@@ -25,7 +25,7 @@ export const auth = betterAuth({
   secret: process.env.BETTER_AUTH_SECRET,
   baseURL: process.env.BETTER_AUTH_URL || "http://localhost:4000",
   basePath: "/api/auth",
-  trustedOrigins: getFrontendOrigins(),
+  trustedOrigins: clientOrigins(),
   advanced: {
     database: {
       joins: true,
@@ -92,6 +92,7 @@ export const auth = betterAuth({
     },
   },
   plugins: [
+    bearer({ requireSignature: true }),
     openAPI({
       disableDefaultReference: true,
     }),

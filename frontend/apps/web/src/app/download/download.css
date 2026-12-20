@@ -1,0 +1,37 @@
+.gc-download {
+  padding-block: clamp(56px, 9vw, 128px);
+}
+.gc-download h1 {
+  font: 400 clamp(42px, 6vw, 84px)/1.03 var(--gc-serif);
+  letter-spacing: -0.04em;
+  max-width: 19ch;
+  margin: 22px 0;
+}
+.gc-download em,
+.gc-download a.gc-link {
+  color: var(--gc-accent);
+}
+.gc-download p:not(.gc-kicker) {
+  max-width: 54ch;
+  color: var(--gc-muted);
+  font-size: 18px;
+  line-height: 1.65;
+}
+.gc-download section {
+  max-width: 740px;
+  margin-block: 44px;
+  border-top: 1px solid var(--gc-line);
+}
+.gc-download section > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 21px 0;
+  border-bottom: 1px solid var(--gc-line);
+}
+.gc-download section span {
+  font-size: 14px;
+  color: var(--gc-muted);
+}

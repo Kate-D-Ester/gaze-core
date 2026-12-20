@@ -1,4 +1,9 @@
 "use client"
+import {
+  configurePreview,
+  trackingTicket,
+} from "@/features/remote-eye-tracking/preview"
+import { getBackendBaseUrl } from "@/lib/backend-base-url"
 import dynamic from "next/dynamic"
 import type { TrackingClientProps } from "./tracking-client.types"
 function LoadingTracker() {
@@ -27,6 +32,19 @@ const RemoteEyeTracking = dynamic(
 )
 export function TrackingClient({ mode }: TrackingClientProps) {
   if (mode === "remote") {
+    if (
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("processing") === "server"
+    ) {
+      const endpoint = getBackendBaseUrl()
+      configurePreview({
+        desktop: false,
+        endpoint,
+        ticket: () => trackingTicket(endpoint),
+      })
+    } else {
+      configurePreview({ desktop: false })
+    }
     return <RemoteEyeTracking />
   }
   return <EyeTrackingWorkspace key={mode} sceneMode={mode === "scene"} />

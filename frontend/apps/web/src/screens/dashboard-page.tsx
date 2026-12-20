@@ -24,6 +24,13 @@ export function DashboardPage({
         <DashboardHeader session={session} busy={busy} onSignOut={onSignOut} />
 
         <TrackingTrials />
+        <a
+          className="block text-sm underline underline-offset-4"
+          href="/trial/remote-eye-tracking?processing=server"
+        >
+          Try webcam server processing · video stays local, gaze measurements
+          are sent to GazeCore
+        </a>
 
         <ApiKeysPanel
           loadingKeys={loadingKeys}

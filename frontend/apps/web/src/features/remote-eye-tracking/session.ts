@@ -1,3 +1,4 @@
+import { preview } from "./preview"
 import { isRgbMode } from "./remote-eye-tracking.types"
 import type {
   RemoteMode,
@@ -47,7 +48,7 @@ function cameraDevices(): MediaDevices {
   }
   return devices
 }
-function browserEnvironment(video: HTMLVideoElement): SessionEnvironment {
+export function browserEnvironment(video: HTMLVideoElement): SessionEnvironment {
   return {
     getStream: async (constraints) => {
       const devices = cameraDevices()
@@ -78,11 +79,21 @@ function browserEnvironment(video: HTMLVideoElement): SessionEnvironment {
     capture: (video) => createImageBitmap(video),
     createObjectURL: (file) => URL.createObjectURL(file),
     revokeObjectURL: (url) => URL.revokeObjectURL(url),
-    requestFrame: (callback) =>
-      typeof video.requestVideoFrameCallback === "function"
+    requestFrame: (callback) => {
+      const clock = preview()?.clock
+      if (clock) {
+        return clock.request(() => callback(performance.now()))
+      }
+      return typeof video.requestVideoFrameCallback === "function"
         ? video.requestVideoFrameCallback(callback)
-        : requestAnimationFrame(callback),
+        : requestAnimationFrame(callback)
+    },
     cancelFrame: (id) => {
+      const clock = preview()?.clock
+      if (clock) {
+        clock.cancel(id)
+        return
+      }
       if (typeof video.cancelVideoFrameCallback === "function") {
         video.cancelVideoFrameCallback(id)
       } else {
@@ -139,6 +150,7 @@ export class RemoteSession {
   private freshnessTimer: ReturnType<typeof setTimeout> | null = null
   private initTimer: ReturnType<typeof setTimeout> | null = null
   private frameTimer: ReturnType<typeof setTimeout> | null = null
+  private firstFrame = true
   private settings: RemoteSettings = {
     roi: { x: 0, y: 0, width: 1, height: 1 },
     threshold: 0,
@@ -327,11 +339,14 @@ export class RemoteSession {
     if (this.cameraHidden) {
       return
     }
-    this.frameTimer = setTimeout(() => {
-      if (generation === this.generation && !this.cameraHidden) {
-        this.fail("Tracking stopped responding. Restart tracking.")
-      }
-    }, 10000)
+    this.frameTimer = setTimeout(
+      () => {
+        if (generation === this.generation && !this.cameraHidden) {
+          this.fail("Tracking stopped responding. Restart tracking.")
+        }
+      },
+      preview()?.desktop && this.firstFrame ? 60000 : 10000
+    )
   }
 
   private clearTracking(): void {
@@ -406,6 +421,7 @@ export class RemoteSession {
     this.frameTimer = null
   }
   private startWorker(mode: RemoteMode, generation: number): void {
+    this.firstFrame = true
     this.liveWebcam = isRgbMode(mode) && this.state.source === "camera"
     this.update({ status: "loading" })
     const worker = this.env.worker()
@@ -422,6 +438,7 @@ export class RemoteSession {
         this.fail(message.message)
       } else {
         this.releaseFrame()
+        this.firstFrame = false
         if (
           this.cameraHidden ||
           message.observation.timestamp < this.resizedAt
@@ -478,15 +495,18 @@ export class RemoteSession {
       }
     }
     worker.postMessage({ type: "init", mode })
-    this.initTimer = setTimeout(() => {
-      if (generation === this.generation) {
-        this.fail(
-          this.state.source === "video"
-            ? "Video or model setup timed out. Choose a supported local video and reload the page."
-            : "Camera or model setup timed out. Check camera permission and reload the page."
-        )
-      }
-    }, 45000)
+    this.initTimer = setTimeout(
+      () => {
+        if (generation === this.generation) {
+          this.fail(
+            this.state.source === "video"
+              ? "Video or model setup timed out. Choose a supported local video and reload the page."
+              : "Camera or model setup timed out. Check camera permission and reload the page."
+          )
+        }
+      },
+      preview()?.desktop ? 90000 : 45000
+    )
   }
   async start(mode: RemoteMode, deviceId?: string): Promise<void> {
     if (this.disposed) {

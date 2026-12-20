@@ -1,11 +1,11 @@
 {
   "compilerOptions": {
-    "target": "ES2021",
-    "module": "ES2022",
+    "target": "ES2023",
+    "module": "ESNext",
     "moduleResolution": "bundler",
     "paths": {
       "@/*": [
-        "./src/*"
+        "./src/*","../frontend/apps/web/src/*"
       ]
     },
     "types": [

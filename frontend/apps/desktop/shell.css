@@ -1,0 +1,95 @@
+.onboard {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(ellipse at top, #39261c, #151210 68%);
+  color: #fff6ec;
+  padding: 24px;
+}
+.onboard section {
+  width: min(410px, 100%);
+}
+.onboard h1 {
+  font:
+    400 clamp(34px, 4vw, 46px)/1.04 Georgia,
+    serif;
+  letter-spacing: -0.035em;
+  margin: 22px 0 16px;
+}
+.onboard small {
+  color: #edbf93;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.onboard p {
+  color: #c3b6aa;
+  line-height: 1.6;
+  margin-bottom: 22px;
+}
+.onboard input,
+.onboard button,
+.onboard code {
+  display: block;
+  width: 100%;
+  padding: 13px 16px;
+  margin: 10px 0;
+  border: 1px solid #f9d6b72b;
+  border-radius: 12px;
+  background: #201b18;
+  overflow-wrap: anywhere;
+}
+.onboard button {
+  cursor: pointer;
+  background: #edbf93;
+  color: #251810;
+  font-weight: 600;
+}
+.onboard button.secondary {
+  background: transparent;
+  color: inherit;
+}
+.onboard button:hover {
+  filter: brightness(1.12);
+  border-color: #edbf93;
+}
+.onboard button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+}
+.update {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  background: #251810;
+  color: #edbf93;
+  border-radius: 14px;
+  padding: 14px 20px;
+  z-index: 2147483647;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .onboard section,
+  .update {
+    animation: appear 0.28s ease-out;
+  }
+  .update {
+    animation:
+      appear 0.28s ease-out,
+      pulse 1.5s ease-in-out infinite alternate;
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+      transform: translateY(9px);
+    }
+  }
+  @keyframes pulse {
+    to {
+      box-shadow: 0 0 0 4px #edbf9333;
+    }
+  }
+}

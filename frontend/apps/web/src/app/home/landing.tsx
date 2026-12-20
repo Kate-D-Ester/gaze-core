@@ -468,6 +468,7 @@ export function Landing() {
               <a href="#trackers" className="gc-link">
                 All setups <ArrowDown size={16} />
               </a>
+              <a href="/download" className="gc-link">Desktop <Download size={16} /></a>
             </div>
           </div>
           <Studio />

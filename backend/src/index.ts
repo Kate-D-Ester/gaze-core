@@ -4,7 +4,7 @@ const parsedPort = Number.parseInt(process.env.PORT ?? "4000", 10)
 const port = Number.isNaN(parsedPort) ? 4000 : parsedPort
 const app = createApp()
 
-app.listen(port)
+app.listen({ port, hostname: process.env.HOST || "127.0.0.1" })
 
 async function stopServer() {
   await app.stop()

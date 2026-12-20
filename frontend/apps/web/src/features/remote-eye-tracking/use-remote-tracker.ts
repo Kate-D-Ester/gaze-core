@@ -1,3 +1,4 @@
+import { preview } from "./preview"
 import {
   useCallback,
   useEffect,
@@ -274,7 +275,8 @@ export function useRemoteTracker(
       setState(value)
     })
     sessionRef.current = session
-    const visibility = () => session.setCameraHidden(document.hidden)
+    const visibility = () =>
+      session.setCameraHidden(!preview()?.desktop && document.hidden)
     const leave = () => session.stop()
     document.addEventListener("visibilitychange", visibility)
     window.addEventListener("pagehide", leave)

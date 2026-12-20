@@ -1,0 +1,73 @@
+{
+  "productName": "GazeCore Preview",
+  "version": "0.1.4",
+  "identifier": "app.gazecore.preview",
+  "build": {
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "bun run build"
+  },
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "GazeCore Preview",
+        "maximized": true,
+        "width": 1150,
+        "height": 780,
+        "minWidth": 440,
+        "minHeight": 440,
+        "backgroundThrottling": "disabled"
+      }
+    ],
+    "security": {
+      "capabilities": [
+        {
+          "identifier": "main",
+          "windows": ["main"],
+          "permissions": [
+            "core:default",
+            "core:window:allow-close",
+            "process:allow-exit",
+            "updater:default",
+            "process:allow-restart"
+          ]
+        },
+        {
+          "identifier": "overlay",
+          "windows": ["overlay"],
+          "permissions": [
+            "core:event:allow-listen",
+            "core:event:allow-unlisten"
+          ]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg", "nsis", "appimage"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ4RTdFRTA0QjI1REE2MUUKUldRZXBsMnlCTzduMkEvZmJ6VWE1UjVER1FDekQydkdBVnFyMDc2azBZLzJjRnVMc3BkRGdUcmIK",
+      "endpoints": ["http://127.0.0.1:4079/preview.json"],
+      "dangerousInsecureTransportProtocol": true,
+      "windows": {
+        "installMode": "quiet"
+      }
+    }
+  }
+}

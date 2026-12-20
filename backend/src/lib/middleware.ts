@@ -7,7 +7,7 @@ import { validateEmailDomain } from "./email-validator";
 import { db } from "@/db";
 import { user } from "@/db/schema";
 import type { EmailRequestBody, MiddlewareErrorResponse, UserIdLookupResult } from "./middleware.types";
-import { getFrontendOrigins } from "./frontend-origins";
+import { clientOrigins } from "./frontend-origins";
 
 async function getNormalizedEmailFromRequest(request: Request): Promise<string | null> {
   const body = (await request.clone().json()) as EmailRequestBody
@@ -48,7 +48,7 @@ export const createAuthPlugin = () =>
   new Elysia({ name: "better-auth-plugin" })
     .use(
       cors({
-        origin: getFrontendOrigins(),
+        origin: clientOrigins(),
         credentials: true,
         methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allowedHeaders: ["Content-Type", "Authorization"],

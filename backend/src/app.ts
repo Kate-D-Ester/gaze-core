@@ -1,3 +1,4 @@
+import { trackingRoutes } from "./tracking/routes"
 import { swagger } from "@elysiajs/swagger"
 import { Elysia } from "elysia"
 import { auth } from "./lib/auth"
@@ -72,6 +73,7 @@ export function createApp() {
       console.log(`[REQ] ${request.method} ${url.pathname} -> ${status}`)
     })
     .use(createAuthPlugin())
+    .use(trackingRoutes())
     .use(
       swagger({
         path: "/swagger",

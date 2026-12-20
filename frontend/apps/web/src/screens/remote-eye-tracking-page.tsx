@@ -1,3 +1,8 @@
+import {
+  preview,
+  usePreviewOutput,
+} from "@/features/remote-eye-tracking/preview"
+import { useServerPoint } from "@/features/remote-eye-tracking/use-server-point"
 import { HeatmapHistory } from "@/features/gaze-recording/heatmap-history"
 import { TrialMenu } from "@/features/tracking-ui/trial-menu"
 import { ScreenRecordingControls } from "@/features/gaze-recording/screen-recording-controls"
@@ -733,26 +738,45 @@ export function RemoteEyeTrackingPage() {
   const withinCheckedPose =
     checkedPoseSupport !== null &&
     poseSupported(checkedPoseSupport, observation?.pose ?? null, "validation")
+  const useService =
+    Boolean(preview()?.desktop) ||
+    (mode === "webcam" && Boolean(preview()?.ticket))
+  const server = useServerPoint(
+    useService ? activeCalibration : null,
+    samples,
+    observation,
+    tracker.webcamTrackingEpoch
+  )
+  const serviceLabel = activeCalibration ? server.status : "Video stays local"
+  const liveSample = useService
+    ? (server.reading?.observation ?? null)
+    : observation
   const livePrediction = useMemo(
-    () => activeCalibration && new WebcamPrediction(activeCalibration),
-    [activeCalibration]
+    () =>
+      !useService && activeCalibration
+        ? new WebcamPrediction(activeCalibration)
+        : null,
+    [activeCalibration, useService]
   )
   const cursorMotion = useMemo(
     () =>
       mode === "webcam" && observation ? webcamMotion(observation) : undefined,
     [mode, observation]
   )
-  const mappedPoint = useMemo(
+  const localMappedPoint = useMemo(
     () =>
       livePrediction?.predict(observation, tracker.webcamTrackingEpoch) ?? null,
     [livePrediction, observation, tracker.webcamTrackingEpoch]
   )
+  const mappedPoint = useService
+    ? (server.reading?.point ?? null)
+    : localMappedPoint
   const projectedPoint = remoteTrackingPoint(
     mappedPoint,
     alignment,
     offset,
     activeCalibration,
-    observation,
+    liveSample,
     projection
   )
   const point =
@@ -760,6 +784,19 @@ export function RemoteEyeTrackingPage() {
     projectedPoint?.some((value) => value < 0 || value > 1)
       ? null
       : projectedPoint
+  usePreviewOutput(
+    mode === "webcam" &&
+      step === 5 &&
+      !capture &&
+      !!activeCalibration &&
+      !!server.reading,
+    ready ||
+      tracker.status === "loading" ||
+      !!capture ||
+      recording.status === "recording",
+    liveSample,
+    projectedPoint
+  )
   const localOffset = useMemo<Point>(
     () =>
       projection
@@ -1843,9 +1880,18 @@ export function RemoteEyeTrackingPage() {
           </h1>
         </div>
         <div className={`remote-header-tools ${RemoteHeaderToolsStyles}`}>
-          <Hint label="On-device processing" className="max-sm:hidden!">
+          <Hint
+            label={
+              useService
+                ? "Video stays local. Measurements go to the tracking service."
+                : "On-device processing"
+            }
+            className="max-sm:hidden!"
+          >
             <ShieldCheck size={18} />
-            <span className="text-[13px] max-sm:hidden">On this device</span>
+            <span className="text-[13px] max-sm:hidden">
+              {useService ? serviceLabel : "On this device"}
+            </span>
           </Hint>
           <IconButton
             label={theme === "dark" ? "Switch to Latte" : "Switch to Espresso"}
@@ -3141,7 +3187,7 @@ export function RemoteEyeTrackingPage() {
           maxAgeMs={mode === "ir" ? GAZE_BUBBLE_MAX_AGE_MS : undefined}
           point={recenterFixation?.point ?? point}
           timestamp={
-            recenterFixation?.timestamp ?? observation?.timestamp ?? null
+            recenterFixation?.timestamp ?? liveSample?.timestamp ?? null
           }
           errorRadiusPx={
             singleEye || adjustedSinceValidation || previousTrackingSession

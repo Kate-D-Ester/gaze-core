@@ -37,3 +37,12 @@ export function getFrontendOrigins(
 
   return [...origins]
 }
+
+export function clientOrigins() {
+  return [
+    ...getFrontendOrigins(),
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+  ]
+}

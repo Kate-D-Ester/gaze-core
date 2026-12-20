@@ -1,0 +1,33 @@
+# GazeCore Preview
+
+This Tauri app imports the web Remote page and exposes the RGB webcam option. Sign in with a verified email account or a valid dashboard API key. Desktop requires the tracking service for gaze output. The public browser trial remains independent.
+
+## Running locally
+
+Install Bun, Rust and the Tauri platform dependencies. Start the existing backend with a local PostgreSQL database, Better Auth configuration and PORT=4077. Use a verified test account. From frontend run the following commands.
+
+```sh
+bun install --frozen-lockfile
+bun run --cwd apps/web prepare:vision
+cd apps/desktop
+bun run build
+cd src-tauri
+cargo run --features tauri/custom-protocol
+```
+
+The default API is http://localhost:4077. Set VITE_API_URL and VITE_SITE_URL before building for another deployment. Use HTTPS outside loopback. The Preview update feed on 127.0.0.1:4079 is optional. Updates require a matching signing key. Stable releases use their own configuration and identity.
+
+## Using the desktop bubble
+
+1. Sign in and allow camera access. Pick the built-in or USB webcam.
+2. Leave the window maximized on the target display during calibration. Complete the five targets and the accuracy check.
+3. Enable **Desktop gaze bubble** from the menu bar or tray. Close the main window to keep it running. Use **Open GazeCore** to return.
+4. **Stop camera** ends tracking and revokes local SDK access. Choose **Sign out** on the camera screen to leave the account. **Quit** ends the app.
+
+The transparent overlay follows one display and passes clicks through. A visual filter smooths the ring and stretches it during movement. Reduced Motion removes the effect. The SDK receives the original points. Loss of the tracking connection clears output. A hidden webview still owns the camera, so background performance can vary.
+
+Use **Manage SDK access** to generate a temporary code for a trusted program on this computer. Run `uv run --no-project sdk/gazecore.py` from the repository root and enter the code. Never share it or save it with a recording. A dashboard API key grants backend access independently of this local consent.
+
+## Tests
+
+Run `bun test ./tests/remote-eye-tracking ./apps/desktop/motion.test.ts` from frontend and `cargo test` from src-tauri. To run the native smoke test, build with VITE_NATIVE_TEST=1, then add a disposable local account JSON with email and password as dist/test-login.json before running the debug binary. Optionally build with VITE_FACE_FIXTURE=1 and add dist/test-frame.jpg. The test substitutes a video stream for hardware capture. Rebuild normally and clear debug artifacts before distribution. Never ship test assets.

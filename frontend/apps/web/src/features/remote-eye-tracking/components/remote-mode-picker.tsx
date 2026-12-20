@@ -5,6 +5,7 @@ import {
   RemoteCardsStyles,
   RemoteModeCardStyles,
 } from "@/features/tracking-ui/remote-styles"
+import { preview } from "../preview"
 import type {
   RemoteModePickerProps,
   StudioLandscapeProps,
@@ -133,6 +134,9 @@ function RestingCat() {
 }
 
 export function RemoteModePicker({ onChoose }: RemoteModePickerProps) {
+  const modes = preview()?.desktop
+    ? REMOTE_MODES.filter((item) => item.id === "webcam")
+    : REMOTE_MODES
   return (
     <div className={`remote-picker ${RemotePickerStyles}`}>
       <StudioLandscape vignette />
@@ -140,7 +144,7 @@ export function RemoteModePicker({ onChoose }: RemoteModePickerProps) {
         Choose a <em className="text-[var(--primary)]">camera</em>
       </h2>
       <div className={`remote-cards ${RemoteCardsStyles}`}>
-        {REMOTE_MODES.map((item) => (
+        {modes.map((item) => (
           <button
             type="button"
             className={`remote-mode-card ${RemoteModeCardStyles} ${item.id === "webcam" ? "bg-[var(--primary)] text-[var(--primary-foreground)] hover:bg-[var(--primary)]! hover:brightness-95" : "text-[var(--ink)]"}`}

@@ -29,7 +29,7 @@ export async function createApiKey(name: string) {
     body: JSON.stringify({
       name,
       metadata: {
-        services: ["screen_tracking"],
+        services: ["webcam_tracking"],
         tier: "dev",
       },
     }),

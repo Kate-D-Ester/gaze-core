@@ -69,3 +69,5 @@ __pycache__/
 
 # Generated Next.js type references
 frontend/apps/web/next-env.d.ts
+
+.tools/
