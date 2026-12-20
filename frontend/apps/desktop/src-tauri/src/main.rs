@@ -6,6 +6,19 @@ use display::DisplayGeometry;
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
+fn open_dashboard(window: WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Access denied".into());
+    }
+    let site = option_env!("VITE_SITE_URL").unwrap_or("http://localhost:4078");
+    let url = format!("{}/dashboard", site.trim_end_matches('/'));
+    window
+        .opener()
+        .open_url(url, None::<&str>)
+        .map_err(|_| "Could not open your browser".to_string())
+}
+
+#[tauri::command]
 fn open_device(window: WebviewWindow, code: String) -> Result<(), String> {
     if window.label() != "main"
         || code.len() != 8
@@ -88,6 +101,7 @@ fn publish(
     point: Option<[f64; 2]>,
     timestamp: f64,
     motion: Option<serde_json::Value>,
+    size: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     if window.label() != "main" {
         return Err("Access denied".into());
@@ -106,7 +120,7 @@ fn publish(
                 "sample",
                 json!({
                     "valid":normalized.is_some(),"normalized":normalized,"timestampMs":timestamp,
-                    "motion":motion,"sequence":state.sequence.fetch_add(1,Ordering::Relaxed)
+                    "motion":motion,"size":size,"sequence":state.sequence.fetch_add(1,Ordering::Relaxed)
                 }),
             );
         }
@@ -191,6 +205,7 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            open_dashboard,
             open_device,
             tracking_activity,
             frame_delay,

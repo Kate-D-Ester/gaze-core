@@ -4,6 +4,7 @@ import type {
   RemoteCalibration,
 } from "./remote-eye-tracking.types"
 export type PreviewOutput = {
+  size?: import("../gaze-bubble/bubble-size").BubbleSize
   point: Point | null
   motion?: import("../gaze-bubble/adaptive-gaze-filter.types").GazeMotion
   quality: number
@@ -19,6 +20,7 @@ export type PreviewRuntime = (
     }
   | { desktop: false; ticket?: () => Promise<string>; endpoint?: string }
 ) & {
+  openDashboard?: () => void
   captureDisplay?: () => void
   keys?: () => Promise<ApiKeyChoice[]>
   account?: PreviewAccount

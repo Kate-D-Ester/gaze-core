@@ -262,9 +262,26 @@ export function deleteCalibrationProfile(
   id: string,
   storage?: ProfileWriteStorage
 ): void {
+  deleteCalibrationProfiles([id], storage)
+}
+export function deleteCalibrationProfiles(
+  ids: string[],
+  storage?: ProfileWriteStorage
+) {
+  if (!ids.length) {
+    return
+  }
   const library = readCalibrationProfiles(storage)
-  const profiles = library.profiles.filter((profile) => profile.id !== id)
-  const selectedId = library.selectedId === id ? null : library.selectedId
+  const profiles = library.profiles.filter(
+    (profile) => !ids.includes(profile.id)
+  )
+  if (profiles.length === library.profiles.length) {
+    throw new Error("The selected profiles are no longer available.")
+  }
+  const selectedId =
+    library.selectedId && ids.includes(library.selectedId)
+      ? null
+      : library.selectedId
   writeLibrary(
     { ...library, profiles, selectedId },
     storage ?? window.localStorage

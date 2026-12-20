@@ -49,6 +49,7 @@ export class BubbleAnimator {
   private motion = new BubbleMotion()
   private last = 0
   private request = 0
+  private maxScale = Infinity
   private reduced =
     typeof matchMedia === "function"
       ? matchMedia("(prefers-reduced-motion: reduce)")
@@ -63,7 +64,8 @@ export class BubbleAnimator {
     this.request = 0
     this.last = 0
   }
-  move(x: number, y: number) {
+  move(x: number, y: number, maxScale = Infinity) {
+    this.maxScale = Math.max(1, maxScale)
     const now = performance.now()
     this.motion.move(x, y, now, !!this.reduced?.matches || !this.last)
     // Rebase the visual offset before the browser paints a new target.
@@ -78,7 +80,7 @@ export class BubbleAnimator {
     const m = this.motion
     const moving = m.advance(now - this.last)
     this.last = now
-    const s = m.stretch
+    const s = Math.min(m.stretch, this.maxScale - 1)
     this.render(
       m.x,
       m.y,

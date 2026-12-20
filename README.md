@@ -2,13 +2,13 @@
 
 GazeCore provides a Next.js browser-based eye-tracking experience and a separate auth/API-key service. Eye tracking is available at `/trial/screen-eye-tracking`; `/v2` redirects there for older links.
 
-The dashboard offers three **Try it out** cards:
+Sign in to open the dashboard. Use the GazeCore menu to switch workspaces.
 
 - Screen eye tracking: `/trial/screen-eye-tracking`
 - Remote eye tracking: `/trial/remote-eye-tracking`
 - Scene camera eye tracking: `/trial/scene-camera-eye-tracking`
 
-All three trial routes work without signing in. Remote’s GazeCore menu links directly to Screen and Scene. The dashboard retains its account flow. `/trial`, `/trials`, and `/v2` redirect to Screen.
+All three trackers require sign-in. The landing page, journal and downloads are public. Older links at `/trial`, `/trials` and `/v2` redirect to Screen.
 
 ## Choose a guide
 

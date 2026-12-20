@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
+import { fitSize } from "@/features/gaze-bubble/bubble-size"
 import { BubbleAnimator } from "@/features/gaze-bubble/bubble-motion"
 import { GazeBubbleProcessor } from "@/features/gaze-bubble/gaze-bubble"
 import type { PreviewOutput } from "@/features/remote-eye-tracking/preview.types"
@@ -30,6 +31,7 @@ function clear() {
   filter.reset()
 }
 type Sample = {
+  size: PreviewOutput["size"]
   sequence: number
   timestampMs: number
   normalized: PreviewOutput["point"]
@@ -62,7 +64,13 @@ void listen<Sample>("sample", ({ payload }) => {
     clear()
     return
   }
-  animator.move(bubble.center[0] * innerWidth, bubble.center[1] * innerHeight)
+  const size = fitSize(payload.size, innerWidth, innerHeight)
+  ring.style.width = ring.style.height = size.diameter + "px"
+  animator.move(
+    bubble.center[0] * innerWidth,
+    bubble.center[1] * innerHeight,
+    size.maximum / size.diameter
+  )
   cursor.classList.add("visible")
   expiry = window.setTimeout(clear, 350)
 })

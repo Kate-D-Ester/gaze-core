@@ -303,3 +303,41 @@ export async function preserveActiveHeatmap(
     )
   }
 }
+
+// The desktop controls and recording history can be open at the same time.
+type DeleteListener = (ids: string[], accountId?: string) => void
+const deleteListeners = new Set<DeleteListener>()
+export function onRecordingsDeleted(listener: DeleteListener) {
+  deleteListeners.add(listener)
+  return () => {
+    deleteListeners.delete(listener)
+  }
+}
+
+/** One transaction removes samples and their optional image together. */
+export async function deleteHeatmapEntries(
+  ids: string[],
+  accountId?: string
+): Promise<void> {
+  if (!ids.length) {
+    return
+  }
+  const db = await database(accountId)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("recordings", "readwrite")
+      tx.oncomplete = () => resolve()
+      tx.onabort = () =>
+        reject(tx.error ?? new Error("Could not delete recordings."))
+      const recordings = tx.objectStore("recordings")
+      for (const id of new Set(ids)) {
+        recordings.delete(id)
+      }
+    })
+    for (const listener of deleteListeners) {
+      listener(ids, accountId)
+    }
+  } finally {
+    db.close()
+  }
+}

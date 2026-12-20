@@ -168,7 +168,7 @@ public final class MainActivity extends Activity {
                             break;
                         case "stop": stopBubble(); break;
                         case "sample":
-                            if (active) BubbleService.showSample(data.optJSONArray("point"));
+                            if (active) BubbleService.showSample(data.optJSONArray("point"), data.optJSONObject("size"));
                             break;
                     }
                 });

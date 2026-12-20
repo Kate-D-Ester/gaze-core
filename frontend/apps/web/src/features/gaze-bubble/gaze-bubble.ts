@@ -1,3 +1,4 @@
+import { automaticDiameter, DEFAULT_MAXIMUM } from "./bubble-size"
 import type { Point } from "../eye-tracking/eye-tracking.types"
 import { AdaptiveGazeFilter, StableGazeFilter } from "./adaptive-gaze-filter"
 import type {
@@ -15,9 +16,6 @@ import type {
 export const GAZE_BUBBLE_MAX_AGE_MS = 350
 const REMOTE_MAX_AGE_MS = 1000
 const BINOCULAR_RECOVERY_MS = 1000
-// Reference: Newn et al. (CHI PLAY 2017), Tobii Gaze Trace's 150px radius.
-// Adopted in CSS pixels; not a verified Eye Tracker 5/Ghost default.
-const MAX_DIAMETER_PX = 300
 const WINDOW_MS = 160
 const STABLE_MS = 120
 
@@ -39,7 +37,7 @@ export function getGazeBubbleMaxAge(
 
 /** Hard outer size in CSS pixels, shared by the estimator and animated renderer. */
 export function getGazeBubbleMaxDiameter(width: number, height: number) {
-  return Math.min(MAX_DIAMETER_PX, Math.min(width, height) * 0.5)
+  return Math.min(DEFAULT_MAXIMUM, Math.min(width, height) * 0.5)
 }
 
 function distance(a: Point, b: Point) {
@@ -244,7 +242,7 @@ export class GazeBubbleProcessor {
     const error = options.errorRadiusPx
     const measured = error !== null && Number.isFinite(error) && error >= 0
     const failed = error === Infinity
-    const requested = measured ? Math.max(10, error) : 14
+    const requested = automaticDiameter(error) / 2
     const displayed = this.recoveryPosition(current, this.center, options)
     const center: Point = [
       displayed[0] / options.width,
@@ -254,7 +252,7 @@ export class GazeBubbleProcessor {
     return {
       center,
       rawPoint: [...sample.point],
-      radiusPx: failed ? cap : Math.min(cap, requested),
+      radiusPx: Math.min(cap, requested),
       errorRadiusPx: measured || failed ? error : null,
       limited: failed || (measured && error > cap),
       verified: options.verified && measured && !outside,

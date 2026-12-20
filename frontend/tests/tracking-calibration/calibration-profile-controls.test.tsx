@@ -212,3 +212,35 @@ test("profile eligibility blocks restoration before selection without deleting s
   expect(host.querySelector('[role="alert"]')).toBeNull()
   expect(readCalibrationProfiles()).toEqual(stored)
 })
+
+test("bulk deletion requires confirmation and keeps unselected profiles and the live model", async () => {
+  save()
+  const current = readCalibrationProfiles().profiles[0]!
+  for (const id of ["Second", "Third"]) {
+    saveCalibrationProfile({ ...current, id, name: id })
+  }
+  await render()
+  const panel = host.querySelector("details")!
+  await act(async () => {
+    panel.open = true
+    panel.dispatchEvent(new Event("toggle"))
+  })
+  async function press(text: string) {
+    const button = [...panel.querySelectorAll("button")].find(
+      (item) => item.textContent === text
+    )
+    if (!button) throw Error("Missing action " + text)
+    await act(async () => button.click())
+  }
+  await press("Select all")
+  await act(async () => panel.querySelector<HTMLInputElement>("input")!.click())
+  await press("Delete selected")
+  await press("Cancel")
+  expect(readCalibrationProfiles().profiles).toHaveLength(3)
+  await press("Delete selected")
+  await press("Delete permanently")
+  const remaining = readCalibrationProfiles()
+  expect(remaining.profiles.map((item) => item.id)).toEqual(["saved"])
+  expect(remaining.selectedId).toBeNull()
+  expect(host.querySelector("output")?.textContent).toBe("[0.1,-0.1]")
+})

@@ -1,6 +1,7 @@
+import { fitSize } from "./bubble-size"
 import { BubbleAnimator } from "./bubble-motion"
 import { GazeCorrectionLayer } from "../gaze-correction/gaze-correction-layer"
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useMemo, useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
   getGazeBubbleMaxDiameter,
   getGazeCursorPlacement,
@@ -115,6 +116,7 @@ export function GazeBubbleOverlay({
   point,
   timestamp,
   errorRadiusPx = null,
+  size,
   showUncertainty = true,
   verified = false,
   resetKey,
@@ -169,7 +171,7 @@ export function GazeBubbleOverlay({
       window.removeEventListener("resize", measure)
     }
   }, [fixed, imageWidth, imageHeight])
-  const bubble = useGazeBubble({
+  const reading = useGazeBubble({
     motion,
     point,
     timestamp,
@@ -183,6 +185,17 @@ export function GazeBubbleOverlay({
     offset,
     maxAgeMs,
   })
+  const visual = size && view ? fitSize(size, view.width, view.height) : null
+  const diameter = visual?.diameter
+  const bubble = useMemo(
+    () =>
+      diameter !== undefined && reading
+        ? { ...reading, radiusPx: diameter / 2 }
+        : reading,
+    [diameter, reading]
+  )
+  const maxScale =
+    visual && visual.diameter > 0 ? visual.maximum / visual.diameter : Infinity
   useLayoutEffect(() => {
     if (!snapshotRef) {
       return
@@ -194,7 +207,7 @@ export function GazeBubbleOverlay({
     }
   }, [bubble, view, snapshotRef, showUncertainty])
   const maxDiameter = view
-    ? getGazeBubbleMaxDiameter(view.width, view.height)
+    ? (visual?.maximum ?? getGazeBubbleMaxDiameter(view.width, view.height))
     : 0
   let status = ""
   if (bubble?.limited) {
@@ -238,11 +251,11 @@ export function GazeBubbleOverlay({
   useLayoutEffect(() => {
     if (view && x !== undefined && y !== undefined) {
       target.current = { x: view.width * x, y: view.height * y }
-      animator.current?.move(target.current.x, target.current.y)
+      animator.current?.move(target.current.x, target.current.y, maxScale)
     } else {
       animator.current?.clear()
     }
-  }, [view, x, y, profile, resetKey, trackingEpoch])
+  }, [view, x, y, maxScale, profile, resetKey, trackingEpoch])
   const drawUncertainty = showUncertainty && !placement?.edge
   if (indicator) {
     status = [placement?.edge ? OUTSIDE_STATUS : RAW_OUTSIDE_STATUS, status]

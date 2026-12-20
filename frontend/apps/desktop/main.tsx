@@ -148,6 +148,13 @@ function App() {
   ) {
     configurePreview({
       desktop: true,
+      openDashboard: phone
+        ? undefined
+        : () => {
+            void invoke("open_dashboard").catch(() =>
+              report("Could not open the dashboard.")
+            )
+          },
       account,
       phone,
       onStop: () => stopCamera(false),
@@ -274,7 +281,7 @@ function App() {
               </button>
             )
           }
-          controls={
+          controls={(settings) => (
             <>
               <button
                 className="control-trigger"
@@ -316,6 +323,7 @@ function App() {
                       </button>
                     </div>
                   )}
+                  {settings}
                   <SdkControls
                     grant={grant}
                     stop={stopShare}
@@ -348,7 +356,7 @@ function App() {
                 </Controls>
               )}
             </>
-          }
+          )}
         />
       ) : (
         <main className="onboard">

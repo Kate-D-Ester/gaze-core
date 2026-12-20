@@ -1,3 +1,4 @@
+import { afterSignIn } from "@/lib/sign-in-destination"
 import { authClient } from "@/lib/auth-client"
 import { getBackendAuthMessage, parseAuthError } from "@/lib/auth-error"
 import type { AuthMode } from "@/lib/auth.types"
@@ -104,7 +105,7 @@ export function useAuthActions({
       }
       setSession(signedInSession)
       setMessage("")
-      router.replace("/dashboard")
+      router.replace(afterSignIn())
       void loadSession()
     } catch (err) {
       setError(getBackendAuthMessage(parseAuthError(err)))
@@ -119,7 +120,7 @@ export function useAuthActions({
     try {
       const result = await authClient.signIn.social({
         provider: "google",
-        callbackURL: `${window.location.origin}/dashboard`,
+        callbackURL: window.location.origin + afterSignIn(),
       })
       const parsed = parseAuthError(result)
       if (parsed.message || (parsed.status !== null && parsed.status >= 400)) {

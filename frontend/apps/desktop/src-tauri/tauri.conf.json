@@ -1,6 +1,6 @@
 {
   "productName": "GazeCore Preview",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "identifier": "app.gazecore.preview",
   "build": {
     "frontendDist": "../dist",

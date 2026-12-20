@@ -468,7 +468,9 @@ export function Landing() {
               <a href="#trackers" className="gc-link">
                 All setups <ArrowDown size={16} />
               </a>
-              <a href="/download" className="gc-link">Desktop <Download size={16} /></a>
+              <a href="/download" className="gc-link">
+                Desktop <Download size={16} />
+              </a>
             </div>
           </div>
           <Studio />
@@ -528,7 +530,7 @@ export function Landing() {
           <a className="gc-action" href={setups[0].route}>
             Try with webcam <ArrowUpRight size={18} />
           </a>
-          <p>On-device processing · No sign-in required</p>
+          <p>On-device processing · Sign in to get started</p>
         </section>
       </main>
     </SiteShell>

@@ -1,3 +1,4 @@
+import { afterSignIn } from "@/lib/sign-in-destination"
 import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useApiKeyActions } from "@/hooks/use-api-key-actions"
@@ -53,7 +54,7 @@ export function useAccountController(view: AccountView) {
     }
 
     if (isAuthenticated && view === "auth") {
-      router.replace("/dashboard")
+      router.replace(afterSignIn())
       return
     }
 

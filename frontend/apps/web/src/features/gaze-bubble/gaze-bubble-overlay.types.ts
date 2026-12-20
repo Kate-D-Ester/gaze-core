@@ -20,6 +20,7 @@ export type GazeBubbleOverlayProps = {
   correction?: GazeCorrectionOptions
   point: Point | null
   timestamp: number | null
+  size?: import("./bubble-size").BubbleSize
   errorRadiusPx?: number | null
   /** Presentation only; measured error and raw gaze remain available. */
   showUncertainty?: boolean

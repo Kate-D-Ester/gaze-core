@@ -60,11 +60,13 @@ storage, camera requirements or accuracy interpretation change.
 
 ## Routes
 
-- `/dashboard`: account and the three trial cards.
+- `/dashboard`: one tracking setup, a workspace menu, local data and API keys.
 - `/trial/screen-eye-tracking`
 - `/trial/remote-eye-tracking`
 - `/trial/scene-camera-eye-tracking`
 - `/auth`, `/verify-email`
+
+The dashboard and tracker routes check the Better Auth session on the server and in the browser. Serve the web and auth endpoints on the same hostname so both receive the session cookie. Different localhost ports work. In production, route the API through the website hostname and set the backend URL and Google callback accordingly. The session check fails closed if the backend is unavailable.
 
 Tracking routes load browser-only workspaces dynamically; camera and worker code
 does not execute while Next renders on the server. Old `/v2`, `/trial`, and

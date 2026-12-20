@@ -1,6 +1,8 @@
 # GazeCore Preview
 
-This Tauri app imports the web Remote page and exposes the RGB webcam option. Sign in with Google in the system browser, a verified email account or a valid dashboard API key. Desktop requires the tracking service for gaze output. The public browser trial remains independent.
+This Tauri app imports the web Remote page and exposes the RGB webcam option. Sign in with Google in the system browser, a verified email account or a valid dashboard API key. Desktop requires the tracking service for gaze output. The web tracker also requires sign-in. The desktop GazeCore menu opens the dashboard in the system browser using its own signed-in session.
+
+**Controls → Bubble size** adjusts only the maximum diameter for both rings. The accuracy check sets the size automatically. The default limit is 300 px. **Controls → Local data** allows single and bulk deletion of saved profiles and recording heatmaps for this account. Exported downloads are separate.
 
 ## Running locally
 

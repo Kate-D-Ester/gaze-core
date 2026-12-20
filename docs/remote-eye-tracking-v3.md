@@ -2,7 +2,7 @@
 
 ## Start here
 
-1. Open `/trial/remote-eye-tracking` without signing in. Choose your camera type, select the device and allow camera access. For local setup, see [Run locally](#run-locally).
+1. Sign in and open `/trial/remote-eye-tracking`. Choose your camera type, select the device and allow camera access. For local setup, see [Run locally](#run-locally).
 2. For an RGB webcam, center the lens above or below the display. Match the placement controls to your setup. Keep both eyes visible and use your normal posture.
 3. Follow the five calibration dots. Then run the detailed 13-dot check. The calibration fits your gaze; the check measures how well that fit works on separate observations.
 4. In **Check**, compare each ring (target) with the filled dot (mean gaze). Select a target to see error. A stable cursor can still be consistently wrong. Check the edges, not only the center.
@@ -437,7 +437,9 @@ One transferred bitmap is in flight at a time and is closed by the worker.
 
 ## Research decisions and limits
 
-The live marker uses the [shared gaze bubble](eye-tracking-v2.md#compact-live-gaze-bubble), with a maximum diameter of 300 CSS pixels or half of the shorter viewport dimension, whichever is smaller. This applies to mobile, webcam and IR modes. Current validation's P95 pixel error informs its radius; an X/Y offset change makes the previous check inapplicable until validation is repeated. Error beyond the size limit produces an amber warning. Stabilization is display-only: raw synchronized samples, validation and exported model data are unchanged.
+The accuracy check sets the ring diameter to twice the current P95 error, with a 20 px minimum. Without a current check the ring is 28 px. Under **Bubble size → Maximum diameter**, adjust only the ceiling (20–500 CSS pixels, default 300). Raising it leaves smaller estimates unchanged. The ring also stays within half the shorter viewport dimension. Both rings respect the limit during movement. The measured error, exported data and SDK coordinates are unchanged.
+
+Open **Dashboard → Local data** in the browser or **Controls → Local data** in Preview. Select one or more profiles or recordings, choose **Delete selected**, then confirm. Removing a saved profile keeps the current live calibration until the session ends. Deleting a recording removes its archived samples and optional background image. Files already downloaded stay on disk. Each account has separate Remote storage in each browser or app.
 
 [MobilePoG (Zhao et al., 2025)](https://arxiv.org/html/2508.10268v1) reports that
 diverse calibration poses improve generalization across poses. This informs the

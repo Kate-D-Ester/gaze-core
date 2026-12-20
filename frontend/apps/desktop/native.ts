@@ -26,7 +26,7 @@ export async function output(sample: PreviewOutput) {
   if (phone) {
     const { point, quality, timestamp } = sample
     if (phone === "android")
-      mobileEvent("sample", { point, quality, timestamp })
+      mobileEvent("sample", { point, quality, timestamp, size: sample.size })
     return { point, desktopPixels: null }
   }
   return invoke<{

@@ -1,16 +1,16 @@
 # GazeCore Preview rollout
 
-This is a local design for review. The published web checkpoint is 0fb44f9 on v3. Keep all subsequent development on local/gazecore-preview, with no upstream, release jobs or uploads during local testing. Keep the original checkout separate because it contains unpublished glasses work.
+GazeCore Preview shares the signed-in Remote workspace with the website. The local Preview feed and the production release workflow are separate.
 
 ## Product boundary
 
-Keep Screen and Scene on the web. Preserve the current public Remote trial and account dashboard. Split only the standard RGB webcam processing path. Leave the existing mobile web and IR modes available on the web. Reuse the Remote page component, styles, icons, theme, control order and positions across web and desktop. Route web-only destinations to the website. Use an onboarding layer and tray menu for desktop controls so the tracker layout stays unchanged.
+Keep Screen and Scene on the web. Require sign-in for all trackers and the dashboard. Split only the standard RGB webcam processing path. Leave the existing mobile web and IR modes available on the web. Reuse the Remote page component, styles, icons, theme, control order and positions across web and desktop. Route web-only destinations to the website. Use an onboarding layer and tray menu for desktop controls so the tracker layout stays unchanged.
 
 Use Tauri 2 with React, TypeScript and Rust. Import RemoteEyeTrackingPage directly rather than bundling the multi-tracker TrackingClient. Keep one owner for camera capture and inference. A hidden webview is a compatibility experiment. Require a sustained minimized tracking test before relying on it. Move capture and inference out of the webview if background scheduling stalls. Release the camera on pause, lock and quit. Show the active camera and connected clients in the tray.
 
 ## Shared service and access
 
-Use the existing GazeCore backend and Better Auth for web, desktop and mobile. Keep dashboard key creation, listing and revocation. Accept an authenticated session or a verified API key on tracking service routes. Keep account changes and key management tied to an interactive user session. Limit the public trial to an isolated trial session without access to saved profiles or other users' streams.
+Use the existing GazeCore backend and Better Auth for web, desktop and mobile. Keep dashboard key creation, listing and revocation. Accept an authenticated session or a verified API key on tracking service routes. Keep account changes and key management tied to an interactive user session. Keep the landing page, journal and download page public.
 
 The existing API key configuration allows 100 requests per hour. Authorize a short-lived, scoped stream at connection time. Do not verify a key on each frame. Check expiry and revoke active grants when the user disconnects a client. A developer key identifies a client. A user must explicitly authorize access to their coordinates. Never ship a shared secret in an app bundle.
 

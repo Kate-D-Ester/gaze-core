@@ -1,35 +1,49 @@
-import { Check, ChevronDown, Eye, Glasses, Monitor, Webcam } from "lucide-react"
+import {
+  LayoutDashboard,
+  Check,
+  ChevronDown,
+  Eye,
+  Glasses,
+  Monitor,
+  Webcam,
+} from "lucide-react"
 import Link from "next/link"
 import type { TrialMenuProps } from "./trial-menu.types"
 
 const trials = [
   {
+    id: "dashboard",
+    label: "Dashboard",
+    icon: LayoutDashboard,
+    path: "/dashboard",
+  },
+  {
     id: "remote",
     label: "Remote eye tracking",
     icon: Webcam,
-    path: "remote-eye-tracking",
+    path: "/trial/remote-eye-tracking",
   },
   {
     id: "screen",
     label: "Screen tracking",
     icon: Monitor,
-    path: "screen-eye-tracking",
+    path: "/trial/screen-eye-tracking",
   },
   {
     id: "scene",
     label: "Scene tracking",
     icon: Glasses,
-    path: "scene-camera-eye-tracking",
+    path: "/trial/scene-camera-eye-tracking",
   },
 ] as const
 
-export function TrialMenu({ current }: TrialMenuProps) {
+export function TrialMenu({ current, openDashboard }: TrialMenuProps) {
   return (
     <>
       <button
         type="button"
         popoverTarget="scene-trials"
-        aria-label="GazeCore trials"
+        aria-label="GazeCore navigation"
         className="eye-brand"
       >
         <span className="eye-logo grid size-8 place-items-center">
@@ -38,21 +52,44 @@ export function TrialMenu({ current }: TrialMenuProps) {
         GazeCore
         <ChevronDown size={16} aria-hidden="true" />
       </button>
-      <nav id="scene-trials" aria-label="Public trials" popover="auto">
-        {trials.map(({ id, label, icon: Icon, path }) =>
-          current === id ? (
-            <span key={id} aria-current="page">
-              <Icon size={17} aria-hidden="true" />
-              {label}
-              <Check size={16} aria-hidden="true" />
-            </span>
-          ) : (
-            <Link key={id} href={`/trial/${path}`} prefetch={false}>
-              <Icon size={17} aria-hidden="true" />
-              {label}
-            </Link>
+      <nav id="scene-trials" aria-label="Workspace" popover="auto">
+        {trials
+          .filter(
+            ({ id }) => !openDashboard || id === "dashboard" || id === "remote"
           )
-        )}
+          .map(({ id, label, icon: Icon, path }) => {
+            if (current === id) {
+              return (
+                <span key={id} aria-current="page">
+                  <Icon size={17} aria-hidden="true" />
+                  {label}
+                  <Check size={16} aria-hidden="true" />
+                </span>
+              )
+            }
+            if (openDashboard) {
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="w-full"
+                  onClick={(event) => {
+                    event.currentTarget.closest("nav")?.hidePopover()
+                    openDashboard()
+                  }}
+                >
+                  <Icon size={17} aria-hidden="true" />
+                  {label}
+                </button>
+              )
+            }
+            return (
+              <Link key={id} href={path} prefetch={false}>
+                <Icon size={17} aria-hidden="true" />
+                {label}
+              </Link>
+            )
+          })}
       </nav>
     </>
   )

@@ -44,13 +44,13 @@ afterEach(async () => {
   root = null
   host?.remove()
 })
-test("the remote route is public and offers all three camera choices before requesting a camera", async () => {
+test("the remote workspace offers all three camera choices before requesting a camera", async () => {
   await render()
   expect(host.querySelector("h1")?.textContent).toBe("Remote eye tracking")
   expect(
     buttons().filter((button) => button.classList.contains("remote-mode-card"))
   ).toHaveLength(3)
-  const menu = host.querySelector('nav[aria-label="Public trials"]')
+  const menu = host.querySelector('nav[aria-label="Workspace"]')
   expect(menu).not.toBeNull()
   const brand = host.querySelector("button.eye-brand")
   expect(brand?.querySelector(".eye-logo")).not.toBeNull()
@@ -58,7 +58,7 @@ test("the remote route is public and offers all three camera choices before requ
   for (const route of ["screen-eye-tracking", "scene-camera-eye-tracking"]) {
     expect(menu!.querySelector(`a[href="/trial/${route}"]`)).not.toBeNull()
   }
-  expect(host.querySelector('a[href="/dashboard"]')).toBeNull()
+  expect(host.querySelector('a[href="/dashboard"]')).not.toBeNull()
   expect(host.textContent).not.toContain("Loading session")
   for (const title of cameraChoices) {
     expect(
@@ -194,7 +194,7 @@ test("camera selection and permission unlock are available before tracking start
 })
 
 test.each(cameraChoices)(
-  "the setup back arrow returns %s to camera choices without requiring an account",
+  "the setup back arrow returns %s to camera choices",
   async (title) => {
     await render()
     await chooseCamera(title)
@@ -202,7 +202,7 @@ test.each(cameraChoices)(
       '.remote-page-heading button[aria-label="Back to camera choices"]'
     )
     expect(back).not.toBeNull()
-    expect(host.querySelector('a[href="/dashboard"]')).toBeNull()
+    expect(host.querySelector('a[href="/dashboard"]')).not.toBeNull()
     expect(
       host.querySelector('nav a[href="/trial/scene-camera-eye-tracking"]')
     ).not.toBeNull()

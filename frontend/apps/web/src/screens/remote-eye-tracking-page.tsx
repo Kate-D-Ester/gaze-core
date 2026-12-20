@@ -2,12 +2,14 @@ import {
   preview,
   usePreviewOutput,
 } from "@/features/remote-eye-tracking/preview"
+import { LocalData } from "@/features/remote-eye-tracking/local-data"
 import { accountStorage } from "@/features/remote-eye-tracking/account-storage"
 import {
   livePreviewLifetime,
   useServerPoint,
 } from "@/features/remote-eye-tracking/use-server-point"
 import { HeatmapHistory } from "@/features/gaze-recording/heatmap-history"
+import { useRemoteTheme } from "@/features/tracking-ui/use-remote-theme"
 import { TrialMenu } from "@/features/tracking-ui/trial-menu"
 import { ScreenRecordingControls } from "@/features/gaze-recording/screen-recording-controls"
 import { assessValidation } from "@/features/tracking-calibration/validation-assessment"
@@ -54,6 +56,7 @@ import type {
   CalibrationContext,
   CalibrationPayload,
 } from "@/features/tracking-calibration/calibration-profiles.types"
+import { useBubbleSettings } from "@/features/gaze-bubble/bubble-settings"
 import { GazeBubbleOverlay } from "@/features/gaze-bubble/gaze-bubble-overlay"
 import type { GazeBubbleOverlaySnapshot } from "@/features/gaze-bubble/gaze-bubble-overlay.types"
 import { GAZE_BUBBLE_MAX_AGE_MS } from "@/features/gaze-bubble/gaze-bubble"
@@ -329,16 +332,6 @@ function latestCenterSamples(samples: CalibrationSample[]) {
 function latestAreaSamples(samples: CalibrationSample[]) {
   return recentAreaHold(samples, (sample) => sample.observation.timestamp)
 }
-const THEME_KEY = "gazecore.theme"
-
-function readRemoteTheme() {
-  try {
-    return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark"
-  } catch {
-    return "dark"
-  }
-}
-
 export function RemoteEyeTrackingPage({
   controls,
   permission,
@@ -350,25 +343,7 @@ export function RemoteEyeTrackingPage({
     [account]
   )
   const initialMode = preview()?.phone ? "mobile" : "webcam"
-  const [theme, setTheme] = useState(readRemoteTheme)
-  useEffect(() => {
-    function syncTheme(event: StorageEvent) {
-      if (!event.key || event.key === THEME_KEY) {
-        setTheme(readRemoteTheme())
-      }
-    }
-    window.addEventListener("storage", syncTheme)
-    return () => window.removeEventListener("storage", syncTheme)
-  }, [])
-  function toggleTheme() {
-    const next = theme === "dark" ? "light" : "dark"
-    setTheme(next)
-    try {
-      localStorage.setItem(THEME_KEY, next)
-    } catch {
-      return
-    }
-  }
+  const { theme, toggleTheme } = useRemoteTheme()
   const screenGeometry = useScreenGeometry()
   const [mode, setMode] = useState<RemoteMode | null>(
     native ? initialMode : null
@@ -811,21 +786,6 @@ export function RemoteEyeTrackingPage({
     projectedPoint?.some((value) => value < 0 || value > 1)
       ? null
       : projectedPoint
-  usePreviewOutput(
-    (mode === "webcam" || mode === "mobile") &&
-      (step === 5 || (step === 1 && native)) &&
-      !pendingVerification &&
-      !capture &&
-      !!activeCalibration &&
-      !!server.reading,
-    ready ||
-      tracker.status === "loading" ||
-      !!capture ||
-      recording.status === "recording",
-    liveSample,
-    native ? calibratedPoint : projectedPoint,
-    cursorMotion
-  )
   const localOffset = useMemo<Point>(
     () =>
       projection
@@ -922,6 +882,30 @@ export function RemoteEyeTrackingPage({
     (viewChanged ||
       alignment !== validationAlignment ||
       offset.some((value, index) => value !== validationOffset[index]))
+  const bubbleError =
+    singleEye || adjustedSinceValidation || previousTrackingSession
+      ? null
+      : (validation?.p95Pixels ?? null)
+  const { size: bubbleSize, settings: bubbleSettings } = useBubbleSettings(
+    bubbleError,
+    storage
+  )
+  usePreviewOutput(
+    (mode === "webcam" || mode === "mobile") &&
+      (step === 5 || (step === 1 && native)) &&
+      !pendingVerification &&
+      !capture &&
+      !!activeCalibration &&
+      !!server.reading,
+    ready ||
+      tracker.status === "loading" ||
+      !!capture ||
+      recording.status === "recording",
+    liveSample,
+    native ? calibratedPoint : projectedPoint,
+    cursorMotion,
+    bubbleSize
+  )
   const suggestedShift = useMemo(
     () =>
       fiveDotSetup &&
@@ -1880,15 +1864,18 @@ export function RemoteEyeTrackingPage({
     observationStatus(observation?.reason) ??
     (replaying ? "Waiting for a video frame" : "Waiting for camera")
   const gazeButton = (
-    <button
-      type="button"
-      className={EyeButtonStyles}
-      aria-pressed={showGaze}
-      onClick={() => setShowGaze((value) => !value)}
-    >
-      {showGaze ? <EyeOff size={16} /> : <Eye size={16} />}
-      {showGaze ? "Hide gaze dot" : "Show live gaze"}
-    </button>
+    <>
+      <button
+        type="button"
+        className={EyeButtonStyles}
+        aria-pressed={showGaze}
+        onClick={() => setShowGaze((value) => !value)}
+      >
+        {showGaze ? <EyeOff size={16} /> : <Eye size={16} />}
+        {showGaze ? "Hide gaze dot" : "Show live gaze"}
+      </button>
+      {!native && bubbleSettings}
+    </>
   )
   const resumeLabel =
     native && !pendingVerification ? "Live preview" : "Resume results"
@@ -1946,7 +1933,7 @@ export function RemoteEyeTrackingPage({
     >
       <header className={`eye-header ${EyeHeaderStyles}`}>
         <div className="remote-page-heading flex items-center gap-3">
-          {native ? (
+          {native && !preview()?.openDashboard ? (
             <div className="eye-brand native-brand">
               <span className="eye-logo grid size-8 place-items-center">
                 <Eye size={20} aria-hidden="true" />
@@ -1954,7 +1941,10 @@ export function RemoteEyeTrackingPage({
               GazeCore
             </div>
           ) : (
-            <TrialMenu current="remote" />
+            <TrialMenu
+              current="remote"
+              openDashboard={preview()?.openDashboard}
+            />
           )}
           <h1 className="border-l border-[var(--line)] pl-5 text-sm text-[var(--dim)] max-sm:sr-only">
             Remote eye tracking
@@ -1979,7 +1969,20 @@ export function RemoteEyeTrackingPage({
             icon={theme === "dark" ? Sun : Moon}
             onClick={toggleTheme}
           />
-          {controls}
+          {controls?.(
+            <>
+              {bubbleSettings}
+              {account && (
+                <LocalData
+                  accountId={account.id}
+                  onRemove={profiles.removeMany}
+                  disabled={
+                    profiles.disabled || recording.status === "recording"
+                  }
+                />
+              )}
+            </>
+          )}
           <SetupHelp preparation={selected?.preparation} />
         </div>
       </header>
@@ -3345,11 +3348,8 @@ export function RemoteEyeTrackingPage({
           timestamp={
             recenterFixation?.timestamp ?? liveSample?.timestamp ?? null
           }
-          errorRadiusPx={
-            singleEye || adjustedSinceValidation || previousTrackingSession
-              ? null
-              : (validation?.p95Pixels ?? null)
-          }
+          errorRadiusPx={bubbleError}
+          size={bubbleSize}
           verified={accuracyVerified && !singleEye}
           resetKey={activeCalibration}
           trackingEpoch={fiveDotSetup ? tracker.webcamTrackingEpoch : undefined}

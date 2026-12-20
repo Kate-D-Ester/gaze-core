@@ -15,6 +15,7 @@ export type ProfileControlsController = {
   load: (id: string) => void
   save: (name: string, profileId?: string) => boolean | Promise<boolean>
   clearError?: () => void
+  removeMany?: (ids: string[]) => void
   remove: () => void
 }
 export type UseSavedCalibrationOptions = {

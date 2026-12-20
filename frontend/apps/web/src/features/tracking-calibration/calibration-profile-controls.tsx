@@ -1,3 +1,4 @@
+import { DeleteSelection } from "../tracking-ui/delete-selection"
 import { Save, Trash2, X } from "lucide-react"
 import { useState } from "react"
 import { HelpTip } from "../eye-tracking/components/help-tip"
@@ -111,6 +112,14 @@ export function CalibrationProfileControls({
           </button>
         )}
       </div>
+      {!draft && controller.removeMany && (
+        <DeleteSelection
+          kind="profiles"
+          items={controller.profiles}
+          disabled={controller.disabled}
+          remove={controller.removeMany}
+        />
+      )}
       {draft && (
         <form
           className="grid gap-2"

@@ -138,7 +138,8 @@ export function usePreviewOutput(
   busy: boolean,
   sample: RemoteObservation | null,
   point: import("./remote-eye-tracking.types").Point | null,
-  motion?: import("./preview.types").PreviewOutput["motion"]
+  motion?: import("./preview.types").PreviewOutput["motion"],
+  size?: import("./preview.types").PreviewOutput["size"]
 ) {
   const x = point?.[0]
   const y = point?.[1]
@@ -156,10 +157,11 @@ export function usePreviewOutput(
       x !== undefined &&
       y !== undefined
     runtime.publish({
+      size,
       motion: valid ? motion : undefined,
       point: valid ? [x, y] : null,
       quality: valid ? sample.quality : 0,
       timestamp: sample?.timestamp ?? 0,
     })
-  }, [active, sample, x, y, motion])
+  }, [active, sample, x, y, motion, size])
 }

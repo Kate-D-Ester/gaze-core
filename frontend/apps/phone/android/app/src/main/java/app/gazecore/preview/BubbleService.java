@@ -8,6 +8,7 @@ import android.os.*;
 import android.provider.Settings;
 import android.view.*;
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class BubbleService extends Service {
     static final String STOPPED = "app.gazecore.preview.STOPPED";
@@ -60,8 +61,8 @@ public final class BubbleService extends Service {
         sendBroadcast(new Intent(STOPPED).setPackage(getPackageName()));
         super.onDestroy();
     }
-    static void showSample(JSONArray point) {
-        if (running != null) running.ring.move(point);
+    static void showSample(JSONArray point, JSONObject size) {
+        if (running != null) running.ring.move(point, size);
     }
     private static final class Ring extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -69,7 +70,12 @@ public final class BubbleService extends Service {
         private long last;
         private final Runnable expire = () -> {last=0; invalidate();};
         Ring(Context context) {super(context);}
-        void move(JSONArray point) {
+        private int diameter = 28, maximum = 300;
+        void move(JSONArray point, JSONObject size) {
+            if (size != null) {
+                maximum = Math.max(20, Math.min(500, size.optInt("maximum", 300)));
+                diameter = Math.max(20, Math.min(maximum, size.optInt("diameter", 28)));
+            }
             removeCallbacks(expire);
             double nx=point==null?-1:point.optDouble(0), ny=point==null?-1:point.optDouble(1);
             if (!(nx>=0 && nx<=1 && ny>=0 && ny<=1)) {expire.run();return;}
@@ -90,7 +96,10 @@ public final class BubbleService extends Service {
             paint.setStrokeWidth(2*r);
             paint.setStyle(Paint.Style.STROKE);
             c.rotate((float)Math.toDegrees(Math.atan2(dy,dx)),x,y);
-            c.drawOval(x-27*r-Math.min(12*r,d*.1f), y-27*r,x+27*r+Math.min(12*r,d*.1f),y+27*r,paint);
+            float cap = Math.min(maximum*r/2, Math.min(getWidth(),getHeight())/4f) - r;
+            float radius = Math.min(cap, diameter*r/2 - r);
+            float stretch = Math.min(cap, radius + Math.min(radius*.42f, d*.1f));
+            c.drawOval(x-stretch, y-radius, x+stretch, y+radius, paint);
             if(d>.3f)postInvalidateOnAnimation();
         }
     }

@@ -256,7 +256,7 @@ test.each([false, true])(
   }
 )
 
-test("the screen tracker has a public Next page and a permanent v2 redirect", async () => {
+test("the screen tracker has a Next page and a permanent v2 redirect", async () => {
   const source = await Bun.file(
     new URL(
       "../../apps/web/src/app/trial/screen-eye-tracking/page.tsx",
@@ -273,7 +273,7 @@ test("the screen tracker has a public Next page and a permanent v2 redirect", as
   })
 })
 
-test("dashboard offers exactly three trial cards with working navigation", async () => {
+test("dashboard uses one setup card and a workspace menu", async () => {
   document.body.append(host)
   await act(async () => {
     root = createRoot(host)
@@ -298,17 +298,18 @@ test("dashboard offers exactly three trial cards with working navigation", async
   })
 
   expect(host.querySelector("header")?.textContent).not.toContain("Try it out")
-  const expected = [
-    ["Screen eye tracking", "/trial/screen-eye-tracking"],
-    ["Remote eye tracking", "/trial/remote-eye-tracking"],
-    ["Scene camera eye tracking", "/trial/scene-camera-eye-tracking"],
-  ]
-  expect(host.querySelectorAll("article")).toHaveLength(3)
-  for (const [name, path] of expected) {
-    const card = host.querySelector(`article[aria-label="${name}"]`)!
-    const link = card.querySelector<HTMLAnchorElement>("a")!
-    expect(card.querySelector("h3")?.textContent).toBe(name)
-    expect(link.textContent).toContain("Try it out")
-    expect(link.getAttribute("href")).toBe(path)
-  }
+  expect(host.querySelectorAll("#setup-heading")).toHaveLength(1)
+  expect(host.querySelector("nav [aria-current]")?.textContent).toBe(
+    "Dashboard"
+  )
+  const paths = [...host.querySelectorAll("nav a")].map((a) =>
+    a.getAttribute("href")
+  )
+  expect(paths).toEqual([
+    "/trial/remote-eye-tracking",
+    "/trial/screen-eye-tracking",
+    "/trial/scene-camera-eye-tracking",
+  ])
+  expect(host.textContent).toContain("Local data")
+  expect(host.textContent).toContain("API keys")
 })

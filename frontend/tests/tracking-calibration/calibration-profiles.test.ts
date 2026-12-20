@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   checkCalibrationCompatibility,
+  deleteCalibrationProfiles,
   readCalibrationProfiles,
   saveCalibrationProfile,
 } from "../../apps/web/src/features/tracking-calibration/calibration-profiles"
@@ -215,4 +216,28 @@ test("storage failures leave the existing profile intact", () => {
     })
   ).toThrow()
   expect(store.getItem()).toBe(before)
+})
+
+test("bulk deletion preserves other profiles and clears selection only when deleted", () => {
+  const store = storage()
+  for (const id of ["one", "two", "three"])
+    saveCalibrationProfile({ ...profile, id, name: id }, store)
+  deleteCalibrationProfiles(["one", "two"], store)
+  expect(readCalibrationProfiles(store).profiles.map((p) => p.id)).toEqual([
+    "three",
+  ])
+  expect(readCalibrationProfiles(store).selectedId).toBe("three")
+  deleteCalibrationProfiles(["three"], store)
+  expect(readCalibrationProfiles(store)).toEqual({
+    profiles: [],
+    selectedId: null,
+    version: 1,
+  })
+})
+
+test("deleting cannot replace a library that failed to load", () => {
+  const store = storage()
+  store.setItem("", "bad data")
+  expect(() => deleteCalibrationProfiles(["one"], store)).toThrow()
+  expect(store.getItem()).toBe("bad data")
 })

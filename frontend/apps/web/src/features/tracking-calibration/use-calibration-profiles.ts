@@ -9,7 +9,7 @@ import { screenProfileModel } from "../eye-tracking/calibration-profile-adapter"
 import {
   checkCalibrationCompatibility,
   profileSetupDescription,
-  deleteCalibrationProfile,
+  deleteCalibrationProfiles,
   readCalibrationProfiles,
   saveCalibrationProfile,
   selectCalibrationProfile,
@@ -180,16 +180,27 @@ export function useSavedCalibration(
       return false
     }
   }
+  function removeMany(ids: string[]) {
+    if (disabled) {
+      throw new Error("Finish tracking setup first.")
+    }
+    deleteCalibrationProfiles(ids, storage)
+    setLibrary(readCalibrationProfiles(storage))
+    if (selectedId && ids.includes(selectedId)) {
+      setSelectedId(null)
+    }
+    setMessage(
+      (ids.length === 1 ? "Profile removed" : "Profiles removed") +
+        " · current calibration kept"
+    )
+    setError("")
+  }
   function remove(): void {
     if (disabled || !selectedId) {
       return
     }
     try {
-      deleteCalibrationProfile(selectedId, storage)
-      setLibrary(readCalibrationProfiles(storage))
-      setSelectedId(null)
-      setMessage("Profile removed · current calibration kept")
-      setError("")
+      removeMany([selectedId])
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Could not delete profile."
@@ -213,6 +224,7 @@ export function useSavedCalibration(
     load,
     save,
     clearError: () => setError(""),
+    removeMany,
     remove,
   }
 }

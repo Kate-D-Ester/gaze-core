@@ -1,3 +1,4 @@
+import { RecordingSelection } from "./recording-selection"
 import { preview } from "../remote-eye-tracking/preview"
 import { useEffect, useRef, useState } from "react"
 import { download } from "../scene-eye-tracking/download"
@@ -6,6 +7,8 @@ import { HeatmapControls } from "../scene-eye-tracking/heatmap-controls"
 import { exportHeatmapVideo } from "../scene-eye-tracking/heatmap-video"
 import type { HeatmapRange } from "../scene-eye-tracking/heatmap.types"
 import {
+  deleteHeatmapEntries,
+  onRecordingsDeleted,
   importHeatmapArchiveEntry,
   listHeatmapSummaries,
   loadHeatmapEntry,
@@ -84,6 +87,23 @@ export function HeatmapHistory({
       }
     },
     [videoPreviewUrl]
+  )
+  useEffect(
+    () =>
+      onRecordingsDeleted((ids, owner) => {
+        if (owner !== accountId) {
+          return
+        }
+        setEntries((current) =>
+          current.filter((entry) => !ids.includes(entry.id))
+        )
+        if (selected && ids.includes(selected.id)) {
+          setSelected(null)
+          setSourceVideo(null)
+          setVideoPreviewUrl(null)
+        }
+      }),
+    [accountId, selected]
   )
   const lastSaved = useRef("")
   const saveQueue = useRef<Promise<void>>(Promise.resolve())
@@ -327,8 +347,8 @@ export function HeatmapHistory({
       {open && (
         <>
           <p className="text-xs opacity-70">
-            Stored in this browser. Download recordings before clearing site
-            data.
+            Stored on this device. Deleting a recording removes its saved gaze
+            samples and image. Downloaded files stay in place.
           </p>
           <label className="text-xs">
             Import session JSON
@@ -363,6 +383,15 @@ export function HeatmapHistory({
               </select>
             </label>
           )}
+          <RecordingSelection
+            entries={entries}
+            disabled={exporting}
+            remove={async (ids) => {
+              await saveQueue.current
+              await deleteHeatmapEntries(ids, accountId)
+              setError("")
+            }}
+          />
           {kind !== "scene" && selected && !selected.background && (
             <p className="text-xs opacity-70">
               No background image was saved; the heat map uses a blank frame.
