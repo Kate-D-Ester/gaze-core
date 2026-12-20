@@ -1,4 +1,5 @@
 import type { ValidationViewport } from "./validation-metrics.types"
+import { MAX_AREA_SHIFT, SCREEN_AREAS } from "./session-alignment"
 import { isScreenCalibration } from "../eye-tracking/calibration-profile-adapter"
 import {
   isRgbMode,
@@ -106,6 +107,7 @@ function isProfile(value: unknown): value is CalibrationProfile {
         "method",
         "offset",
         "coefficients",
+        "areas",
         "targetCount",
         "verified",
       ]) ||
@@ -113,6 +115,19 @@ function isProfile(value: unknown): value is CalibrationProfile {
       !isFiniteNumber(alignment.targetCount) ||
       alignment.targetCount < 1 ||
       alignment.targetCount > 100
+    ) {
+      return false
+    }
+    if (
+      alignment.areas !== undefined &&
+      (!isRgbMode(value.context.tracker) ||
+        !isRecord(alignment.areas) ||
+        !hasOnlyKeys(alignment.areas, Object.keys(SCREEN_AREAS)) ||
+        !Object.values(alignment.areas).every(
+          (shifts) =>
+            isMatrix(shifts, 3, 2) &&
+            shifts.every((delta) => Math.hypot(...delta) <= MAX_AREA_SHIFT)
+        ))
     ) {
       return false
     }
@@ -243,11 +258,34 @@ export function selectCalibrationProfile(
   writeLibrary(selected, store)
   return selected
 }
-export function deleteCalibrationProfile(id: string): void {
-  const library = readCalibrationProfiles()
-  const profiles = library.profiles.filter((profile) => profile.id !== id)
-  const selectedId = library.selectedId === id ? null : library.selectedId
-  writeLibrary({ ...library, profiles, selectedId }, window.localStorage)
+export function deleteCalibrationProfile(
+  id: string,
+  storage?: ProfileWriteStorage
+): void {
+  deleteCalibrationProfiles([id], storage)
+}
+export function deleteCalibrationProfiles(
+  ids: string[],
+  storage?: ProfileWriteStorage
+) {
+  if (!ids.length) {
+    return
+  }
+  const library = readCalibrationProfiles(storage)
+  const profiles = library.profiles.filter(
+    (profile) => !ids.includes(profile.id)
+  )
+  if (profiles.length === library.profiles.length) {
+    throw new Error("The selected profiles are no longer available.")
+  }
+  const selectedId =
+    library.selectedId && ids.includes(library.selectedId)
+      ? null
+      : library.selectedId
+  writeLibrary(
+    { ...library, profiles, selectedId },
+    storage ?? window.localStorage
+  )
 }
 // Browser layout rounding can move the viewport edge by one CSS pixel.
 export function viewportMatches(
@@ -318,6 +356,26 @@ function readRgbSetup(key: string) {
   } catch {
     return null
   }
+}
+
+export function profileSetupDescription(context: CalibrationContext) {
+  if (context.tracker !== "webcam" && context.tracker !== "mobile") {
+    return
+  }
+  const setup = readRgbSetup(context.setupKey)
+  if (!setup) {
+    return
+  }
+  const position =
+    context.tracker === "webcam" &&
+    Object.hasOwn(WEBCAM_POSITIONS, setup.position)
+      ? WEBCAM_POSITIONS[setup.position as keyof typeof WEBCAM_POSITIONS]
+      : PHONE_CAMERA_POSITIONS[setup.position]
+  return [
+    context.width + " × " + context.height,
+    position,
+    WEBCAM_TILTS[setup.tilt],
+  ].join(" · ")
 }
 
 function setupMismatchReason(

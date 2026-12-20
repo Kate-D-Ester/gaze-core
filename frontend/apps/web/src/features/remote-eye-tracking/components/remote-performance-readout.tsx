@@ -26,12 +26,12 @@ export function RemotePerformanceReadout({
       <summary
         aria-label="Tracking performance"
         title="Tracking performance"
-        className={`remote-camera-status cursor-pointer ${RemoteCameraStatusStyles}`}
+        className={`remote-camera-status cursor-pointer ${RemoteCameraStatusStyles} normal-case`}
       >
         <span
           className={`status-light ${StatusLightStyles} ${ready ? "on" : ""}`}
         />
-        {ready ? `${fps.toFixed(0)} fps` : status}
+        {ready && fps > 0 ? `Tracking ${fps.toFixed(1)} FPS` : status}
       </summary>
       <div className={RemoteHelpBodyStyles}>
         {remotePerformanceText(observation)}

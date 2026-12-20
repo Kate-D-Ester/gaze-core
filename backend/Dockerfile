@@ -1,17 +1,18 @@
 FROM oven/bun:1.4.2-alpine@sha256:d888c0ae6c86d7866ff10c5aafdd9077b36aee6455b33dd270fb93c0dd5cef6f
 
-WORKDIR /app
+WORKDIR /app/backend
 
 # Copy manifest first to leverage layer caching
-COPY package.json bun.lock ./
+COPY backend/package.json backend/bun.lock ./
 
 # Install production dependencies
 RUN bun install --frozen-lockfile --production
 
 # Copy source files needed for the build
-COPY tsconfig.json ./
-COPY drizzle.config.ts ./
-COPY src ./src
+COPY backend/tsconfig.json ./
+COPY backend/drizzle.config.ts ./
+COPY backend/src ./src
+COPY frontend/apps/web/src /app/frontend/apps/web/src
 
 # Build the backend
 RUN bun run build

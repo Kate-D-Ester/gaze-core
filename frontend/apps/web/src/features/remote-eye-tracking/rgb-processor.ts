@@ -17,7 +17,7 @@ import { releaseUnusedRgbBackends } from "./rgb-backend-resources"
 import type { RgbAppearanceReadout } from "./rgb-appearance.types"
 import type { RgbBackend } from "./rgb-backend.types"
 import { createRgbEyePatchPlan, sampleRgbEyePatch } from "./rgb-eye-patch"
-import { reusableRgbGeometry } from "./rgb-geometry-history"
+import { reusableRgbGeometry, RgbLidReadoutGuard } from "./rgb-geometry-history"
 import type { RgbGeometryHistory } from "./rgb-geometry-history.types"
 import type { RgbEyelidHistory } from "./rgb-features.types"
 import { RGB_BASE_MODEL_VERSION } from "./rgb-model-version"
@@ -102,7 +102,8 @@ async function activateTensorBackend(backend: RgbBackend): Promise<boolean> {
   }
 }
 async function initializeTensorBackend(
-  mode: "mobile" | "webcam"
+  mode: "mobile" | "webcam",
+  preferCpu: boolean
 ): Promise<RgbBackend> {
   const { setWasmPaths } = await import("@tensorflow/tfjs-backend-wasm")
   setWasmPaths(`${ASSETS}/tfjs-wasm/`)
@@ -112,6 +113,9 @@ async function initializeTensorBackend(
   const candidates: RgbBackend[] =
     mode === "mobile" ? ["wasm", "webgl", "cpu"] : ["webgl", "wasm", "cpu"]
   for (const backend of candidates) {
+    if (preferCpu && backend === "webgl") {
+      continue
+    }
     if (await activateTensorBackend(backend)) {
       return backend
     }
@@ -135,14 +139,15 @@ function createBenchmarkEyePatch(sample: number): RgbPixels {
 }
 /** Lazy, entirely same-origin inference. The caller owns and closes each transferred bitmap. */
 export async function createRgbProcessor(
-  mode: "mobile" | "webcam"
+  mode: "mobile" | "webcam",
+  preferCpu = false
 ): Promise<RemoteProcessor> {
-  const preferredBackend = await initializeTensorBackend(mode)
+  const preferredBackend = await initializeTensorBackend(mode, preferCpu)
   const {
     landmarker,
     canvas: visionCanvas,
     delegate,
-  } = await createLandmarker()
+  } = await createLandmarker({ preferCpu })
   let model: tf.LayersModel
   try {
     model = await loadRgbAppearanceModel(`${ASSETS}/blazegaze/model.json`)
@@ -157,7 +162,10 @@ export async function createRgbProcessor(
     readout = createRgbAppearanceReadout(model)
     const patches = [createBenchmarkEyePatch(0), createBenchmarkEyePatch(1)]
     backend = await selectRgbBackend(preferredBackend, {
-      activate: activateTensorBackend,
+      activate: (kind) =>
+        preferCpu && kind === "webgl"
+          ? Promise.resolve(false)
+          : activateTensorBackend(kind),
       predict: (sample) =>
         runRgbAppearanceModel(
           readout!,
@@ -197,8 +205,10 @@ export async function createRgbProcessor(
   let disposed = false
   let busy = false
   let lastTimestamp = -Infinity
+  let lastBlinkAt = -Infinity
   let physicalHistory: RgbGeometryHistory | null = null
   const eyelidHistory: RgbEyelidHistory = []
+  const lidReadout = new RgbLidReadoutGuard()
   let previousSize = ""
   const method = `${RGB_METHODS[mode]} (${delegate}/${backend})${nativeModel ? " + gaze direction" : ""}`
   return {
@@ -210,22 +220,25 @@ export async function createRgbProcessor(
       const width = frame.width
       const height = frame.height
       const timing: RemoteProcessingTiming = {}
-      const empty = (reason: string): RemoteObservation => ({
-        timestamp,
-        width,
-        height,
-        feature: null,
-        quality: 0,
-        reason,
-        eyes: [],
-        faceBox: null,
-        pose: null,
-        basePoint: null,
-        method,
-        webcamDirectionError: directionLoadError,
-        processingMs: performance.now() - start,
-        timing,
-      })
+      const empty = (reason: string): RemoteObservation => {
+        lidReadout.reset()
+        return {
+          timestamp,
+          width,
+          height,
+          feature: null,
+          quality: 0,
+          reason,
+          eyes: [],
+          faceBox: null,
+          pose: null,
+          basePoint: null,
+          method,
+          webcamDirectionError: directionLoadError,
+          processingMs: performance.now() - start,
+          timing,
+        }
+      }
       if (disposed) {
         return empty("processor-disposed")
       }
@@ -251,6 +264,7 @@ export async function createRgbProcessor(
           canvas.height = height
           physicalHistory = null
           eyelidHistory.length = 0
+          lastBlinkAt = -Infinity
           previousSize = size
         }
         const landmarksStart = performance.now()
@@ -258,6 +272,7 @@ export async function createRgbProcessor(
         const geometry = inspectRgbFace(result, width, height, {
           eyelidHistory,
           timestamp,
+          trackVisibleEyes: true,
         })
         timing.landmarksMs = performance.now() - landmarksStart
         const previous = reusableRgbGeometry(physicalHistory, {
@@ -270,8 +285,15 @@ export async function createRgbProcessor(
           physicalHistory = null
         }
         if (!geometry.valid) {
-          if (geometry.reason !== "blink") {
+          if (geometry.reason === "blink") {
+            lastBlinkAt = timestamp
+          }
+          if (
+            geometry.reason !== "blink" &&
+            geometry.reason !== "eye-obscured"
+          ) {
             eyelidHistory.length = 0
+            lastBlinkAt = -Infinity
           }
           return empty(geometry.reason)
         }
@@ -279,7 +301,7 @@ export async function createRgbProcessor(
         const plan = createRgbEyePatchPlan(width, height, geometry.landmarks)
         const vectors = buildTrackingVectors(geometry)
         const nativeCrops =
-          nativeModel && plan.sourceRect
+          nativeModel && plan.sourceRect && geometry.visibleEyes?.every(Boolean)
             ? planNativeGazeReadback(vectors, plan.sourceRect, width, height)
             : null
         const rect = nativeCrops?.readback ?? plan.sourceRect
@@ -303,6 +325,46 @@ export async function createRgbProcessor(
         timing.readbackPixels = rect ? rect.width * rect.height : 0
         const patchStart = performance.now()
         const origin: Point = rect ? [rect.x, rect.y] : [0, 0]
+        const irisStart = performance.now()
+        const irisRefinement = refineRgbIrisOffsets(pixels, origin, geometry)
+        timing.irisRefinementMs = performance.now() - irisStart
+        const visible = (geometry.visibleEyes ?? [true, true]).map(
+          (visible, eye) =>
+            visible &&
+            (!geometry.uncertainIris?.[eye] ||
+              irisRefinement.confidence[eye]! >= 0.35)
+        )
+        if (!visible[0] || !visible[1]) {
+          lidReadout.reset()
+          if (!visible.some(Boolean)) {
+            lastBlinkAt = timestamp
+            return empty("blink")
+          }
+          // After closure, an ambiguous lid contour can still be part of the
+          // same blink. A clear iris obstruction can hand off immediately.
+          if (
+            timestamp - lastBlinkAt < 750 &&
+            (geometry.possibleBlink || geometry.uncertainIris?.some(Boolean))
+          ) {
+            return empty("blink")
+          }
+          const singleRgbEye = visible[0] ? "rightEye" : "leftEye"
+          return {
+            ...empty("eye-obscured"),
+            singleRgbEye,
+            reason: null,
+            quality: geometry.quality,
+            eyes: geometry.eyes.filter((_, i) => visible[i]),
+            pose: geometry.pose,
+            faceBox: geometry.faceBox,
+            vectors: {
+              ...vectors,
+              rightEye: visible[0] ? vectors.rightEye : null,
+              leftEye: visible[1] ? vectors.leftEye : null,
+            },
+          }
+        }
+        lastBlinkAt = -Infinity
         const patch = sampleRgbEyePatch(pixels, plan, origin)
         timing.eyePatchMs =
           performance.now() - patchStart + (readbackStart - patchPlanStart)
@@ -310,9 +372,6 @@ export async function createRgbProcessor(
           physicalHistory = null
           return empty("invalid-appearance-prediction")
         }
-        const irisStart = performance.now()
-        const irisRefinement = refineRgbIrisOffsets(pixels, origin, geometry)
-        timing.irisRefinementMs = performance.now() - irisStart
         const geometryStart = performance.now()
         const input = prepareBlazeGazeGeometry(
           geometry,
@@ -350,7 +409,17 @@ export async function createRgbProcessor(
           nativeRead,
         ])
         timing.appearanceMs = performance.now() - appearanceStart
-        const basePoint = appearance.point
+        const guarded =
+          appearance.point &&
+          lidReadout.read(
+            geometry,
+            appearance.point,
+            direction,
+            timestamp,
+            width,
+            height
+          )
+        const basePoint = guarded?.point ?? null
         const feature = buildRgbFeatures(mode, geometry, basePoint)
         if (disposed) {
           return empty("processor-disposed")
@@ -380,7 +449,18 @@ export async function createRgbProcessor(
           pose: geometry.pose,
           basePoint,
           baseModelVersion: RGB_BASE_MODEL_VERSION,
-          webcamDirection: direction ?? undefined,
+          webcamDirection: guarded?.direction ?? undefined,
+          ...(guarded &&
+            guarded.weight > 0 &&
+            appearance.point && {
+              lidAdjustment: {
+                weight: guarded.weight,
+                rawAppearanceX: appearance.point[0],
+                rawDirectionX: direction?.[0],
+                rawAppearanceY: appearance.point[1],
+                rawDirectionY: direction?.[1],
+              },
+            }),
           webcamDirectionError: directionError,
           appearanceEmbedding: appearance.embedding ?? undefined,
           appearanceVersion: RGB_EMBEDDING_VERSION,

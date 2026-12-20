@@ -1,11 +1,16 @@
 import { getAuthBaseUrl } from "@/lib/backend-base-url"
 import { createAuthClient } from "better-auth/client"
-function getApiBaseUrl() {
-  return getAuthBaseUrl()
+
+function createClient() {
+  return createAuthClient({
+    baseURL: getAuthBaseUrl(),
+    fetchOptions: { credentials: "include" },
+  })
 }
-export const authClient = createAuthClient({
-  baseURL: getApiBaseUrl(),
-  fetchOptions: {
-    credentials: "include",
-  },
-})
+
+let client: ReturnType<typeof createClient> | undefined
+
+// Next can evaluate imports before runtime-config.js has set the backend URL.
+export function getAuthClient() {
+  return (client ??= createClient())
+}

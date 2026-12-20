@@ -24,6 +24,8 @@ export type RemoteTargetEvent = {
     | "repair"
     | "recenter"
     | "movement-check"
+    | "free-motion"
+    | "gaze-shifts"
   stageId: string
   targetId: number | null
   /** Rendered dot center normalized to the viewport, with x right and y down. */
@@ -38,13 +40,18 @@ export type RemoteCalibrationOverlayProps = {
   repairTargets?: [number, number][]
   targets?: [number, number][]
   movementAxis?: HeadCheckAxis
+  startWithVideo?: () => boolean
+  videoError?: string
   comfortableHold?: boolean
   trainingTargets?: [number, number][]
   captureViewport?: CaptureViewport
   onRestartCapture?: () => void
   collectionOptions?: TargetCollectorOptions
+  finalTargetOptions?: TargetCollectorOptions
+  completeOnFinalHold?: boolean
   fixationGuide?: RemoteFixationGuide
   autoStart?: boolean
+  targetProgressLabel?: (index: number) => string
   stageLabel?: string
   stageInstruction?: string
   welcomeInstruction?: string

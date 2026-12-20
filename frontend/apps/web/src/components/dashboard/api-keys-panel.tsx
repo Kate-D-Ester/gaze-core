@@ -23,11 +23,10 @@ export function ApiKeysPanel({
   onDeleteKey,
 }: ApiKeysPanelProps) {
   return (
-    <section className="rounded-xl border bg-card p-4 shadow-sm">
-      <h2 className="text-base font-semibold">API Keys</h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Generate per-user keys for GazeCore services. Rate limits are configured
-        server-side.
+    <section className="pb-5">
+      <p className="text-sm text-[var(--dim)]">
+        Create a key for an app that reads your live gaze coordinates. Keep each
+        key private.
       </p>
 
       <div className="mt-4 flex flex-col gap-3 sm:flex-row">
@@ -35,6 +34,7 @@ export function ApiKeysPanel({
           value={newKeyName}
           onChange={(event) => onNewKeyNameChange(event.target.value)}
           className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+          aria-label="API key name"
           placeholder="API key name"
         />
         <Button disabled={busy} onClick={onCreateKey}>
@@ -69,7 +69,7 @@ export function ApiKeysPanel({
           apiKeys.map((key) => (
             <div
               key={key.id}
-              className="flex items-center justify-between gap-3 rounded-md border p-3"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 wrap-anywhere"
             >
               <div>
                 <p className="text-sm font-medium">{getApiKeyLabel(key)}</p>
@@ -82,7 +82,7 @@ export function ApiKeysPanel({
                   </p>
                 ) : null}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <p className="font-mono text-xs text-muted-foreground">
                   {key.prefix || "gaze_"}
                 </p>

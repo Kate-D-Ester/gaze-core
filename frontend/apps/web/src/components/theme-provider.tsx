@@ -29,11 +29,49 @@ function getSystemTheme(): ResolvedTheme {
   return "light"
 }
 
-function saveTheme(storageKey: string, theme: Theme) {
+function readTheme(storageKey: string, fallback: Theme): Theme {
   try {
-    localStorage.setItem(storageKey, theme)
+    const stored = localStorage.getItem(storageKey)
+    return isTheme(stored) ? stored : fallback
   } catch {
-    // Themes still work when browser storage is unavailable.
+    return fallback
+  }
+}
+
+function createThemePreference(storageKey: string, defaultTheme: Theme) {
+  let current = readTheme(storageKey, defaultTheme)
+  const listeners = new Set<() => void>()
+  function update(next: Theme) {
+    current = next
+    for (const listener of listeners) {
+      listener()
+    }
+  }
+  function onStorage(event: StorageEvent) {
+    if (event.key === storageKey || event.key === null) {
+      update(isTheme(event.newValue) ? event.newValue : defaultTheme)
+    }
+  }
+  return {
+    snapshot: () => current,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      window.addEventListener("storage", onStorage)
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) {
+          window.removeEventListener("storage", onStorage)
+        }
+      }
+    },
+    save(next: Theme) {
+      update(next)
+      try {
+        localStorage.setItem(storageKey, next)
+      } catch {
+        return
+      }
+    },
   }
 }
 
@@ -44,33 +82,25 @@ export function ThemeProvider({
   storageKey = "gazecore-theme",
   ...props
 }: ThemeProviderProps) {
-  const [preferredTheme, setThemeState] = React.useState<Theme>(defaultTheme)
+  const preference = React.useMemo(
+    () => createThemePreference(storageKey, defaultTheme),
+    [defaultTheme, storageKey]
+  )
+  const preferredTheme = React.useSyncExternalStore(
+    preference.subscribe,
+    preference.snapshot,
+    () => defaultTheme
+  )
   const theme = forcedTheme ?? preferredTheme
-
-  React.useEffect(() => {
-    try {
-      const storedTheme = localStorage.getItem(storageKey)
-      // Read storage after hydration and cancel if the provider's key changes.
-      if (isTheme(storedTheme)) {
-        const frame = window.requestAnimationFrame(() =>
-          setThemeState(storedTheme)
-        )
-        return () => window.cancelAnimationFrame(frame)
-      }
-    } catch {
-      // Keep the default when storage is disabled.
-    }
-  }, [storageKey])
 
   const setTheme = React.useCallback(
     (nextTheme: Theme) => {
       if (forcedTheme) {
         return
       }
-      saveTheme(storageKey, nextTheme)
-      setThemeState(nextTheme)
+      preference.save(nextTheme)
     },
-    [forcedTheme, storageKey]
+    [forcedTheme, preference]
   )
 
   const applyTheme = React.useCallback((nextTheme: Theme) => {
@@ -98,27 +128,6 @@ export function ThemeProvider({
       mediaQuery.removeEventListener("change", handleChange)
     }
   }, [theme, applyTheme])
-
-  React.useEffect(() => {
-    const handleStorageChange = (event: StorageEvent) => {
-      if (event.key !== storageKey) {
-        return
-      }
-
-      if (isTheme(event.newValue)) {
-        setThemeState(event.newValue)
-        return
-      }
-
-      setThemeState(defaultTheme)
-    }
-
-    window.addEventListener("storage", handleStorageChange)
-
-    return () => {
-      window.removeEventListener("storage", handleStorageChange)
-    }
-  }, [defaultTheme, storageKey])
 
   const value = React.useMemo(
     () => ({

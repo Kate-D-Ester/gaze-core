@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Button } from "@workspace/ui/components/button"
-import { authClient } from "@/lib/auth-client"
+import { getAuthClient } from "@/lib/auth-client"
 import { getBackendBaseUrl } from "@/lib/backend-base-url"
 import { clearLegacySignInCredentials } from "@/lib/legacy-sign-in-cleanup"
 import type {
@@ -53,7 +53,7 @@ export function VerifyEmailPage() {
           )
           return
         }
-        const session = await authClient.getSession()
+        const session = await getAuthClient().getSession()
         if (!active) {
           return
         }

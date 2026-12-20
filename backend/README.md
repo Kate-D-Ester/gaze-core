@@ -1,6 +1,6 @@
 # GazeCore auth service
 
-The backend currently provides Better Auth, API-key management, CORS, email verification, health checks, and auth OpenAPI documentation. Eye tracking runs in the browser on `/trial`; this service does not receive camera frames or tracking results.
+The service provides Better Auth, API keys, email verification and optional Remote webcam prediction. The public trial processes gaze locally by default. Preview can send numeric measurements over an authenticated socket. Video stays on-device.
 
 ## Configure
 
@@ -32,3 +32,16 @@ bun test
 bun run typecheck
 bun run build
 ```
+
+## Webcam Preview
+
+POST /api/tracking/ticket accepts a session cookie, signed session bearer or
+dashboard API key. Send the resulting one-use ticket as the first message to
+/api/tracking/stream within 15 seconds. The in-memory socket expires after 15
+minutes. A revoked key cannot obtain another ticket. Existing connections
+remain usable until they close or expire. Keep HTTP and WebSocket traffic on
+the same instance. Use HTTPS and WSS outside loopback.
+
+Build the image from the repository root with
+`docker build -f backend/Dockerfile .`. The backend bundles calibration math
+from the exact same source revision as the Remote UI.

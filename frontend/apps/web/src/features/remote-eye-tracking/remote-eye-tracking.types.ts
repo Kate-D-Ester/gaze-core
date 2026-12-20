@@ -1,5 +1,11 @@
-import type { RemoteHeadCorrection } from "./head-motion-calibration.types"
-import type { ValidationTargetMetrics } from "../tracking-calibration/validation-metrics.types"
+import type {
+  RemoteHeadCorrection,
+  WebcamDrift,
+} from "./head-motion-calibration.types"
+import type {
+  ValidationAccuracy,
+  ValidationTargetMetrics,
+} from "../tracking-calibration/validation-metrics.types"
 import type { RemoteTrackingVectors } from "./tracking-vectors.types"
 import type { RgbIrisRefinement } from "./rgb-iris-refinement.types"
 import type {
@@ -42,6 +48,20 @@ export function isRgbMode(mode: unknown): mode is "webcam" | "mobile" {
   return mode === "webcam" || mode === "mobile"
 }
 export type Point = [number, number]
+export type DesktopFrame = {
+  left: number
+  top: number
+  width: number
+  height: number
+  ratio: number
+  screenWidth: number
+  screenHeight: number
+}
+export type ViewportProjection = {
+  scale: Point
+  shift: Point
+  changed: boolean
+}
 export type Rect = { x: number; y: number; width: number; height: number }
 
 /** Position and apparent scale are normalized image values, not metric camera coordinates. */
@@ -56,6 +76,8 @@ export type HeadPose = {
 }
 export type WebcamHeadAngles = Record<"yaw" | "pitch" | "roll", number>
 export type RemoteProcessingTiming = {
+  inputFps?: number
+  waitMs?: number
   captureMs?: number
   endToEndMs?: number
   landmarksMs?: number
@@ -76,7 +98,12 @@ export type RemoteObservation = {
   feature: number[] | null
   quality: number
   reason: string | null
-  eyes: { center: Point; radius: number; reticleRadius?: number }[]
+  eyes: {
+    center: Point
+    radius: number
+    reticleRadius?: number
+    apertureRatio?: number
+  }[]
   /** Measured IR eye crops and reflections for setup feedback. */
   eyeRegions?: Rect[]
   glints?: Point[]
@@ -86,6 +113,14 @@ export type RemoteObservation = {
   baseModelVersion?: string
   /** Model-relative gaze slopes for screen fitting. These are not metric rays. */
   webcamDirection?: Point
+  singleRgbEye?: "leftEye" | "rightEye"
+  lidAdjustment?: {
+    weight: number
+    rawAppearanceX?: number
+    rawDirectionX?: number
+    rawAppearanceY: number
+    rawDirectionY?: number
+  }
   webcamDirectionError?: string
   appearanceEmbedding?: number[]
   appearanceVersion?: string
@@ -119,7 +154,7 @@ export interface RemoteProcessor {
   dispose(): void
 }
 export type RemoteRequest =
-  | { type: "init"; mode: RemoteMode }
+  | { type: "init"; mode: RemoteMode; preferCpu?: boolean }
   | {
       type: "frame"
       frame: ImageBitmap
@@ -136,6 +171,10 @@ export type CalibrationSample = {
   observation: RemoteObservation
   target: Point
   targetId: number
+}
+export type WebcamPredictionFrame = {
+  observation: RemoteObservation
+  point: Point
 }
 export type PersonalizedInputKind =
   | "appearance"
@@ -157,6 +196,8 @@ export type WebcamFixation = {
   spread: number
 }
 export type RemoteCalibration = {
+  webcamDrift?: WebcamDrift
+  webcamTurnGain?: number
   sphereModel?: IrSphereModel
   inputKind?: "base-point" | PersonalizedInputKind
   representationVersion?: string
@@ -164,6 +205,13 @@ export type RemoteCalibration = {
   headCorrection?: RemoteHeadCorrection
   motionFit?: RemoteMotionFit
   webcamGeometry?: WebcamReadout & { version: "webcam-geometry-v1" }
+  webcamPitch?: [intercept: number, slope: number]
+  webcamSingleEye?: Partial<
+    Record<
+      "leftEye" | "rightEye",
+      WebcamReadout & { version: "webcam-geometry-v1" }
+    >
+  >
   webcamFixations?: WebcamFixation[]
   webcamDirection?: WebcamReadout & { version: typeof WEBCAM_DIRECTION_VERSION }
   baseModelVersion?: string
@@ -186,6 +234,7 @@ export type RemotePoseSupport = Pick<
 >
 export type RemotePoseSupportScope = "calibration" | "validation"
 export type ValidationResult = {
+  displayed?: ValidationAccuracy | null
   meanPixels: number
   rmsPixels: number
   p95Pixels: number

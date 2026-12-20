@@ -1,3 +1,4 @@
+import { preview as currentPreview } from "../remote-eye-tracking/preview"
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { Download, Square, Video } from "lucide-react"
 import { EyeButtonStyles } from "../tracking-ui/control-styles"
@@ -35,6 +36,8 @@ export function ScreenRecordingControls({
   useEffect(() => {
     sourceRef.current = getSource
   }, [getSource])
+  const accountId =
+    historyKind === "remote" ? currentPreview()?.account?.id : undefined
   const screenCanvas = useRef<HTMLCanvasElement | null>(null)
   const [error, setError] = useState("")
   const [clock, setClock] = useState(0)
@@ -54,10 +57,15 @@ export function ScreenRecordingControls({
   }, [enabled, recorder])
   useEffect(
     () => () => {
-      void preserveActiveHeatmap(recorder, historyKind).catch(() => undefined)
+      void preserveActiveHeatmap(
+        recorder,
+        historyKind,
+        undefined,
+        accountId
+      ).catch(() => undefined)
       recorder.dispose()
     },
-    [recorder, historyKind]
+    [recorder, historyKind, accountId]
   )
   useEffect(
     () => () => {

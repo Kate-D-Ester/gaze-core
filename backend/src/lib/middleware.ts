@@ -1,39 +1,19 @@
 import { Elysia } from "elysia";
 import { cors } from "@elysiajs/cors";
-import { sql } from "drizzle-orm";
 import { auth } from "./auth";
-import { AUTH_MESSAGES } from "./auth-messages";
 import { validateEmailDomain } from "./email-validator";
-import { db } from "@/db";
-import { user } from "@/db/schema";
-import type { EmailRequestBody, MiddlewareErrorResponse, UserIdLookupResult } from "./middleware.types";
-import { getFrontendOrigins } from "./frontend-origins";
+import type { EmailRequestBody } from "./middleware.types";
+import { clientOrigins } from "./frontend-origins";
 
-async function getNormalizedEmailFromRequest(request: Request): Promise<string | null> {
-  const body = (await request.clone().json()) as EmailRequestBody
+async function getNormalizedEmailFromRequest(
+  request: Request,
+): Promise<string | null> {
+  const body = (await request.clone().json()) as EmailRequestBody;
   if (!body.email) {
-    return null
+    return null;
   }
 
-  return body.email.trim().toLowerCase()
-}
-
-async function findUserByEmail(email: string): Promise<UserIdLookupResult | null> {
-  const existingUsers = await db
-    .select({ id: user.id })
-    .from(user)
-    .where(sql`lower(${user.email}) = ${email}`)
-    .limit(1)
-
-  return existingUsers[0] ?? null
-}
-
-function serviceUnavailableResponse(): MiddlewareErrorResponse {
-  return {
-    error: {
-      message: AUTH_MESSAGES.serviceUnavailable,
-    },
-  }
+  return body.email.trim().toLowerCase();
 }
 
 /**
@@ -48,72 +28,30 @@ export const createAuthPlugin = () =>
   new Elysia({ name: "better-auth-plugin" })
     .use(
       cors({
-        origin: getFrontendOrigins(),
+        origin: clientOrigins(),
         credentials: true,
         methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allowedHeaders: ["Content-Type", "Authorization"],
-      })
+        exposeHeaders: ["set-auth-token"],
+      }),
     )
     .onBeforeHandle(async ({ request, path, set }) => {
       // Validate email domain on sign-up requests
       if (request.method === "POST" && path === "/api/auth/sign-up/email") {
         try {
-          const normalizedEmail = await getNormalizedEmailFromRequest(request)
+          const normalizedEmail = await getNormalizedEmailFromRequest(request);
 
           if (normalizedEmail) {
-            const domainError = await validateEmailDomain(normalizedEmail)
+            const domainError = await validateEmailDomain(normalizedEmail);
             if (domainError) {
-              set.status = 400
-              return { error: { message: domainError } }
-            }
-
-            try {
-              const existingUser = await findUserByEmail(normalizedEmail)
-              if (existingUser) {
-                set.status = 409
-                return {
-                  error: {
-                    message: AUTH_MESSAGES.emailAlreadyRegistered,
-                  },
-                }
-              }
-            } catch (dbError) {
-              console.error("❌ DB error during sign-up email existence check:", dbError)
-              set.status = 503
-              return serviceUnavailableResponse()
+              set.status = 400;
+              return { error: { message: domainError } };
             }
           }
-        } catch (error) {
-          // If body parsing fails, let Better Auth handle it
-          console.error("❌ Error validating email domain:", error)
-        }
-      }
-
-      // Return explicit not-found message before password validation on sign-in.
-      if (request.method === "POST" && path === "/api/auth/sign-in/email") {
-        try {
-          const normalizedEmail = await getNormalizedEmailFromRequest(request)
-
-          if (normalizedEmail) {
-            try {
-              const existingUser = await findUserByEmail(normalizedEmail)
-              if (!existingUser) {
-                set.status = 404
-                return {
-                  error: {
-                    message: AUTH_MESSAGES.userDoesNotExist,
-                  },
-                }
-              }
-            } catch (dbError) {
-              console.error("❌ DB error during sign-in user existence check:", dbError)
-              set.status = 503
-              return serviceUnavailableResponse()
-            }
-          }
-        } catch (error) {
-          // If body parsing fails, let Better Auth handle it.
-          console.error("❌ Error checking sign-in user existence:", error)
+        } catch {
+          // Reject malformed requests without logging account identifiers.
+          set.status = 400;
+          return { error: { message: "Invalid sign-up request." } };
         }
       }
     })

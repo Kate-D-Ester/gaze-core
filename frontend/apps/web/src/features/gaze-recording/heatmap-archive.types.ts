@@ -20,3 +20,5 @@ export type HeatmapArchiveSummary = Pick<
 >
 
 export type SceneVideoMetadata = { scene?: { offsetMs?: unknown } }
+
+export type DeleteListener = (ids: string[], accountId?: string) => void

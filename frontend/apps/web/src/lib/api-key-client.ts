@@ -4,9 +4,9 @@ import type {
   CreateApiKeyResponse,
   DeleteApiKeyResponse,
 } from "./api-key-client.types"
-const authApiUrl = getAuthBaseUrl()
+
 export async function listApiKeys() {
-  const response = await fetch(`${authApiUrl}/api-key/list`, {
+  const response = await fetch(`${getAuthBaseUrl()}/api-key/list`, {
     method: "GET",
     credentials: "include",
   })
@@ -20,7 +20,7 @@ export async function listApiKeys() {
   return data.apiKeys ?? []
 }
 export async function createApiKey(name: string) {
-  const response = await fetch(`${authApiUrl}/api-key/create`, {
+  const response = await fetch(`${getAuthBaseUrl()}/api-key/create`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -29,7 +29,7 @@ export async function createApiKey(name: string) {
     body: JSON.stringify({
       name,
       metadata: {
-        services: ["screen_tracking"],
+        services: ["webcam_tracking"],
         tier: "dev",
       },
     }),
@@ -41,7 +41,7 @@ export async function createApiKey(name: string) {
   return data.key ?? ""
 }
 export async function deleteApiKey(keyId: string) {
-  const response = await fetch(`${authApiUrl}/api-key/delete`, {
+  const response = await fetch(`${getAuthBaseUrl()}/api-key/delete`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

@@ -1,0 +1,7 @@
+**
+!backend/package.json
+!backend/bun.lock
+!backend/tsconfig.json
+!backend/drizzle.config.ts
+!backend/src/**
+!frontend/apps/web/src/**

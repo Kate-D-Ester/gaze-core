@@ -27,6 +27,15 @@ export type MotionFitScore = {
   standardError: number
 }
 
+export type MotionEvidence = Pick<
+  RemoteMotionFit,
+  | "version"
+  | "baselineMotionRms"
+  | "observedAxes"
+  | "sampleCount"
+  | "durationMs"
+>
+
 export type MotionFitReadings = {
   baseline: RemoteCalibration
   grid: CalibrationSample[]
@@ -34,7 +43,6 @@ export type MotionFitReadings = {
   kind: PersonalizedInputKind | null
   baselineLocations: Map<string, number>
   baselineBlocks: number[]
-  observedAxes: number[]
-  durationMs: number
+  evidence: MotionEvidence
   sourceVersion: string
 }

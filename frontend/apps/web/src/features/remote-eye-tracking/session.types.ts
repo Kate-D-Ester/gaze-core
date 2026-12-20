@@ -1,6 +1,10 @@
 import type { RemoteObservation } from "./remote-eye-tracking.types"
 
-export type RemoteFrameTiming = { timestamp: number; captureMs: number }
+export type RemoteFrameTiming = {
+  timestamp: number
+  captureMs: number
+  waitMs?: number
+}
 
 export type SessionState = {
   status: "idle" | "loading" | "ready" | "error"
@@ -18,6 +22,7 @@ export type SessionState = {
   /** Actual selected hardware identity; local preferences only, never diagnostics. */
   cameraDeviceId?: string
   cameraTrack?: MediaStreamTrack
+  resumePreview?: () => Promise<void>
   sourceName: string
 }
 
@@ -34,3 +39,5 @@ export type SessionEnvironment = {
   createObjectURL?: (file: File) => string
   revokeObjectURL?: (url: string) => void
 }
+
+export type FrameResult = { time: number; frame: number }

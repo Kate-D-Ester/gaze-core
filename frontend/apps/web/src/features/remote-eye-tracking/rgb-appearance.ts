@@ -78,7 +78,13 @@ export async function runRgbAppearanceReadout(
     return tf.concat(tensors, 1)
   })
   try {
-    const values = await output.data()
+    // WKWebView can throttle the timers used to poll WebGL fences. Only
+    // block the dedicated macOS worker, never the UI, for this small read.
+    const workerReadback =
+      typeof document === "undefined" &&
+      globalThis.location?.protocol === "tauri:" &&
+      tf.getBackend() === "webgl"
+    const values = workerReadback ? output.dataSync() : await output.data()
     const point = modelPredictionToScreen(values.slice(0, 2))
     let embedding: number[] | null = null
     if (values.length === RGB_EMBEDDING_SIZE + 2) {

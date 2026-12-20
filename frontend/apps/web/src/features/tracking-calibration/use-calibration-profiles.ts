@@ -1,8 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 import { screenProfileModel } from "../eye-tracking/calibration-profile-adapter"
 import {
   checkCalibrationCompatibility,
-  deleteCalibrationProfile,
+  profileSetupDescription,
+  deleteCalibrationProfiles,
   readCalibrationProfiles,
   saveCalibrationProfile,
   selectCalibrationProfile,
@@ -17,7 +24,8 @@ import type { CalibrationProfile } from "./calibration-profiles.types"
 export function useSavedCalibration(
   options: UseSavedCalibrationOptions
 ): ProfileControlsController {
-  const [library, setLibrary] = useState(readCalibrationProfiles)
+  const { storage } = options
+  const [library, setLibrary] = useState(() => readCalibrationProfiles(storage))
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [error, setError] = useState("")
   const [message, setMessage] = useState("")
@@ -26,56 +34,67 @@ export function useSavedCalibration(
     callbacks.current = options
   }, [options])
   const restoredContext = useRef("")
-  const [selectedModel, setSelectedModel] = useState<object | null>(null)
-  const [previousModel, setPreviousModel] = useState<object | null>(null)
+  const [selectionModel, setSelectionModel] = useState<object | null>(
+    options.payload?.model ?? null
+  )
   const modelContext = useRef<ModelContextBinding | null>(null)
   const { context, payload, ready, disabled } = options
+  const currentModel = payload?.model ?? null
+  if (selectionModel !== currentModel) {
+    setSelectionModel(currentModel)
+    setSelectedId(null)
+    setMessage("")
+    setError("")
+  }
   const contextKey = JSON.stringify(context)
   const canLoad = ready && !!context && !disabled
   const canSave = canLoad && !!payload
   const profiles = library.profiles.filter(
     (profile) => profile.context.tracker === context?.tracker
   )
-  function load(id: string): void {
-    const current = callbacks.current
-    if (!current.context || !current.ready || current.disabled) {
-      return
-    }
-    try {
-      const profile = readCalibrationProfiles().profiles.find(
-        (item) => item.id === id
-      )
-      if (!profile) {
-        throw new Error("This profile is no longer available.")
+  const load = useCallback(
+    (id: string): void => {
+      const current = callbacks.current
+      if (!current.context || !current.ready || current.disabled) {
+        return
       }
-      const compatibility = checkCalibrationCompatibility(
-        profile.context,
-        current.context
-      )
-      if (!compatibility.compatible) {
-        throw new Error(compatibility.reason)
+      try {
+        const profile = readCalibrationProfiles(storage).profiles.find(
+          (item) => item.id === id
+        )
+        if (!profile) {
+          throw new Error("This profile is no longer available.")
+        }
+        const compatibility = checkCalibrationCompatibility(
+          profile.context,
+          current.context
+        )
+        if (!compatibility.compatible) {
+          throw new Error(compatibility.reason)
+        }
+        const issue = current.loadIssue?.(profile.payload)
+        if (issue) {
+          throw new Error(issue)
+        }
+        const selectedLibrary = selectCalibrationProfile(profile.id, storage)
+        current.onLoaded(
+          profile.payload,
+          profile.offset,
+          profile.alignment ?? null
+        )
+        setSelectionModel(profile.payload.model)
+        setSelectedId(profile.id)
+        setLibrary(selectedLibrary)
+        setMessage(compatibility.reason)
+        setError("")
+      } catch (cause) {
+        setError(
+          cause instanceof Error ? cause.message : "Could not load profile."
+        )
       }
-      const issue = current.loadIssue?.(profile.payload)
-      if (issue) {
-        throw new Error(issue)
-      }
-      const selectedLibrary = selectCalibrationProfile(profile.id)
-      current.onLoaded(
-        profile.payload,
-        profile.offset,
-        profile.alignment ?? null
-      )
-      setSelectedModel(profile.payload.model)
-      setSelectedId(profile.id)
-      setLibrary(selectedLibrary)
-      setMessage(compatibility.reason)
-      setError("")
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not load profile."
-      )
-    }
-  }
+    },
+    [storage]
+  )
   useEffect(() => {
     if (!ready && !payload) {
       restoredContext.current = ""
@@ -129,17 +148,7 @@ export function useSavedCalibration(
         compatible.at(-1)!
       setMessage(current.loadIssue?.(previous.payload) ?? "")
     }
-  }, [canLoad, contextKey, library])
-  const currentModel = payload?.model ?? null
-  if (previousModel !== currentModel) {
-    setPreviousModel(currentModel)
-    if (selectedModel !== currentModel && (currentModel || selectedId)) {
-      setSelectedId(null)
-      setMessage("")
-      setError("")
-      setSelectedModel(null)
-    }
-  }
+  }, [canLoad, contextKey, library, load])
   function save(name: string, profileId?: string): boolean {
     if (!canSave || !payload || !context) {
       return false
@@ -158,10 +167,9 @@ export function useSavedCalibration(
         offset: options.offset,
         alignment: options.alignment ?? null,
       }
-      saveCalibrationProfile(profile)
-      setSelectedModel(payload.model)
+      saveCalibrationProfile(profile, storage)
       setSelectedId(profile.id)
-      setLibrary(readCalibrationProfiles())
+      setLibrary(readCalibrationProfiles(storage))
       setError("")
       setMessage("Saved on this device")
       return true
@@ -172,16 +180,27 @@ export function useSavedCalibration(
       return false
     }
   }
+  function removeMany(ids: string[]) {
+    if (disabled) {
+      throw new Error("Finish tracking setup first.")
+    }
+    deleteCalibrationProfiles(ids, storage)
+    setLibrary(readCalibrationProfiles(storage))
+    if (selectedId && ids.includes(selectedId)) {
+      setSelectedId(null)
+    }
+    setMessage(
+      (ids.length === 1 ? "Profile removed" : "Profiles removed") +
+        " · current calibration kept"
+    )
+    setError("")
+  }
   function remove(): void {
     if (disabled || !selectedId) {
       return
     }
     try {
-      deleteCalibrationProfile(selectedId)
-      setLibrary(readCalibrationProfiles())
-      setSelectedId(null)
-      setMessage("Profile removed · current calibration kept")
-      setError("")
+      removeMany([selectedId])
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Could not delete profile."
@@ -189,7 +208,13 @@ export function useSavedCalibration(
     }
   }
   return {
-    profiles,
+    profiles: storage
+      ? profiles.map(({ id, name, context }) => ({
+          id,
+          name,
+          description: profileSetupDescription(context),
+        }))
+      : profiles,
     selectedId,
     error,
     message,
@@ -199,6 +224,7 @@ export function useSavedCalibration(
     load,
     save,
     clearError: () => setError(""),
+    removeMany,
     remove,
   }
 }

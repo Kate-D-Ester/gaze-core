@@ -265,6 +265,51 @@ describe("RGB observations", () => {
     ).toBe(true)
 
     const partialBlink = structuredClone(downward)
+    // During a genuine downward glance, the iris moves with the narrowing
+    // opening. Lid motion alone above still rejects the closing frame.
+    const glancing = structuredClone(downward)
+    for (let index = 473; index < 478; index++)
+      glancing.faceLandmarks[0][index].y += 0.0035
+    const glanceHistory: RgbEyelidHistory = []
+    inspectRgbFace(face(0.4), 640, 480, {
+      eyelidHistory: glanceHistory,
+      timestamp: 1000,
+    })
+    const singleEyeShift = inspectRgbFace(glancing, 640, 480, {
+      eyelidHistory: glanceHistory,
+      timestamp: 1033,
+    })
+    expect(singleEyeShift).toMatchObject({ valid: false, reason: "blink" })
+    for (const [right, left] of [
+      [158, 385],
+      [159, 386],
+      [160, 387],
+      [153, 380],
+      [145, 374],
+      [144, 373],
+    ]) {
+      glancing.faceLandmarks[0][right] = {
+        ...glancing.faceLandmarks[0][left],
+        x: glancing.faceLandmarks[0][left].x - 0.22,
+      }
+    }
+    for (let index = 468; index < 473; index++)
+      glancing.faceLandmarks[0][index].y += 0.0035
+    const bothHistory: RgbEyelidHistory = []
+    inspectRgbFace(face(0.4), 640, 480, {
+      eyelidHistory: bothHistory,
+      timestamp: 1000,
+    })
+    glancing.faceBlendshapes[0].categories.push(
+      { categoryName: "eyeBlinkRight", score: 0.71 },
+      { categoryName: "eyeLookDownRight", score: 0.67 }
+    )
+    const glance = inspectRgbFace(glancing, 640, 480, {
+      eyelidHistory: bothHistory,
+      timestamp: 1033,
+    })
+    expect(glance.valid).toBe(true)
+    if (glance.valid) expect(glance.eyes[1].apertureRatio).toBeGreaterThan(0)
     for (const index of [385, 386, 387, 380, 374, 373]) {
       const lid = partialBlink.faceLandmarks[0][index]
       lid.y = 0.42 + 0.81 * (lid.y - 0.42)
@@ -284,6 +329,104 @@ describe("RGB observations", () => {
       valid: false,
       reason: "blink",
     })
+  })
+
+  test("declines a predicted iris beyond an eye corner and resumes on the next visible frame", () => {
+    const turned = face(0.45)
+    for (let index = 473; index < 478; index++)
+      turned.faceLandmarks[0][index].x += 0.06
+    expect(inspectRgbFace(turned, 640, 480)).toMatchObject({
+      valid: false,
+      reason: "eye-obscured",
+    })
+    expect(inspectRgbFace(face(0.45), 640, 480).valid).toBe(true)
+    const hidden = face(0.5)
+    const lm = hidden.faceLandmarks[0]
+    lm[362].x = 0.59
+    lm[263].x = 0.63
+    for (const index of [385, 386, 387]) lm[index].y = 0.398
+    for (const index of [380, 374, 373]) lm[index].y = 0.415
+    expect(inspectRgbFace(hidden, 640, 480)).toMatchObject({
+      valid: false,
+      reason: "eye-obscured",
+    })
+  })
+
+  test("separates fresh single-eye visibility from binocular closure", () => {
+    const turned = face(0.45)
+    const both = inspectRgbFace(turned, 640, 480, { trackVisibleEyes: true })
+    expect(both).toMatchObject({ valid: true, visibleEyes: [true, true] })
+    for (const index of [473, 474, 475, 476, 477])
+      turned.faceLandmarks[0][index].x += 0.06
+    const one = inspectRgbFace(turned, 640, 480, { trackVisibleEyes: true })
+    expect(one).toMatchObject({ valid: true, visibleEyes: [true, false] })
+    const closed = face()
+    for (const index of [
+      158, 159, 160, 144, 145, 153, 385, 386, 387, 373, 374, 380,
+    ])
+      closed.faceLandmarks[0][index].y = 0.42
+    expect(
+      inspectRgbFace(closed, 640, 480, { trackVisibleEyes: true })
+    ).toMatchObject({ valid: false, reason: "blink" })
+    const history: RgbEyelidHistory = []
+    function lidOpening(halfHeight: number) {
+      const frame = face()
+      const points = frame.faceLandmarks[0]
+      for (const [indices, x] of [
+        [[158, 159, 160, 153, 145, 144], 0.39],
+        [[385, 386, 387, 380, 374, 373], 0.61],
+      ] as const) {
+        for (const [i, index] of indices.entries())
+          points[index] = {
+            x: x + ((i % 3) - 1) * 0.02,
+            y: 0.42 + (i < 3 ? -halfHeight : halfHeight),
+            z: 0,
+          }
+      }
+      return frame
+    }
+    expect(
+      inspectRgbFace(lidOpening(0.015), 640, 480, {
+        trackVisibleEyes: true,
+        eyelidHistory: history,
+        timestamp: 1000,
+      }).valid
+    ).toBe(true)
+    expect(
+      inspectRgbFace(lidOpening(0.007), 640, 480, {
+        trackVisibleEyes: true,
+        eyelidHistory: history,
+        timestamp: 1033,
+      })
+    ).toMatchObject({ valid: false, reason: "blink" })
+    const turnedHistory: RgbEyelidHistory = []
+    const narrowed = lidOpening(0.015)
+    narrowed.facialTransformationMatrixes =
+      face(0.45).facialTransformationMatrixes
+    inspectRgbFace(narrowed, 640, 480, {
+      trackVisibleEyes: true,
+      eyelidHistory: turnedHistory,
+      timestamp: 1000,
+    })
+    for (const index of [385, 386, 387, 373, 374, 380])
+      narrowed.faceLandmarks[0][index].y = 0.42
+    narrowed.faceBlendshapes = [
+      { categories: [{ categoryName: "eyeBlinkLeft", score: 0.8 }] },
+    ]
+    expect(
+      inspectRgbFace(narrowed, 640, 480, {
+        trackVisibleEyes: true,
+        eyelidHistory: turnedHistory,
+        timestamp: 1200,
+      })
+    ).toMatchObject({ valid: false, reason: "blink" })
+    expect(
+      inspectRgbFace(narrowed, 640, 480, {
+        trackVisibleEyes: true,
+        eyelidHistory: turnedHistory,
+        timestamp: 1800,
+      })
+    ).toMatchObject({ valid: true, visibleEyes: [true, false] })
   })
 
   test("rejects eyes too small to feed the appearance model", () => {

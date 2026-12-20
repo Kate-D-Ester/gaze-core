@@ -1,5 +1,7 @@
+import { fitSize } from "./bubble-size"
+import { BubbleAnimator } from "./bubble-motion"
 import { GazeCorrectionLayer } from "../gaze-correction/gaze-correction-layer"
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useMemo, useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
   getGazeBubbleMaxDiameter,
   getGazeCursorPlacement,
@@ -110,9 +112,11 @@ export function drawGazeBubbleOverlay(
 }
 
 export function GazeBubbleOverlay({
+  motion,
   point,
   timestamp,
   errorRadiusPx = null,
+  size,
   showUncertainty = true,
   verified = false,
   resetKey,
@@ -167,7 +171,8 @@ export function GazeBubbleOverlay({
       window.removeEventListener("resize", measure)
     }
   }, [fixed, imageWidth, imageHeight])
-  const bubble = useGazeBubble({
+  const reading = useGazeBubble({
+    motion,
     point,
     timestamp,
     view,
@@ -180,6 +185,17 @@ export function GazeBubbleOverlay({
     offset,
     maxAgeMs,
   })
+  const visual = size && view ? fitSize(size, view.width, view.height) : null
+  const diameter = visual?.diameter
+  const bubble = useMemo(
+    () =>
+      diameter !== undefined && reading
+        ? { ...reading, radiusPx: diameter / 2 }
+        : reading,
+    [diameter, reading]
+  )
+  const maxScale =
+    visual && visual.diameter > 0 ? visual.maximum / visual.diameter : Infinity
   useLayoutEffect(() => {
     if (!snapshotRef) {
       return
@@ -191,7 +207,7 @@ export function GazeBubbleOverlay({
     }
   }, [bubble, view, snapshotRef, showUncertainty])
   const maxDiameter = view
-    ? getGazeBubbleMaxDiameter(view.width, view.height)
+    ? (visual?.maximum ?? getGazeBubbleMaxDiameter(view.width, view.height))
     : 0
   let status = ""
   if (bubble?.limited) {
@@ -207,6 +223,39 @@ export function GazeBubbleOverlay({
     bubble && view
       ? getGazeCursorPlacement(bubble, view.width, view.height)
       : null
+  const marker = useRef<HTMLDivElement>(null)
+  const target = useRef({ x: 0, y: 0 })
+  const animator = useRef<BubbleAnimator | null>(null)
+  const x = placement?.point[0]
+  const y = placement?.point[1]
+  useLayoutEffect(() => {
+    if (profile !== "remote-webcam" || !view) {
+      return
+    }
+    const renderer = new BubbleAnimator((left, top, transform) => {
+      const node = marker.current
+      if (!node) {
+        return
+      }
+      // Keep the calibrated position in percentages for correction and resize.
+      const dx = left - target.current.x
+      const dy = top - target.current.y
+      node.style.transform = `translate3d(${dx}px,${dy}px,0) translate(-50%,-50%) ${transform}`
+    })
+    animator.current = renderer
+    return () => {
+      renderer.clear()
+      animator.current = null
+    }
+  }, [profile, view, resetKey, trackingEpoch])
+  useLayoutEffect(() => {
+    if (view && x !== undefined && y !== undefined) {
+      target.current = { x: view.width * x, y: view.height * y }
+      animator.current?.move(target.current.x, target.current.y, maxScale)
+    } else {
+      animator.current?.clear()
+    }
+  }, [view, x, y, maxScale, profile, resetKey, trackingEpoch])
   const drawUncertainty = showUncertainty && !placement?.edge
   if (indicator) {
     status = [placement?.edge ? OUTSIDE_STATUS : RAW_OUTSIDE_STATUS, status]
@@ -218,8 +267,15 @@ export function GazeBubbleOverlay({
   const rawY =
     bubble && view ? (bubble.rawPoint[1] - bubble.center[1]) * view.height : 0
   const rawInside =
-    drawUncertainty && bubble && Math.hypot(rawX, rawY) + 1.5 <= bubble.radiusPx
+    profile !== "remote-webcam" &&
+    drawUncertainty &&
+    bubble &&
+    Math.hypot(rawX, rawY) + 1.5 <= bubble.radiusPx
   const radius = drawUncertainty ? (bubble?.radiusPx ?? 0) : CURSOR_RADIUS_PX
+  const transition =
+    profile === "remote-webcam"
+      ? ""
+      : `motion-safe:transition-[left,top,width,height] motion-safe:ease-out ${stabilize ? "motion-safe:duration-100" : "motion-safe:duration-50"}`
   return (
     <div
       ref={container}
@@ -246,7 +302,8 @@ export function GazeBubbleOverlay({
         >
           {placement && (
             <div
-              className={`gaze-bubble motion-safe:transition-[left,top,width,height] motion-safe:ease-out ${stabilize ? "motion-safe:duration-100" : "motion-safe:duration-50"} ${markerClassName}`}
+              ref={marker}
+              className={`gaze-bubble ${transition} ${markerClassName}`}
               aria-hidden="true"
               data-limited={bubble.limited}
               data-motion={bubble.motion}

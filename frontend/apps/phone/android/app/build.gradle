@@ -1,0 +1,28 @@
+buildscript {repositories {google(); mavenCentral()}; dependencies {classpath "com.android.tools.build:gradle:9.2.1"}}
+apply plugin: "com.android.application"
+def origin = { name, port ->
+    def value = System.getenv(name)
+    if (!value) return "http://localhost:" + port
+    if (!(value ==~ /https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?/)) {
+        throw new GradleException(name + " must be a bare HTTPS origin")
+    }
+    return value
+}
+android {
+    buildFeatures { buildConfig true }
+    namespace "app.gazecore.preview"
+    compileSdk 36
+    defaultConfig {
+        buildConfigField 'String', 'APP_ORIGIN', '"' + origin('GAZECORE_MOBILE_ORIGIN',4081) + '"'
+        buildConfigField 'String', 'SITE_ORIGIN', '"' + origin('VITE_SITE_URL',4078) + '"'
+        applicationId "app.gazecore.preview"
+        minSdk 29
+        targetSdk 36
+        versionCode 11
+        versionName "0.1.11"
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

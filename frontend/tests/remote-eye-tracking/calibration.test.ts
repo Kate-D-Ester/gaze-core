@@ -197,6 +197,20 @@ test("joint pose coverage remains false for unseen combinations while valid gaze
   expect(predicted[1]).toBeCloseTo(input[1]!.target[1], 2)
 })
 
+test("RGB validation scores raw error separately from the stabilized cursor", () => {
+  const fitted = fitRemoteCalibration("webcam", samples())!
+  const readings = Array.from({ length: 40 }, (_, index) => ({
+    target: [0.5, 0.5] as Point,
+    targetId: 0,
+    observation: observation([index % 2 ? 0.52 : 0.48, 0.5], 0, 0, index * 50),
+  }))
+  const result = evaluateRemoteValidation(fitted, readings, 1000, 500)!
+  expect(result.rmsPixels).toBeCloseTo(20, 0)
+  expect(result.jitterPixels).toBeCloseTo(20, 0)
+  expect(result.displayed?.sampleCount).toBe(result.sampleCount)
+  expect(result.displayed?.jitterPixels).toBeLessThan(6)
+})
+
 test("validation measures the adjusted gaze without modifying calibration samples", () => {
   const fitted = fitRemoteCalibration("webcam", samples())!
   const sample: CalibrationSample = {

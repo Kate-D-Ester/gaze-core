@@ -35,6 +35,7 @@ by default; development origins are not opened to every website.
 - `apps/web/src/screens`: screen composition and workflow state.
 - `apps/web/src/features/eye-tracking`: shared near-eye camera, pupil worker, manual/automatic eye models, screen calibration and optional head compensation.
 - `apps/web/src/features/remote-eye-tracking`: mobile/webcam/IR remote tracking, shared calibration, reusable remote presentation components.
+- `apps/web/src/features/tracking-calibration`: shared validation metrics, profile compatibility, return checks and alignment. A target is identified by both its ID and coordinates. Fitting must exclude the independent check locations.
 - `apps/web/src/features/scene-eye-tracking`: outward camera, hand/marker calibration, local profiles and recordings.
 - `apps/web/src/features/tracking-ui`: shared tracker branding and Tailwind utilities organized by purpose.
 - `apps/web/src/features/account`: account screen composition and auth/session orchestration.
@@ -47,16 +48,25 @@ Types belong in matching `.types.ts` files. Type imports and ordinary primitive
 annotations remain where they are used. ESLint prevents inline object type
 schemas, declared types in implementation files, nested ternaries, comma-packed
 variables and unbraced control flow. Tailwind imports, design tokens and source
-registration live in `packages/ui/src/styles/globals.css`; there are no handwritten
-component stylesheets. Runtime canvas/overlay geometry remains computed in code.
+registration live in `packages/ui/src/styles/globals.css`. Keep trial-specific
+styles scoped to the corresponding workspace. Runtime canvas and overlay geometry
+remain computed in code. Theme changes must not recolor camera pixels or targets.
+
+Keep screen components focused on workflow. Put calculations in the owning feature,
+with regression tests under `tests` for both success and recovery. Share code when
+the behavior and failure policy are the same, not merely when the markup looks similar.
+Update the affected [tracker guide](../README.md#choose-a-guide) whenever controls,
+storage, camera requirements or accuracy interpretation change.
 
 ## Routes
 
-- `/dashboard`: account and the three trial cards.
+- `/dashboard`: one tracking setup, a workspace menu, local data and API keys.
 - `/trial/screen-eye-tracking`
 - `/trial/remote-eye-tracking`
 - `/trial/scene-camera-eye-tracking`
 - `/auth`, `/verify-email`
+
+The dashboard and tracker routes check the Better Auth session on the server and in the browser. Serve the web and auth endpoints on the same hostname so both receive the session cookie. Different localhost ports work. In production, route the API through the website hostname and set the backend URL and Google callback accordingly. The session check fails closed if the backend is unavailable.
 
 Tracking routes load browser-only workspaces dynamically; camera and worker code
 does not execute while Next renders on the server. Old `/v2`, `/trial`, and
@@ -73,7 +83,7 @@ bun run --cwd apps/web start
 bun audit
 ```
 
-The pinned Next.js 16.3.8 build uses Webpack for the existing worker/module-loader
+The [pinned Next.js build](apps/web/package.json) uses Webpack for the existing worker/module-loader
 integration. `typecheck` generates Next route types first, including on a fresh
 checkout. `build` prepares local MediaPipe assets and generates standalone output.
 `start` serves port 4001. Network cameras use the same direct browser connection

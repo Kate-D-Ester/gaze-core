@@ -1,3 +1,4 @@
+import { resolve } from "node:path"
 import { afterEach, expect, test } from "bun:test"
 import { GET } from "../../apps/web/src/app/runtime-config.js/route"
 
@@ -61,4 +62,33 @@ test("legacy runtime configuration takes precedence over the public build fallba
   const script = await GET().text()
   expect(script).toContain("https://legacy-runtime.example.test")
   expect(script).not.toContain("https://build-fallback.example.test")
+})
+
+test("auth and API keys read the runtime URL after module loading", () => {
+  // Run in a fresh process because auth-actions tests mock the auth client.
+  const result = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `
+        import { getAuthClient } from "./src/lib/auth-client"
+        import { listApiKeys } from "./src/lib/api-key-client"
+        globalThis.window = {
+          __GAZECORE_CONFIG__: { backendBaseUrl: "https://runtime.example.test" },
+        }
+        globalThis.fetch = async url => {
+          console.log(String(url))
+          return Response.json({})
+        }
+        await getAuthClient().getSession()
+        await listApiKeys()
+      `,
+    ],
+    { cwd: resolve(import.meta.dir, "../../apps/web") }
+  )
+  expect(result.exitCode).toBe(0)
+  expect(result.stdout.toString().trim().split("\n")).toEqual([
+    "https://runtime.example.test/api/auth/get-session",
+    "https://runtime.example.test/api/auth/api-key/list",
+  ])
 })

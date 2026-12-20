@@ -5,6 +5,8 @@ import type {
 } from "../head-motion-calibration.types"
 
 export type HeadMovementCheckControlsProps = {
+  applyCorrection?: () => void
+  removeCorrection?: () => void
   axis: HeadCheckAxis
   changeAxis: (axis: HeadCheckAxis) => void
   start: () => void

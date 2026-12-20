@@ -1,10 +1,17 @@
 import { expect, test } from "bun:test"
+import { webcamDepthTravel } from "../../apps/web/src/features/remote-eye-tracking/face-perspective"
 import {
   createHeadCalibration,
   finishAdaptiveCapture,
 } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
 import {
   poseSupported,
+  withinWebcamTrackingRange,
+  suggestCheckOffset,
+  applyWebcamDrift,
+  compensateWebcamTurn,
+  dampAddedOvershoot,
+  remoteTrackingPoint,
   predictRemoteGaze,
   predictRemoteGazeWithoutHeadCorrection,
 } from "../../apps/web/src/features/remote-eye-tracking/calibration"
@@ -26,6 +33,352 @@ import type {
 } from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
 
 import * as motionCheck from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
+
+test("ordinary combined movements remain usable without verifying the new pose", () => {
+  for (const mode of ["webcam", "mobile"] as const) {
+    const model = { ...calibration(), mode }
+    const moved = pose([0.3, -0.18, 0.25, 0.1, -0.08, Math.log(1.25)])
+    expect(withinWebcamTrackingRange(model, moved)).toBe(true)
+    expect(poseSupported(model, moved, "validation")).toBe(false)
+    expect(withinWebcamTrackingRange(model, null)).toBe(false)
+    expect(withinWebcamTrackingRange(model, { ...moved, yaw: null })).toBe(
+      false
+    )
+    expect(withinWebcamTrackingRange(model, { ...moved, scale: 0 })).toBe(false)
+    for (const [axis, limit] of [
+      0.55,
+      0.55,
+      0.55,
+      0.21,
+      0.21,
+      Math.log(1.7),
+    ].entries()) {
+      for (const sign of [-1, 1]) {
+        const delta = Array(6).fill(0)
+        delta[axis] = sign * limit
+        expect(withinWebcamTrackingRange(model, pose(delta))).toBe(false)
+      }
+    }
+  }
+})
+
+test("damping preserves edge reach and only reduces added off-screen travel", () => {
+  for (const value of [0, 0.01, 0.5, 0.99, 1]) {
+    expect(dampAddedOvershoot(0.5, value)).toBe(value)
+  }
+  expect(dampAddedOvershoot(0.9, 1.2)).toBeCloseTo(1.1)
+  expect(dampAddedOvershoot(0.1, -0.2)).toBeCloseTo(-0.1)
+  expect(dampAddedOvershoot(-0.2, -0.4)).toBeCloseTo(-0.3)
+  expect(dampAddedOvershoot(1.4, 1.2)).toBe(1.2)
+  expect(dampAddedOvershoot(0.5, 2)).toBeCloseTo(1.65)
+})
+
+test("additional reach needs outward iris evidence on the side of the turn", () => {
+  const project = (screen: number, iris: number, yaw: number) =>
+    compensateWebcamTurn([screen, 0.5], iris, 0.5, yaw, Math.abs(yaw), 0.3)[0]
+  expect(project(0.65, 0.9, 0.35)).toBeGreaterThan(project(0.65, 0.65, 0.35))
+  expect(project(0.65, 0.9, -0.35)).toBe(project(0.65, 0.65, -0.35))
+  expect(project(0.65, 0.9, 0.35)).toBeCloseTo(1 - project(0.35, 0.1, -0.35))
+  for (const yaw of [-0.65, -0.35, 0.35, 0.65]) {
+    for (const iris of [0.05, 0.5, 0.95]) {
+      let previous = project(0, iris, yaw)
+      for (let step = 1; step <= 1000; step++) {
+        const current = project(step / 1000, iris, yaw)
+        expect(current).toBeGreaterThan(previous)
+        previous = current
+      }
+    }
+  }
+})
+
+test("turn compensation preserves neutral gaze, screen limits and horizontal ordering", () => {
+  expect(compensateWebcamTurn([0.9, 0.2], 0.7, 0.6, 0.04, 0.04, 0.2)).toEqual([
+    0.9, 0.2,
+  ])
+  for (const yaw of [-0.35, 0.35]) {
+    const map = (value: number) =>
+      compensateWebcamTurn([value, 0.5], value, 0.5, yaw, Math.abs(yaw), 0.2)[0]
+    expect(map(0)).toBe(0)
+    expect(map(1)).toBe(1)
+    expect(map(0.8)).toBeGreaterThan(0.8)
+    expect(map(0.2)).toBeLessThan(0.2)
+    for (let index = 1; index <= 100; index++)
+      expect(map(index / 100)).toBeGreaterThan(map((index - 1) / 100))
+  }
+  expect(compensateWebcamTurn([0.5, 0.5], 2, 2, 0.7, 0.7, 1.5)).toEqual([
+    0.62, 0.62,
+  ])
+  expect(compensateWebcamTurn([0.5, 0.5], -1, 0, 0.7, 0.7, 1.5)).toEqual([
+    0.5, 0.5,
+  ])
+})
+
+test("turning fades local residuals without erasing profile or recenter offsets", () => {
+  const model = calibration()
+  const alignment = {
+    method: "translation" as const,
+    verified: false,
+    targetCount: 5,
+    offset: [0.01, 0] as Point,
+    areas: {
+      "top-right": [
+        [-0.04, 0],
+        [-0.04, 0],
+        [-0.04, 0],
+      ] as Point[],
+    },
+  }
+  const at = (yaw: number) =>
+    remoteTrackingPoint(
+      [0.8, 0.2],
+      alignment,
+      [0.02, 0],
+      model,
+      observation([yaw, 0, 0, 0, 0, 0])
+    )![0]
+  const start = at(0)
+  expect(start).toBeCloseTo(0.79)
+  expect(at(0.2)).toBeGreaterThan(start)
+  expect(at(0.6)).toBeCloseTo(0.83)
+  expect(at(0)).toBe(start)
+})
+
+test("webcam depth ignores pure yaw, detector noise and missing setup, and bounds distance travel", () => {
+  const setup = [[0, 0, 0, 0.5, 0.5, Math.log(0.12)]]
+  const pose: HeadPose = {
+    kind: "face",
+    yaw: 0.5,
+    pitch: 0,
+    roll: 0,
+    x: 0.5,
+    y: 0.5,
+    scale: 0.12 * Math.cos(0.5),
+  }
+  expect(webcamDepthTravel(pose, setup)).toBeCloseTo(0)
+  expect(
+    webcamDepthTravel({ ...pose, scale: pose.scale * 1.02 }, setup)
+  ).toBeCloseTo(0)
+  expect(webcamDepthTravel({ ...pose, scale: 0.05 }, setup)).toBe(0.2)
+  expect(webcamDepthTravel({ ...pose, scale: 0.2 }, setup)).toBe(-0.2)
+  expect(webcamDepthTravel(pose, [])).toBe(0)
+})
+
+test("check offset rejects conflicting axes and sparse dots and caps systematic error", () => {
+  const viewport = { width: 1200, height: 1000 }
+  const targets = [-50, 50, -50, 50, 0].map((horizontal, targetId) => ({
+    targetId,
+    target: [0.5, 0.5] as Point,
+    sampleCount: 24,
+    validFraction: 1,
+    biasPixels: [horizontal, -140] as Point,
+    meanPixels: 150,
+    rmsPixels: 150,
+    jitterPixels: 10,
+    p95Pixels: 170,
+    attemptedCount: 24,
+    targetCount: 1,
+    attemptedTargetCount: 1,
+    rejections: {},
+  }))
+  expect(suggestCheckOffset({ targets }, viewport)).toEqual([0, 0.08])
+  targets[0]!.validFraction = 0.5
+  expect(suggestCheckOffset({ targets }, viewport)).toBeNull()
+  targets[0]!.validFraction = 1
+  targets[0]!.biasPixels[1] = 140
+  targets[1]!.biasPixels[1] = 140
+  expect(suggestCheckOffset({ targets }, viewport)).toBeNull()
+})
+
+test.each(["yaw", "pitch", "roll", "x", "y", "scale"] as const)(
+  "%s learns only repeatable within-dot drift, not gaze between dots",
+  (axis) => {
+    const attempts: CalibrationSample[] = []
+    const travel = motionCheck.HEAD_CHECK_MOVEMENTS[axis].span * 2
+    for (const [targetId, target] of motionCheck.HEAD_CHECK_TARGETS.entries()) {
+      for (let frame = 0; frame < 10; frame++) {
+        const phase = targetId % 3
+        const fraction = phase === 0 ? 0 : phase === 1 ? frame / 9 : 1
+        const sample = observation(
+          [0, 0, 0, 0, 0, 0],
+          target,
+          targetId * 2000 + frame * 100
+        )
+        if (axis === "scale") sample.pose!.scale *= Math.exp(fraction * travel)
+        else sample.pose![axis] = sample.pose![axis]! + fraction * travel
+        sample.basePoint = [
+          target[0] + fraction * 0.06,
+          target[1] - fraction * 0.03,
+        ]
+        attempts.push({ target, targetId, observation: sample })
+      }
+    }
+    const score = () =>
+      motionCheck.scoreHeadMovementCheck(
+        axis,
+        attempts,
+        { width: 1512, height: 949 },
+        (sample) => sample.basePoint
+      ).candidate
+    const drift = score()!
+    expect(drift).not.toBeNull()
+    const atEdge = applyWebcamDrift(
+      [0.18, 0.09],
+      drift.reference + travel,
+      drift
+    )
+    expect(atEdge[0]).toBeCloseTo(0.12)
+    expect(atEdge[1]).toBeCloseTo(0.12)
+    expect(
+      applyWebcamDrift([0.2, 0.8], drift.reference - travel, drift)
+    ).toEqual([0.2, 0.8])
+    expect(
+      applyWebcamDrift([0.4, 0.4], drift.reference + 4 * travel, drift)[0]
+    ).toBeCloseTo(0.34)
+    const secondary = axis === "yaw" ? "roll" : "yaw"
+    for (const sample of attempts) {
+      if (sample.targetId % 3 === 2) {
+        sample.observation.pose![secondary] = 0.3
+      }
+    }
+    expect(score()).toBeNull()
+    for (const sample of attempts) {
+      sample.observation.pose![secondary] = 0
+    }
+    expect(score()).not.toBeNull()
+    for (const sample of attempts.slice(-10))
+      sample.observation.basePoint = [sample.target[0] - 0.06, sample.target[1]]
+    expect(score()).toBeNull()
+  }
+)
+
+test.each([360, 1512])(
+  "shift blocks balance both directions at width %d",
+  (width) => {
+    const targets = motionCheck.gazeShiftTargets(width)
+    expect(targets).toHaveLength(18)
+    for (const start of [0, 9]) {
+      expect(targets[start]).toEqual([0.5, 0.5])
+      const steps = []
+      for (let index = start + 1; index < start + 9; index += 2) {
+        const first = targets[index]!
+        const next = targets[index + 1]!
+        expect(first[1]).toBe(next[1])
+        const step = (next[0] - first[0]) * width
+        expect(Math.abs(step)).toBeCloseTo(Math.min(40, width / 10))
+        steps.push(Math.sign(step))
+      }
+      expect(steps.sort()).toEqual([-1, -1, 1, 1])
+    }
+  }
+)
+
+test("a stationary gaze inside 100 px still fails a 40 px shift", () => {
+  const targets: Point[] = [
+    [0.5, 0.5],
+    [0.54, 0.5],
+    [0.6, 0.5],
+  ]
+  const starts = [0, 1500, 3000]
+  const attempts = targets.flatMap((target, targetId) =>
+    [50, 500, 600, 700, 800].map((delay) => {
+      const sample = observation(
+        Array(6).fill(0),
+        [0.5, 0.5],
+        starts[targetId]! + delay
+      )
+      if (delay === 800) sample.reason = "blink"
+      return { target, targetId, observation: sample }
+    })
+  )
+  const report = motionCheck.scoreGazeShifts(
+    attempts,
+    { width: 1000, height: 700 },
+    (sample) => sample?.basePoint ?? null,
+    true,
+    targets,
+    starts
+  )
+  expect(report.readings).toHaveLength(15)
+  expect(report.targets[1]!.attempted).toBe(4)
+  expect(report.targets[1]!.raw.below100).toBe(3)
+  expect(report.targets[1]!.cursor.responseErrorPx).toBeCloseTo(40)
+  expect(report.targets[1]!.cursor.firstHitMs).toBeNull()
+  expect(report.targets[2]!.raw.maxErrorPx).toBeCloseTo(100)
+})
+
+test("free motion separates static error, six-axis drift, missed readings and return", () => {
+  const target: Point = [0.5, 0.5]
+  const attempts: CalibrationSample[] = []
+  for (const targetId of [0, 1, 2]) {
+    for (let frame = 0; frame < 20; frame++) {
+      const moving = targetId === 1
+      const sample = observation(
+        Array(6).fill(moving && frame % 2 ? 0.1 : 0),
+        target,
+        targetId * 2000 + frame * 100
+      )
+      sample.basePoint = [moving ? 0.58 : 0.52, 0.5]
+      if (moving && frame === 0) sample.reason = "blink"
+      attempts.push({ targetId, target, observation: sample })
+    }
+  }
+  const projectedFrames: (number | null)[] = []
+  const report = motionCheck.scoreFreeMotion(
+    attempts,
+    { width: 1000, height: 600 },
+    (sample) => {
+      projectedFrames.push(sample?.timestamp ?? null)
+      return sample?.basePoint ?? null
+    }
+  )
+  expect(projectedFrames).toHaveLength(attempts.length)
+  expect(projectedFrames.slice(19, 22)).toEqual([1900, null, 2100])
+  const first = report.targets[0]!
+  expect(first.driftP95Px).toBeCloseTo(60)
+  expect(first.errorP95Px).toBeCloseTo(80)
+  expect(first.cursorDriftP95Px).not.toBeNull()
+  expect(first.cursorErrorP95Px).not.toBeNull()
+  expect(
+    report.readings.find((row) => row.reason === "blink")?.cursorPoint
+  ).toBeNull()
+  expect(first.returnDriftPx).toBe(0)
+  expect(first.coveredAxes).toHaveLength(6)
+  expect(first.valid).toBe(19)
+  expect(report.targets[1]!.driftP95Px).toBeNull()
+})
+
+test("turn compensation needs repeatable improvement across unseen dots", () => {
+  const attempts: CalibrationSample[] = []
+  for (const [index, target] of motionCheck.HEAD_CHECK_LOCATIONS.entries()) {
+    for (let frame = 0; frame < 60; frame++) {
+      const angle = (frame % 3) * 0.2
+      const obs = observation(
+        [angle, 0, 0, 0, 0, 0],
+        target,
+        attempts.length * 50
+      )
+      obs.basePoint = [target[0], target[1] - 0.4 * Math.max(0, angle - 0.1)]
+      attempts.push({ targetId: index * 3 + 1, target, observation: obs })
+    }
+  }
+  const fit = (input: CalibrationSample[]) =>
+    motionCheck.fitWebcamTurn(
+      motionCheck.scoreFreeMotion(
+        input,
+        { width: 1200, height: 800 },
+        (sample) => sample?.basePoint ?? null
+      ),
+      { min: reference, max: reference }
+    )
+  expect(fit(attempts)).toBeCloseTo(0.4)
+  expect(fit(attempts.slice(60))).toBeNull()
+  for (const row of attempts.slice(0, 60)) row.observation.basePoint![1] += 0.15
+  expect(fit(attempts)).toBeNull()
+  for (const row of attempts.slice(0, 60))
+    row.observation.basePoint![1] =
+      row.target[1] + 0.15 - row.observation.basePoint![1] + row.target[1]
+  expect(fit(attempts)).toBeNull()
+})
 
 test("fixed-target check distinguishes movement error, settled drift and unobserved movement", () => {
   expect(typeof motionCheck.scoreHeadMovementCheck).toBe("function")

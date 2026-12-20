@@ -7,9 +7,9 @@ import type {
   IrEyeAcquisitionCandidate,
   IrEyeBackgroundCandidate,
   IrEyeCoordinates,
-  IrPupilSizeEvidence,
   IrPupilRefinementEye,
   IrPupilRefinementPatch,
+  IrPupilSizeEvidence,
   RefinementHistory,
   RefinementFrame,
 } from "./ir-eye-tracker.types"

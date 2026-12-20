@@ -1,3 +1,5 @@
+import { accountKey } from "./account-storage"
+import { preview } from "./preview"
 import {
   useCallback,
   useEffect,
@@ -6,7 +8,13 @@ import {
   useState,
   useSyncExternalStore,
 } from "react"
-import type { RemoteMode, RemoteSettings } from "./remote-eye-tracking.types"
+import type {
+  DesktopFrame,
+  Point,
+  RemoteMode,
+  RemoteSettings,
+  ViewportProjection,
+} from "./remote-eye-tracking.types"
 import { RemoteSession, type SessionState } from "./session"
 import {
   PHONE_CAMERA_POSITIONS,
@@ -17,6 +25,113 @@ import {
 const UNKNOWN_PLACEMENT: WebcamPlacement = {
   position: "unspecified",
   tilt: "unspecified",
+}
+
+export function desktopFrame(): DesktopFrame | null {
+  const {
+    screenX,
+    screenY,
+    outerWidth,
+    outerHeight,
+    innerWidth,
+    innerHeight,
+    devicePixelRatio,
+    screen,
+  } = window
+  const border = (outerWidth - innerWidth) / 2
+  if (
+    !screen?.width ||
+    !screen.height ||
+    !(
+      innerWidth > 0 &&
+      innerHeight > 0 &&
+      border >= 0 &&
+      border <= 24 &&
+      outerHeight >= innerHeight &&
+      devicePixelRatio > 0
+    ) ||
+    !Number.isFinite(screenX + screenY + outerHeight)
+  ) {
+    return null
+  }
+  return {
+    left: screenX + border,
+    top: screenY + Math.max(0, outerHeight - innerHeight - border),
+    width: innerWidth,
+    height: innerHeight,
+    ratio: devicePixelRatio,
+    screenWidth: screen.width,
+    screenHeight: screen.height,
+  }
+}
+
+export function desktopProjection(
+  anchor: DesktopFrame | null,
+  current: DesktopFrame | null,
+  allowDisjoint = false
+): ViewportProjection | null {
+  if (
+    !anchor ||
+    !current ||
+    anchor.screenWidth !== current.screenWidth ||
+    anchor.screenHeight !== current.screenHeight ||
+    anchor.ratio !== current.ratio
+  ) {
+    return null
+  }
+  const dx = anchor.left - current.left
+  const dy = anchor.top - current.top
+  if (
+    !allowDisjoint &&
+    (dx >= current.width ||
+      dx <= -anchor.width ||
+      dy >= current.height ||
+      dy <= -anchor.height)
+  ) {
+    return null
+  }
+  const scale: Point = [
+    anchor.width / current.width,
+    anchor.height / current.height,
+  ]
+  const shift: Point = [dx / current.width, dy / current.height]
+  return {
+    scale,
+    shift,
+    changed:
+      dx !== 0 ||
+      dy !== 0 ||
+      anchor.width !== current.width ||
+      anchor.height !== current.height,
+  }
+}
+
+export function useDesktopFrame(enabled: boolean) {
+  const [frame, setFrame] = useState(desktopFrame)
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+    const sync = () => {
+      if (document.hidden) {
+        return
+      }
+      const next = desktopFrame()
+      setFrame((previous) =>
+        JSON.stringify(previous) === JSON.stringify(next) ? previous : next
+      )
+    }
+    sync()
+    const timer = window.setInterval(sync, 500)
+    window.addEventListener("resize", sync)
+    document.addEventListener("visibilitychange", sync)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener("resize", sync)
+      document.removeEventListener("visibilitychange", sync)
+    }
+  }, [enabled])
+  return frame
 }
 
 function readPhoneRotation(): number | null {
@@ -49,10 +164,12 @@ export function usePhoneRotation(enabled: boolean, onRotate: () => void) {
       orientation?.addEventListener?.("change", changed)
       window.addEventListener("orientationchange", changed)
       window.addEventListener("resize", changed)
+      document.addEventListener("visibilitychange", changed)
       return () => {
         orientation?.removeEventListener?.("change", changed)
         window.removeEventListener("orientationchange", changed)
         window.removeEventListener("resize", changed)
+        document.removeEventListener("visibilitychange", changed)
       }
     },
     [enabled, onRotate]
@@ -72,7 +189,10 @@ export function useWebcamPlacement(
   const positions = mobile ? PHONE_CAMERA_POSITIONS : WEBCAM_POSITIONS
   const suffix = mobile ? `.mobile.${phoneRotation ?? "unknown"}` : ""
   const key = cameraIdentity
-    ? `gazecore.webcam-placement.v1.${cameraIdentity}${suffix}`
+    ? accountKey(
+        `gazecore.webcam-placement.v1.${cameraIdentity}${suffix}`,
+        preview()?.account?.id
+      )
     : ""
   const saved = useMemo(() => {
     try {
@@ -161,14 +281,14 @@ export function useRemoteTracker(
       setState(value)
     })
     sessionRef.current = session
-    const hide = () => {
-      if (document.hidden) {
-        session.stop()
-      }
-    }
-    document.addEventListener("visibilitychange", hide)
+    const visibility = () =>
+      session.setCameraHidden(!preview()?.desktop && document.hidden)
+    const leave = () => session.stop()
+    document.addEventListener("visibilitychange", visibility)
+    window.addEventListener("pagehide", leave)
     return () => {
-      document.removeEventListener("visibilitychange", hide)
+      document.removeEventListener("visibilitychange", visibility)
+      window.removeEventListener("pagehide", leave)
       session.dispose()
       sessionRef.current = null
     }

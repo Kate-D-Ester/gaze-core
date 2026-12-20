@@ -1,6 +1,6 @@
 # Scene-camera eye tracking
 
-Open `/trial/scene-camera-eye-tracking`. This public route runs locally in the browser with one eye camera and one outward-facing scene camera. `/trial/screen-eye-tracking` retains screen calibration.
+Sign in and open `/trial/scene-camera-eye-tracking`. This workspace runs locally in the browser with one eye camera and one outward-facing scene camera. `/trial/screen-eye-tracking` retains screen calibration.
 
 ```sh
 cd frontend

@@ -16,6 +16,167 @@ const sample = (x: number, y: number, timestamp: number) => ({
   timestamp,
 })
 
+test("binocular recovery bypasses only stale off-screen fallback positions", () => {
+  const webcam = { ...remote, profile: "remote-webcam" as const }
+  const motion = {
+    head: [0],
+    iris: [0, 0] as [number, number],
+    binocular: { difference: [0, 0] as [number, number], rotation: 0.1 },
+  }
+  const recovery = { ...sample(960, 180, 85), motion }
+  const processor = new GazeBubbleProcessor()
+  processor.update(sample(1260, 960, 0), webcam, 0)
+  expect(processor.update(null, webcam, 40)).toBeNull()
+  const result = processor.update(recovery, webcam, 85)
+  expect(result?.center).toEqual(recovery.point)
+  expect(result?.rawPoint).toEqual(recovery.point)
+  expect(result?.outside).toBe(false)
+
+  const reference = new GazeBubbleProcessor()
+  reference.update(sample(1260, 960, 0), webcam, 0)
+  reference.update(
+    { ...recovery, motion: { head: [0], iris: [0, 0] } },
+    webcam,
+    85
+  )
+  for (let time = 185; time <= 1085; time += 100) {
+    const frame = {
+      ...sample(time % 200 === 85 ? 960 : 120, 180, time),
+      motion,
+    }
+    const displayed = processor.update(frame, webcam, time)
+    const normal = reference.update(frame, webcam, time)
+    expect(displayed?.rawPoint).toEqual(frame.point)
+    if (time === 1085) expect(displayed?.center).toEqual(normal?.center)
+  }
+
+  for (const initial of [
+    sample(200, 600, 0),
+    { ...sample(1260, 960, 0), motion },
+  ]) {
+    processor.reset()
+    processor.update(initial, webcam, 0)
+    processor.update(null, webcam, 40)
+    expect(processor.update(recovery, webcam, 85)?.center).toEqual(
+      initial.point
+    )
+  }
+})
+
+test.each(
+  [7.5, 15, 30].flatMap(
+    (fps) =>
+      [
+        [fps, 0.2],
+        [fps, 8.5 / fps],
+      ] as const
+  )
+)(
+  "moving webcam follows reading steps and joint jumps at %d fps, travel %f",
+  (fps, travel) => {
+    const processor = new GazeBubbleProcessor()
+    const webcam = { ...remote, profile: "remote-webcam" as const }
+    let frame = 0
+    const step = (position: number, iris: number) => {
+      const timestamp = (frame * 1000) / fps
+      const motion = {
+        head: [frame++ * travel],
+        iris: [iris, 0] as [number, number],
+      }
+      return (
+        processor.update(
+          { ...sample(position, 400, timestamp), motion },
+          webcam,
+          timestamp
+        )!.center[0] * 1200
+      )
+    }
+    expect(step(600, 0)).toBeCloseTo(600)
+    expect(step(760, 0)).toBeLessThan(640)
+    expect(step(300, 0.4)).toBeLessThan(360)
+    let result = 0
+    for (let count = 0; count < Math.ceil(fps * 0.35); count++)
+      result = step(340, 0.43)
+    expect(result).toBeCloseTo(340, -1)
+    expect(processor.update(null, webcam, (frame * 1000) / fps)).toBeNull()
+    frame += fps * 2
+    expect(step(900, 0)).toBeCloseTo(900)
+  }
+)
+
+test.each([7.5, 15, 30])(
+  "small binocular steps during a turn do not release prior drift at %d fps",
+  (fps) => {
+    const webcam = { ...remote, profile: "remote-webcam" as const }
+    for (const shift of [-40, -18, 18, 40]) {
+      const processor = new GazeBubbleProcessor()
+      let frame = 0
+      function update(
+        position: number,
+        angle: number,
+        iris = 0,
+        difference = 0
+      ) {
+        const timestamp = (frame++ * 1000) / fps
+        const result = processor.update(
+          {
+            ...sample(position, 400, timestamp),
+            motion: {
+              head: [angle / 0.15, frame * 0.2],
+              iris: [iris, 0],
+              binocular: { difference: [difference, 0], rotation: angle },
+            },
+          },
+          webcam,
+          timestamp
+        )!
+        return result.center[0] * webcam.width
+      }
+      for (let count = 0; count < fps; count++) update(600, 0)
+      const initial = update(850, 0.5)
+      const moved = update(850 + shift, 0.5, -shift / 1000)
+      expect(moved - initial).toBeCloseTo(shift, -1)
+      const disputed = update(850, 0.5, 0, 0.1)
+      expect(disputed).toBeCloseTo(moved, -1)
+      expect(update(850, 0.5, 0, 0.1)).toBeCloseTo(disputed, -1)
+    }
+  }
+)
+
+test.each([7.5, 15, 30])(
+  "binocular steps release turn smoothing without carrying stale positions at %d fps",
+  (fps) => {
+    const processor = new GazeBubbleProcessor()
+    const webcam = { ...remote, profile: "remote-webcam" as const }
+    let time = 0
+    function update(position: number, rotation: number, iris: number) {
+      time += 1000 / fps
+      return processor.update(
+        {
+          ...sample(position, 400, time),
+          motion: {
+            head: [rotation / 0.15],
+            iris: [iris, 0],
+            binocular: { difference: [0, 0], rotation },
+          },
+        },
+        webcam,
+        time
+      )!
+    }
+    for (let frame = 0; frame < fps; frame++) update(600, 0, 0)
+    const drift = update(850, 0.5, 0)
+    expect(drift.rawPoint[0] * 1200).toBeCloseTo(850)
+    expect(drift.center[0] * 1200).toBeLessThan(620)
+    expect(update(300, 0.5, 0.4).center[0] * 1200).toBeLessThan(370)
+    for (let frame = 0; frame < fps; frame++) update(300, 0.5, 0.4)
+    expect(update(340, 0.5, 0.36).center[0] * 1200).toBeGreaterThan(330)
+    expect(processor.update(null, webcam, time + 400)).toBeNull()
+    time += 500
+    expect(update(900, 0, 0).center[0] * 1200).toBeCloseTo(900)
+  }
+)
+
 function randomNoise() {
   let state = 1234567
   return () => {
@@ -36,6 +197,36 @@ test("the webcam cursor settles a small step within 350 ms", () => {
   expect(result.center[0] * 1200).toBeLessThan(640)
   expect(processor.update(sample(640, 400, 350), webcam, 701)).toBeNull()
 })
+
+test.each([7.5, 15, 30])(
+  "webcam filters stationary noise but releases for a small sustained glance at %d fps",
+  (fps) => {
+    const processor = new GazeBubbleProcessor()
+    const webcam = { ...remote, profile: "remote-webcam" as const }
+    const step = (frame: number, position: number) => {
+      const time = (frame * 1000) / fps
+      return (
+        processor.update(sample(position, 400, time), webcam, time)!.center[0] *
+        1200
+      )
+    }
+    const count = fps * 4
+    for (let frame = 0; frame < count; frame++) {
+      const center = step(frame, frame % 2 ? 604 : 596)
+      if (frame > fps) expect(Math.abs(center - 600)).toBeLessThan(1)
+    }
+    const held = step(count, 950)
+    expect(Math.abs(held - 600)).toBeLessThan(1)
+    expect(step(count, 950)).toBe(held)
+    expect(Math.abs(step(count + 1, 600) - 600)).toBeLessThan(1)
+    let center = held
+    for (let frame = 0; frame <= Math.ceil(fps * 0.3); frame++) {
+      center = step(count + 2 + frame, 618)
+    }
+    expect(center).toBeGreaterThan(616)
+    expect(center).toBeLessThanOrEqual(618)
+  }
+)
 
 function fixationMetrics(fps: number) {
   const processor = new GazeBubbleProcessor()

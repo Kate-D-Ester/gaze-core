@@ -5,23 +5,6 @@ import type { Point } from "./remote-eye-tracking.types"
 
 export type IrEyeCoordinates = { origin: Point; scale: number; angle: number }
 
-export type IrEyeBackgroundCandidate = {
-  backgroundFraction: number
-  track: IrEyeTrack
-}
-
-export type IrEyeAcquisitionCandidate = {
-  pupil: Ellipse
-  timestamp: number
-  coordinateSpace: string
-}
-
-export type IrPupilSizeEvidence = {
-  radius: number
-  timestamp: number
-  coordinateSpace: string
-}
-
 export type IrPupilRefinementEye = {
   center: Point
   radius: number
@@ -51,4 +34,21 @@ export type RefinementHistory = {
 export type RefinementFrame = {
   timestamp: number
   eyes: [RefinementHistory, RefinementHistory]
+}
+
+export type IrEyeBackgroundCandidate = {
+  backgroundFraction: number
+  track: IrEyeTrack
+}
+
+export type IrEyeAcquisitionCandidate = {
+  pupil: Ellipse
+  timestamp: number
+  coordinateSpace: string
+}
+
+export type IrPupilSizeEvidence = {
+  radius: number
+  timestamp: number
+  coordinateSpace: string
 }

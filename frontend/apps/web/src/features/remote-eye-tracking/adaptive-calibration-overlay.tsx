@@ -227,7 +227,7 @@ export function AdaptiveCalibrationOverlay({
   if (state.quickWebcam) {
     welcome = faceClipped
       ? WEBCAM_FRAMING_HINT
-      : "Sit comfortably and look at the center of each of the five dots."
+      : "Follow five dots to calibrate, then five more to check accuracy."
   }
   if (state.phase === "head") {
     label = "Head compensation"

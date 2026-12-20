@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import { GlobalRegistrator } from "../../apps/web/node_modules/@happy-dom/global-registrator"
-if (typeof document === "undefined") GlobalRegistrator.register()
+if (typeof document === "undefined") {
+  GlobalRegistrator.register()
+}
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const { act, createElement } = await import("../../apps/web/node_modules/react")
 const { createRoot } =
@@ -11,6 +13,22 @@ const { default: nextConfig } = await import("../../apps/web/next.config")
 let root: ReturnType<typeof createRoot> | null = null
 let host: HTMLDivElement
 const buttons = () => [...host.querySelectorAll("button")]
+const cameraChoices = [
+  "Mobile eye tracker",
+  "Webcam-based eye tracker",
+  "IR webcam-based eye tracker",
+]
+
+async function chooseCamera(title: string) {
+  const button = buttons().find(
+    (candidate) => candidate.getAttribute("aria-label") === title
+  )
+  if (!button) {
+    throw new Error(`Missing camera choice: ${title}`)
+  }
+  await act(async () => button.click())
+}
+
 async function render() {
   host = document.createElement("div")
   document.body.append(host)
@@ -20,32 +38,35 @@ async function render() {
   })
 }
 afterEach(async () => {
-  if (root) await act(async () => root?.unmount())
+  if (root) {
+    await act(async () => root?.unmount())
+  }
   root = null
   host?.remove()
 })
-test("the remote route is public and offers all three camera choices before requesting a camera", async () => {
+test("the remote workspace offers all three camera choices before requesting a camera", async () => {
   await render()
   expect(host.querySelector("h1")?.textContent).toBe("Remote eye tracking")
   expect(
     buttons().filter((button) => button.classList.contains("remote-mode-card"))
   ).toHaveLength(3)
-  for (const title of [
-    "Mobile eye tracker",
-    "Webcam-based eye tracker",
-    "IR webcam-based eye tracker",
-  ])
+  const menu = host.querySelector('nav[aria-label="Workspace"]')
+  expect(menu).not.toBeNull()
+  const brand = host.querySelector("button.eye-brand")
+  expect(brand?.querySelector(".eye-logo")).not.toBeNull()
+  expect(brand?.getAttribute("popovertarget")).toBe(menu!.id)
+  for (const route of ["screen-eye-tracking", "scene-camera-eye-tracking"]) {
+    expect(menu!.querySelector(`a[href="/trial/${route}"]`)).not.toBeNull()
+  }
+  expect(host.querySelector('a[href="/dashboard"]')).not.toBeNull()
+  expect(host.textContent).not.toContain("Loading session")
+  for (const title of cameraChoices) {
     expect(
       buttons().some((button) => button.getAttribute("aria-label") === title)
     ).toBe(true)
+  }
   expect(host.querySelector("video")?.srcObject).toBeNull()
-  await act(async () =>
-    buttons()
-      .find(
-        (button) => button.getAttribute("aria-label") === "Mobile eye tracker"
-      )!
-      .click()
-  )
+  await chooseCamera("Mobile eye tracker")
   expect(
     host.querySelector<HTMLButtonElement>(
       'button[aria-label="Continue to calibration"]'
@@ -53,17 +74,37 @@ test("the remote route is public and offers all three camera choices before requ
   ).toBe(true)
   expect(host.textContent).toContain("HTTPS")
   expect(host.textContent).toContain("Live head tracking")
+  const start = host.querySelector('button[aria-label="Start camera"]')
+  expect(start?.textContent).toBe("Start camera")
+  expect(start?.querySelector(".remote-tooltip")).toBeNull()
+  const vectors = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Show tracking vectors"]'
+  )
+  expect(vectors?.getAttribute("aria-pressed")).toBe("false")
+  await act(async () => vectors!.click())
+  expect(vectors?.getAttribute("aria-pressed")).toBe("true")
+  expect(vectors?.getAttribute("aria-label")).toBe("Hide tracking vectors")
+})
+test("compact navigation respects setup prerequisites and returns to camera choices", async () => {
+  await render()
+  await chooseCamera("Webcam-based eye tracker")
+  const picker = host.querySelector<HTMLSelectElement>(
+    'select[aria-label="Go to setup step"]'
+  )!
+  expect(picker.value).toBe("1")
+  expect(
+    picker.querySelector<HTMLOptionElement>('option[value="3"]')?.disabled
+  ).toBe(true)
+  await act(async () => {
+    picker.value = "0"
+    picker.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(host.querySelectorAll(".remote-mode-card")).toHaveLength(3)
+  expect(host.querySelector("video")?.srcObject).toBeNull()
 })
 test("changing the camera concept replaces its instructions and motion reference", async () => {
   await render()
-  await act(async () =>
-    buttons()
-      .find(
-        (button) =>
-          button.getAttribute("aria-label") === "IR webcam-based eye tracker"
-      )!
-      .click()
-  )
+  await chooseCamera("IR webcam-based eye tracker")
   expect(host.textContent).toContain("Live head tracking")
   expect(host.textContent).toContain("Eyes and pupil thresholds are automatic")
   await act(async () =>
@@ -74,16 +115,11 @@ test("changing the camera concept replaces its instructions and motion reference
   expect(
     buttons().filter((button) => button.classList.contains("remote-mode-card"))
   ).toHaveLength(3)
-  await act(async () =>
-    buttons()
-      .find(
-        (button) =>
-          button.getAttribute("aria-label") === "Webcam-based eye tracker"
-      )!
-      .click()
-  )
+  await chooseCamera("Webcam-based eye tracker")
   expect(host.textContent).toContain("Live head tracking")
-  expect(host.textContent).toContain("Center the lens above or below the display")
+  expect(host.textContent).toContain(
+    "Center the lens above or below the display"
+  )
 })
 test("legacy tracker aliases permanently redirect to canonical Next routes", async () => {
   expect(await nextConfig.redirects?.()).toEqual([
@@ -147,39 +183,42 @@ test("resizing before choosing a setup leaves all camera cards available", async
 // A camera list must be reachable without connecting the default camera first.
 test("camera selection and permission unlock are available before tracking starts", async () => {
   await render()
-  await act(async () =>
-    buttons()
-      .find(
-        (b) => b.getAttribute("aria-label") === "IR webcam-based eye tracker"
-      )!
-      .click()
-  )
+  await chooseCamera("IR webcam-based eye tracker")
   expect(host.querySelector('select[aria-label="Camera"]')).not.toBeNull()
   expect(
-    buttons().some((b) => b.getAttribute("aria-label") === "Discover cameras")
+    buttons().some(
+      (button) => button.getAttribute("aria-label") === "Discover cameras"
+    )
   ).toBe(true)
   expect(host.querySelector("video")?.srcObject).toBeNull()
 })
 
-test.each([
-  "Mobile eye tracker",
-  "Webcam-based eye tracker",
-  "IR webcam-based eye tracker",
-])(
-  "the setup back arrow returns %s to camera choices while dashboard navigation stays separate",
+test.each(cameraChoices)(
+  "the setup back arrow returns %s to camera choices",
   async (title) => {
     await render()
-    await act(async () => {
-      buttons()
-        .find((button) => button.getAttribute("aria-label") === title)!
-        .click()
-    })
+    await chooseCamera(title)
     const back = host.querySelector<HTMLButtonElement>(
       '.remote-page-heading button[aria-label="Back to camera choices"]'
     )
     expect(back).not.toBeNull()
-    expect(host.querySelector("a.eye-brand")?.getAttribute("href")).toBe(
-      "/dashboard"
+    expect(host.querySelector('a[href="/dashboard"]')).not.toBeNull()
+    expect(
+      host.querySelector('nav a[href="/trial/scene-camera-eye-tracking"]')
+    ).not.toBeNull()
+    const video = host.querySelector("video")
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="Switch to Latte"]')!
+        .click()
+    )
+    expect(localStorage.getItem("gazecore.theme")).toBe("light")
+    expect(host.querySelector("main")?.dataset.theme).toBe("light")
+    expect(host.querySelector("video")).toBe(video)
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="Switch to Espresso"]')!
+        .click()
     )
     await act(async () => back!.click())
     expect(host.querySelector("h1")?.textContent).toBe("Remote eye tracking")
@@ -188,9 +227,7 @@ test.each([
       host.querySelector(".remote-workspace")?.hasAttribute("hidden")
     ).toBe(true)
     expect(
-      host
-        .querySelector('.remote-page-heading a[aria-label="Dashboard"]')
-        ?.getAttribute("href")
-    ).toBe("/dashboard")
+      host.querySelector('nav a[href="/trial/screen-eye-tracking"]')
+    ).not.toBeNull()
   }
 )

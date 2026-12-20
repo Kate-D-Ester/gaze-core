@@ -1,12 +1,20 @@
+import { nativeAuthorization, signedDeviceSession } from "./device";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { apiKey } from "@better-auth/api-key";
-import { openAPI } from "better-auth/plugins";
+import { openAPI, bearer } from "better-auth/plugins";
 import { Resend } from "resend";
-import { user, session, verification, account, apikey } from "../db/schema";
+import {
+  user,
+  session,
+  verification,
+  account,
+  deviceCode,
+  apikey,
+} from "../db/schema";
 import { db } from "@/db";
 import type { VerificationEmailPayload } from "./auth.types";
-import { getFrontendOrigins } from "./frontend-origins";
+import { clientOrigins } from "./frontend-origins";
 
 const resend = new Resend(process.env.RESEND_API_KEY);
 const isProduction = process.env.NODE_ENV === "production";
@@ -19,13 +27,14 @@ export const auth = betterAuth({
       session,
       verification,
       account,
+      deviceCode,
       apikey,
     },
   }),
   secret: process.env.BETTER_AUTH_SECRET,
   baseURL: process.env.BETTER_AUTH_URL || "http://localhost:4000",
   basePath: "/api/auth",
-  trustedOrigins: getFrontendOrigins(),
+  trustedOrigins: clientOrigins(),
   advanced: {
     database: {
       joins: true,
@@ -49,11 +58,12 @@ export const auth = betterAuth({
     requireEmailVerification: true, // ← Require email verification before sign-in
   },
   emailVerification: {
-    sendVerificationEmail: async ({ user: verificationUser, url }: VerificationEmailPayload) => {
+    sendVerificationEmail: async ({
+      user: verificationUser,
+      url,
+    }: VerificationEmailPayload) => {
       try {
-        console.log(`📧 Sending verification email to: ${verificationUser.email}`)
-        
-        const frontendVerifyUrl = `${process.env.FRONTEND_URL || "http://localhost:4001"}/verify-email?token=${new URL(url).searchParams.get("token")}`
+        const frontendVerifyUrl = `${process.env.FRONTEND_URL || "http://localhost:4001"}/verify-email?token=${new URL(url).searchParams.get("token")}`;
 
         const response = await resend.emails.send({
           from: "noreply@gaze.arunya.xyz", // Your domain
@@ -69,17 +79,13 @@ export const auth = betterAuth({
               This link expires in 24 hours. If you didn't sign up for GazeCore, you can safely ignore this email.
             </p>
           `,
-        })
+        });
 
         if ("error" in response && response.error) {
-          console.error(`❌ Resend API error: ${response.error.message}`)
-          throw new Error(`Email sending failed: ${response.error.message}`)
+          throw new Error("Email delivery failed");
         }
-
-        console.log(`✅ Verification email sent successfully`)
-      } catch (error) {
-        console.error("❌ Failed to send verification email:", error)
-        throw error
+      } catch {
+        throw new Error("Could not send verification email.");
       }
     },
   },
@@ -92,6 +98,9 @@ export const auth = betterAuth({
     },
   },
   plugins: [
+    nativeAuthorization,
+    signedDeviceSession,
+    bearer({ requireSignature: true }),
     openAPI({
       disableDefaultReference: true,
     }),

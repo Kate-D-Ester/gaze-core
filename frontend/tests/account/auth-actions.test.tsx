@@ -26,7 +26,10 @@ const social = mock(async () => ({
 }))
 mock.module("next/navigation", () => ({ useRouter: () => ({ replace }) }))
 mock.module("../../apps/web/src/lib/auth-client", () => ({
-  authClient: { signUp: { email: signUp }, signIn: { email: signIn, social } },
+  getAuthClient: () => ({
+    signUp: { email: signUp },
+    signIn: { email: signIn, social },
+  }),
 }))
 const { useAuthActions } =
   await import("../../apps/web/src/hooks/use-auth-actions")

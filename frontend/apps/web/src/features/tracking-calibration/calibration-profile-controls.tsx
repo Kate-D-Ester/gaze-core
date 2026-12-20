@@ -1,3 +1,4 @@
+import { DeleteSelection } from "../tracking-ui/delete-selection"
 import { Save, Trash2, X } from "lucide-react"
 import { useState } from "react"
 import { HelpTip } from "../eye-tracking/components/help-tip"
@@ -53,7 +54,7 @@ export function CalibrationProfileControls({
           text={
             restoreSetupOnly
               ? "Choose a profile to connect its cameras and restore its eye regions and models."
-              : "Save a new profile or replace an existing one with the current calibration. Selecting a profile loads its saved setup when available. Profiles stay in this browser."
+              : "Save a new profile or replace an existing one with the current calibration. Selecting a profile loads its saved setup when available. Profiles stay on this device."
           }
         />
       </div>
@@ -74,6 +75,7 @@ export function CalibrationProfileControls({
           {controller.profiles.map((profile) => (
             <option key={profile.id} value={profile.id}>
               {profile.name}
+              {profile.description && " · " + profile.description}
             </option>
           ))}
         </select>
@@ -110,6 +112,14 @@ export function CalibrationProfileControls({
           </button>
         )}
       </div>
+      {!draft && controller.removeMany && (
+        <DeleteSelection
+          kind="profiles"
+          items={controller.profiles}
+          disabled={controller.disabled}
+          remove={controller.removeMany}
+        />
+      )}
       {draft && (
         <form
           className="grid gap-2"

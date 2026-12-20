@@ -233,6 +233,46 @@ test("the RGB processor abstains when the eye strip has no source pixels", async
       expect(blank.quality).toBe(0)
       expect(predict).not.toHaveBeenCalled()
     }
+    landmarks = face(0.45)
+    for (let index = 473; index < 478; index++) {
+      landmarks.faceLandmarks[0][index].x += 0.06
+    }
+    const oneVisible = await processor.process(frame, 320, settings)
+    expect(oneVisible).toMatchObject({
+      singleRgbEye: "rightEye",
+      reason: null,
+      basePoint: null,
+      feature: null,
+      vectors: { leftEye: null, rightEye: { source: "iris-landmarks" } },
+    })
+    expect(predict).not.toHaveBeenCalled()
+    landmarks = face()
+    const recovered = await processor.process(frame, 360, settings)
+    expect(recovered.singleRgbEye).toBeUndefined()
+    expect(recovered.basePoint).not.toBeNull()
+    const turn = face(0.4)
+    for (const index of [158, 160, 144, 153, 385, 387, 373, 380])
+      turn.faceLandmarks[0][index].y = 0.42
+    landmarks = turn
+    expect((await processor.process(frame, 1000, settings)).reason).toBe(
+      "blink"
+    )
+    landmarks = face(0.4)
+    for (const index of [385, 387, 373, 380])
+      landmarks.faceLandmarks[0][index].y = 0.42
+    for (const [i, index] of [158, 159, 160, 153, 145, 144].entries()) {
+      landmarks.faceLandmarks[0][index] = {
+        x: 0.39 + ((i % 3) - 1) * 0.02,
+        y: i < 3 ? 0.405 : 0.435,
+        z: 0,
+      }
+    }
+    expect((await processor.process(frame, 1100, settings)).reason).toBe(
+      "blink"
+    )
+    expect((await processor.process(frame, 2000, settings)).singleRgbEye).toBe(
+      "rightEye"
+    )
   } finally {
     processor?.dispose()
     createLandmarker.mockRestore()

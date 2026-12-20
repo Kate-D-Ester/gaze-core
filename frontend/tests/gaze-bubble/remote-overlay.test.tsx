@@ -353,6 +353,8 @@ test("remote overlay uses source age for sparse inference and clears snapshots o
       )
     )
     expect(host.querySelector(".gaze-bubble")).not.toBeNull()
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(snapshotRef.current?.bubble.rawPoint).toEqual(base.point)
     now = 2001
     await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
     expect(host.querySelector(".gaze-bubble")).toBeNull()
@@ -502,6 +504,46 @@ test("remote coordinate offsets and source/calibration resets drop old filter hi
       root.render(createElement(GazeBubbleOverlay, { ...next, resetKey: {} }))
     )
     expect(snapshotRef.current!.bubble.center).toEqual(next.point)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    clock.mockRestore()
+  }
+})
+
+test("a visual maximum clips the accuracy ring without changing the error or gaze", async () => {
+  const { measuredSize } =
+    await import("../../apps/web/src/features/gaze-bubble/bubble-size")
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const snapshotRef = { current: null as GazeBubbleOverlaySnapshot | null }
+  try {
+    for (const [limit, expected] of [
+      [300, 274],
+      [100, 100],
+      [450, 274],
+    ] as const) {
+      await act(async () =>
+        root.render(
+          createElement(GazeBubbleOverlay, {
+            point: [0.5, 0.5],
+            timestamp: 1000,
+            profile: "remote-webcam",
+            verified: true,
+            errorRadiusPx: 137,
+            size: measuredSize(137, limit),
+            snapshotRef,
+          })
+        )
+      )
+      const ring = host.querySelector<HTMLElement>(".gaze-bubble")!
+      expect(ring.style.width).toBe(expected + "px")
+      expect(snapshotRef.current?.bubble.errorRadiusPx).toBe(137)
+      expect(snapshotRef.current?.bubble.center).toEqual([0.5, 0.5])
+      expect(snapshotRef.current?.bubble.limited).toBe(false)
+    }
   } finally {
     await act(async () => root.unmount())
     host.remove()

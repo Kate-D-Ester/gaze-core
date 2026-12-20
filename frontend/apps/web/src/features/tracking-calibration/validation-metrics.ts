@@ -7,6 +7,12 @@ import type {
   ValidationViewport,
 } from "./validation-metrics.types"
 
+export function validationTargetKey(
+  reading: Pick<ValidationReading, "targetId" | "target">
+) {
+  return JSON.stringify([reading.targetId, reading.target])
+}
+
 function finitePoint(point: ValidationPoint | null): point is ValidationPoint {
   return !!point && point.length === 2 && point.every(Number.isFinite)
 }
@@ -29,7 +35,7 @@ function summarize(
   const rejections: Record<string, number> = Object.create(null)
   const errors: number[] = []
   for (const reading of readings) {
-    const key = JSON.stringify([reading.targetId, reading.target])
+    const key = validationTargetKey(reading)
     attemptedTargets.add(key)
     let reason = reading.reason
     if (!validViewport(viewport)) {
@@ -135,7 +141,7 @@ export function evaluateValidation(
   const conditions = new Map<string, ValidationReading[]>()
   const displayed: ValidationReading[] = []
   for (const reading of unique) {
-    const key = JSON.stringify([reading.targetId, reading.target])
+    const key = validationTargetKey(reading)
     const target = targets.get(key) ?? []
     target.push(reading)
     targets.set(key, target)

@@ -1,6 +1,6 @@
 # Eye tracking V2
 
-Open `/trial/screen-eye-tracking` for the six-step eye-tracking workspace. Camera capture, pupil detection, eye-model fitting, calibration, and gaze estimation run in the browser and do not require sign-in or the backend. `/v2` redirects to `/trial/screen-eye-tracking` for existing links. The separate backend remains for account authentication and API-key management.
+Open `/trial/screen-eye-tracking` for the six-step eye-tracking workspace. Camera capture, pupil detection, eye-model fitting, calibration, and gaze estimation run in the browser after sign-in. `/v2` redirects to `/trial/screen-eye-tracking` for existing links. The separate backend remains for account authentication and API-key management.
 
 ## Run
 

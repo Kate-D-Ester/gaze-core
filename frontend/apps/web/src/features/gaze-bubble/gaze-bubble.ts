@@ -1,3 +1,4 @@
+import { automaticDiameter, DEFAULT_MAXIMUM } from "./bubble-size"
 import type { Point } from "../eye-tracking/eye-tracking.types"
 import { AdaptiveGazeFilter, StableGazeFilter } from "./adaptive-gaze-filter"
 import type {
@@ -14,10 +15,7 @@ import type {
 
 export const GAZE_BUBBLE_MAX_AGE_MS = 350
 const REMOTE_MAX_AGE_MS = 1000
-const WEBCAM_POSITION_TIME_MS = 100
-// Reference: Newn et al. (CHI PLAY 2017), Tobii Gaze Trace's 150px radius.
-// Adopted in CSS pixels; not a verified Eye Tracker 5/Ghost default.
-const MAX_DIAMETER_PX = 300
+const BINOCULAR_RECOVERY_MS = 1000
 const WINDOW_MS = 160
 const STABLE_MS = 120
 
@@ -39,14 +37,16 @@ export function getGazeBubbleMaxAge(
 
 /** Hard outer size in CSS pixels, shared by the estimator and animated renderer. */
 export function getGazeBubbleMaxDiameter(width: number, height: number) {
-  return Math.min(MAX_DIAMETER_PX, Math.min(width, height) * 0.5)
+  return Math.min(DEFAULT_MAXIMUM, Math.min(width, height) * 0.5)
 }
 
 function distance(a: Point, b: Point) {
   return Math.hypot(a[0] - b[0], a[1] - b[1])
 }
-function outsideView(point: Point) {
-  return point.some((value) => value < 0 || value > 1)
+function outsideView([horizontal, vertical]: Point, width = 1, height = 1) {
+  return (
+    horizontal < 0 || horizontal > width || vertical < 0 || vertical > height
+  )
 }
 
 /** Keep fresh estimates visible. An edge cursor is a display hint, never a gaze measurement. */
@@ -150,6 +150,7 @@ export class GazeBubbleProcessor {
   private profile: GazeBubbleProfile | undefined
   private adaptive = new AdaptiveGazeFilter()
   private remoteStable = new StableGazeFilter()
+  private recoveryUntil = -Infinity
 
   reset() {
     this.history = []
@@ -159,6 +160,7 @@ export class GazeBubbleProcessor {
     this.stable = false
     this.adaptive.reset()
     this.remoteStable.reset()
+    this.recoveryUntil = -Infinity
   }
 
   update(
@@ -222,6 +224,7 @@ export class GazeBubbleProcessor {
       this.reset()
     }
     const current: PixelSample = {
+      motion: sample.motion,
       point: [
         sample.point[0] * options.width,
         sample.point[1] * options.height,
@@ -239,16 +242,17 @@ export class GazeBubbleProcessor {
     const error = options.errorRadiusPx
     const measured = error !== null && Number.isFinite(error) && error >= 0
     const failed = error === Infinity
-    const requested = measured ? Math.max(10, error) : 14
+    const requested = automaticDiameter(error) / 2
+    const displayed = this.recoveryPosition(current, this.center, options)
     const center: Point = [
-      this.center[0] / options.width,
-      this.center[1] / options.height,
+      displayed[0] / options.width,
+      displayed[1] / options.height,
     ]
     const outside = outsideView(sample.point) || outsideView(center)
     return {
       center,
       rawPoint: [...sample.point],
-      radiusPx: failed ? cap : Math.min(cap, requested),
+      radiusPx: Math.min(cap, requested),
       errorRadiusPx: measured || failed ? error : null,
       limited: failed || (measured && error > cap),
       verified: options.verified && measured && !outside,
@@ -257,18 +261,50 @@ export class GazeBubbleProcessor {
     }
   }
 
+  private recoveryPosition(
+    current: PixelSample,
+    center: Point,
+    options: GazeBubbleOptions
+  ): Point {
+    if (current.timestamp >= this.recoveryUntil) {
+      return center
+    }
+    const tolerance = Math.min(options.width, options.height) * 0.05
+    if (distance(current.point, center) <= tolerance) {
+      this.recoveryUntil = -Infinity
+      return center
+    }
+    const weight =
+      (this.recoveryUntil - current.timestamp) / BINOCULAR_RECOVERY_MS
+    return [
+      center[0] + weight * (current.point[0] - center[0]),
+      center[1] + weight * (current.point[1] - center[1]),
+    ]
+  }
+
   private advance(current: PixelSample, options: GazeBubbleOptions) {
     if (
       options.profile === "remote-stable" ||
       options.profile === "remote-webcam"
     ) {
-      this.center = this.remoteStable.advance(
+      if (!current.motion?.binocular) {
+        this.recoveryUntil = -Infinity
+      } else if (
+        options.profile === "remote-webcam" &&
+        this.previous &&
+        !this.previous.motion &&
+        this.center &&
+        outsideView(this.center, options.width, options.height) &&
+        !outsideView(current.point, options.width, options.height)
+      ) {
+        this.recoveryUntil = current.timestamp + BINOCULAR_RECOVERY_MS
+      }
+      const filtered = this.remoteStable.advance(
         current,
         Math.min(options.width, options.height),
         options.profile === "remote-webcam"
-          ? WEBCAM_POSITION_TIME_MS
-          : undefined
       )
+      this.center = this.remoteStable.blendTurn(this.center, filtered)
       return
     }
     if (options.profile === "remote-adaptive") {

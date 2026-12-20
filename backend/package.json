@@ -19,7 +19,8 @@
     "drizzle-orm": "0.45.4",
     "elysia": "1.4.30",
     "postgres": "4.0.0",
-    "resend": "6.37.0"
+    "resend": "6.37.0",
+    "zod": "4"
   },
   "devDependencies": {
     "bun-types": "1.4.4",

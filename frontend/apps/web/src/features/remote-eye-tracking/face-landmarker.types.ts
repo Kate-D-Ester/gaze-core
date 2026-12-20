@@ -1,6 +1,9 @@
 import type { FaceLandmarker } from "@mediapipe/tasks-vision-remote"
 
-export type FaceLandmarkerOptions = { outputFaceBlendshapes?: boolean }
+export type FaceLandmarkerOptions = {
+  outputFaceBlendshapes?: boolean
+  preferCpu?: boolean
+}
 
 export type FaceLandmarkerRuntime = {
   landmarker: FaceLandmarker

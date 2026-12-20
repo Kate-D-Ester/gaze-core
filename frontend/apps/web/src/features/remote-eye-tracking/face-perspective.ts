@@ -1,11 +1,22 @@
 import type { FacePerspectiveInput } from "./face-perspective.types"
 import type {
+  HeadPose,
   Point,
   RemoteMode,
   RemoteObservation,
 } from "./remote-eye-tracking.types"
 
 export const MIN_FACE_SCALE = 0.025
+export const MAX_WEBCAM_PITCH_GAIN = 8
+
+export function pitchBalancedY(
+  appearanceY: number,
+  projectedY: number,
+  [intercept, slope]: Point
+): number {
+  const irisY = intercept + slope * projectedY
+  return appearanceY + (irisY - appearanceY) / 3
+}
 
 const NOMINAL_FOV = (63 * Math.PI) / 180
 // Approximate projected setback from the canthi to the center of rotation,
@@ -21,14 +32,43 @@ export function webcamFocalLength(
   return reference / (2 * Math.tan(NOMINAL_FOV / 2))
 }
 
+export function webcamDepthTravel(
+  pose: HeadPose,
+  setupPoses: number[][]
+): number {
+  if (pose.kind !== "face" || pose.yaw === null || pose.pitch === null) {
+    return 0
+  }
+  const depth = Math.cos(pose.yaw) / pose.scale
+  let nearest = Infinity
+  let farthest = 0
+  for (const sample of setupPoses) {
+    const distance = Math.cos(sample[0]!) / Math.exp(sample[5]!)
+    if (distance > 0 && Number.isFinite(distance)) {
+      nearest = Math.min(nearest, distance)
+      farthest = Math.max(farthest, distance)
+    }
+  }
+  if (farthest === 0 || !(depth > 0) || !Number.isFinite(depth)) {
+    return 0
+  }
+  const reference = Math.max(nearest, Math.min(farthest, depth))
+  const difference = depth / reference - 1
+  // Small shifts in landmark spacing are ordinary detector noise. At larger
+  // rotations the eye spacing is less reliable as a measure of distance.
+  const travel = Math.min(0.2, Math.max(0, Math.abs(difference) - 0.04))
+  return Math.sign(difference) * travel
+}
+
 /** Approximate eye direction and project it to the camera plane up to scale. */
 export function webcamGeometryPoint(
   observation: RemoteObservation,
-  mode: RemoteMode = "webcam"
+  mode: RemoteMode = "webcam",
+  eye?: RemoteObservation["singleRgbEye"]
 ): Point | null {
   const { pose, vectors, width, height } = observation
-  const right = vectors?.rightEye
-  const left = vectors?.leftEye
+  const right = eye ? vectors?.[eye] : vectors?.rightEye
+  const left = eye ? vectors?.[eye] : vectors?.leftEye
   const face = vectors?.face
   if (
     pose?.kind !== "face" ||

@@ -1,0 +1,48 @@
+html.floating,
+html.floating body {
+  background: transparent !important;
+  overflow: hidden;
+  pointer-events: none;
+  margin: 0;
+}
+#cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform;
+  transition: opacity 0.12s ease-out;
+}
+#cursor.visible {
+  opacity: 1;
+}
+#cursor i,
+#cursor b {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+#cursor i {
+  box-sizing: border-box;
+  border: 2px solid #ffdfba;
+  background: radial-gradient(circle, #ffc0840a 35%, #ffb57038 95%);
+  box-shadow:
+    inset 0 0 0 1px #3a1b0675,
+    0 0 0 1px #29160c88,
+    0 3px 12px #120c0a42;
+}
+#cursor b {
+  width: 8px;
+  height: 8px;
+  background: #fff2de;
+  box-shadow:
+    0 0 0 1.5px #512f21ad,
+    0 0 8px #f7af66;
+}
+@media (prefers-reduced-motion: reduce) {
+  #cursor {
+    transition: none;
+  }
+}

@@ -48,3 +48,223 @@
   --radius-4xl: calc(var(--radius) * 2.6);
   --font-sans: "Geist Variable", sans-serif;
 }
+
+.remote-app .eye-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  border-radius: 10px;
+}
+
+[popovertarget="scene-trials"] {
+  cursor: pointer;
+  anchor-name: --trial-trigger;
+}
+
+[popovertarget="scene-trials"]:is(:hover, :has(+ :popover-open)) > svg {
+  color: var(--primary);
+}
+
+[popovertarget="scene-trials"]:has(+ :popover-open) > svg {
+  transform: rotate(180deg);
+}
+
+#scene-trials {
+  position: fixed;
+  inset: 56px auto auto
+    max(var(--gutter), calc((100% - 1550px) / 2 + var(--gutter)));
+  margin: 0;
+  width: min(254px, 100vw - 24px);
+  max-height: calc(100dvh - 76px);
+  overflow: auto;
+  font: 500 14px/1.35 var(--font-sans);
+}
+
+@supports (top: anchor(bottom)) {
+  #scene-trials {
+    position-anchor: --trial-trigger;
+    top: calc(anchor(bottom) + 6px);
+  }
+}
+
+#scene-trials,
+#record-session-options {
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: var(--ink);
+  background: var(--card);
+  box-shadow:
+    0 16px 44px #160c0629,
+    0 3px 8px #160c0614;
+}
+
+[popovertarget="record-session-options"] {
+  anchor-name: --record-trigger;
+}
+
+#record-session-options {
+  position: fixed;
+  inset: 104px var(--gutter) auto auto;
+  margin: 0;
+  padding: 16px;
+  width: min(300px, 100vw - 32px);
+  max-height: calc(100dvh - 120px);
+  overflow: auto;
+}
+
+@supports (top: anchor(bottom)) {
+  #record-session-options {
+    position-anchor: --record-trigger;
+    top: calc(anchor(bottom) + 6px);
+    right: clamp(16px, anchor(right), 100vw - 316px);
+    position-try-fallbacks: flip-block;
+  }
+}
+
+#scene-trials > * {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  min-height: 44px;
+  border-radius: 10px;
+  text-decoration: none;
+  color: inherit;
+}
+
+#scene-trials [aria-current] {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 11%, var(--card));
+}
+
+#scene-trials [aria-current] svg:last-child {
+  margin-inline-start: auto;
+}
+
+#scene-trials a:is(:hover, :focus-visible) {
+  background: var(--muted);
+  outline-offset: -2px;
+}
+
+.remote-app select:not([multiple], [size]) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  background-color: var(--background);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 0 12px;
+  font: 500 14px/1.35 var(--font-sans);
+}
+
+.remote-app select:enabled:hover {
+  border-color: var(--dim);
+}
+
+.remote-app select:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.remote-app select:disabled {
+  color: var(--dim);
+  cursor: not-allowed;
+}
+
+@media (pointer: coarse) {
+  .remote-app select:not([multiple], [size]) {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}
+
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  @media (pointer: fine) {
+    .remote-app select:not([multiple], [size]),
+    .remote-app select:not([multiple], [size])::picker(select) {
+      appearance: base-select;
+    }
+
+    .remote-app select:not([multiple], [size]) {
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      height: auto;
+      padding-block: 6px;
+      overflow-wrap: anywhere;
+    }
+
+    .remote-app select::picker-icon {
+      content: "";
+      width: 8px;
+      height: 8px;
+      margin-inline: 2px;
+      border: solid currentColor;
+      border-width: 0 1.5px 1.5px 0;
+      transform: translateY(-2px) rotate(45deg);
+      color: var(--dim);
+      flex-shrink: 0;
+    }
+
+    .remote-app select:open::picker-icon {
+      transform: translateY(2px) rotate(225deg);
+      color: var(--primary);
+    }
+
+    .remote-app select::picker(select) {
+      margin-block: 5px;
+      padding: 5px;
+      max-width: calc(100vw - 24px);
+      max-height: min(360px, 50dvh);
+      overflow: auto;
+      overscroll-behavior: contain;
+      border-radius: 15px;
+      border: 1px solid var(--line);
+      color: var(--ink);
+      background: var(--card);
+      box-shadow:
+        0 16px 44px #160c0629,
+        0 3px 8px #160c0614;
+    }
+
+    .remote-app select option {
+      display: flex;
+      align-items: center;
+      min-height: 40px;
+      padding: 8px 10px;
+      gap: 10px;
+      border-radius: 9px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .remote-app select option::checkmark {
+      order: 1;
+      margin-inline-start: auto;
+      flex-shrink: 0;
+    }
+
+    .remote-app select option:checked {
+      color: var(--primary);
+      background: color-mix(in srgb, var(--primary) 11%, var(--card));
+    }
+
+    .remote-app select option:enabled:is(:hover, :focus-visible) {
+      background: var(--muted);
+      outline-offset: -2px;
+    }
+
+    .remote-app select option:disabled {
+      color: var(--dim);
+      cursor: not-allowed;
+    }
+  }
+}

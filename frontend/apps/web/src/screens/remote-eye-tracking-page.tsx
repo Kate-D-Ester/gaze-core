@@ -1,4 +1,16 @@
+import {
+  preview,
+  usePreviewOutput,
+} from "@/features/remote-eye-tracking/preview"
+import { LocalData } from "@/features/remote-eye-tracking/local-data"
+import { accountStorage } from "@/features/remote-eye-tracking/account-storage"
+import {
+  livePreviewLifetime,
+  useServerPoint,
+} from "@/features/remote-eye-tracking/use-server-point"
 import { HeatmapHistory } from "@/features/gaze-recording/heatmap-history"
+import { useRemoteTheme } from "@/features/tracking-ui/use-remote-theme"
+import { TrialMenu } from "@/features/tracking-ui/trial-menu"
 import { ScreenRecordingControls } from "@/features/gaze-recording/screen-recording-controls"
 import { assessValidation } from "@/features/tracking-calibration/validation-assessment"
 import { useScreenGeometry } from "@/features/tracking-calibration/use-screen-geometry"
@@ -8,11 +20,30 @@ import {
   RECENTER_TARGETS,
   RECENTER_HOLD,
   PERSONAL_RESIDUAL_TARGETS,
-  alignGazePoint,
+  allAreasProgress,
+  AREA_REFINEMENT_HOLD,
+  areaTargets,
+  fitAllQuarters,
+  assessAreaCorrection,
+  DETAILED_CHECK_TARGETS,
+  SCREEN_AREAS,
   evaluatePersonalResidual,
   evaluateCenterRecenter,
+  recentCenterHold,
+  recentAreaHold,
+  retainResponsiveAreaCorrections,
+  usableAreaHold,
   evaluateReturnCheck,
 } from "@/features/tracking-calibration/session-alignment"
+import type {
+  AreaCorrections,
+  AreaCheckComparison,
+  AreaRefinementAttempt,
+  CenterRecenterResult,
+  CenterCheckIssue,
+  RefinementScope,
+  SessionAlignment,
+} from "@/features/tracking-calibration/session-alignment.types"
 import { CalibrationProfileControls } from "@/features/tracking-calibration/calibration-profile-controls"
 import {
   RGB_VIEWPORT_TOLERANCE_PX,
@@ -25,12 +56,17 @@ import type {
   CalibrationContext,
   CalibrationPayload,
 } from "@/features/tracking-calibration/calibration-profiles.types"
-import { TrackingBrand } from "@/features/tracking-ui/tracking-brand"
+import { useBubbleSettings } from "@/features/gaze-bubble/bubble-settings"
 import { GazeBubbleOverlay } from "@/features/gaze-bubble/gaze-bubble-overlay"
+import type { GazeBubbleOverlaySnapshot } from "@/features/gaze-bubble/gaze-bubble-overlay.types"
 import { GAZE_BUBBLE_MAX_AGE_MS } from "@/features/gaze-bubble/gaze-bubble"
 import { hasRemoteHeadCompensation } from "@/features/remote-eye-tracking/joint-motion-calibration"
 import {
   HEAD_CHECK_TARGETS,
+  scoreFreeMotion,
+  gazeShiftTargets,
+  scoreGazeShifts,
+  fitWebcamTurn,
   HEAD_CHECK_PHASES,
   webcamHeadCenter,
   HEAD_CHECK_MOVEMENTS,
@@ -41,7 +77,12 @@ import {
   CalibratedHeadRange,
   HeadMovementCheckControls,
 } from "@/features/remote-eye-tracking/components/calibrated-head-range"
-import { RemoteValidationSummary } from "@/features/remote-eye-tracking/components/remote-validation-summary"
+import {
+  AccuracyMap,
+  AreaAccuracy,
+  centerCheckFeedback,
+  RemoteValidationSummary,
+} from "@/features/remote-eye-tracking/components/remote-validation-summary"
 import { REMOTE_MODES } from "@/features/remote-eye-tracking/components/remote-setup"
 
 import { HeadReadout } from "@/features/remote-eye-tracking/components/head-readout"
@@ -54,7 +95,6 @@ import { RemoteVectorReadout } from "@/features/remote-eye-tracking/components/r
 import { GazeOffsetControls } from "@/features/eye-tracking/components/gaze-offset-controls"
 import { SavedCameraOption } from "@/features/eye-tracking/components/saved-camera-option"
 import { CameraResolutionControls } from "@/features/eye-tracking/components/camera-source-type"
-import { applyGazeOffset } from "@/features/eye-tracking/gaze-offset"
 import { useCameraSourcePreferences } from "@/features/eye-tracking/use-camera-source-preferences"
 import {
   isRgbMode,
@@ -65,13 +105,21 @@ import { useGazeAdjustment } from "@/features/eye-tracking/use-gaze-adjustment"
 import {
   createRemotePoseSupport,
   evaluateRemoteValidation,
+  suggestCheckOffset,
+  projectViewport,
   poseSupported,
+  withinWebcamTrackingRange,
   predictRemoteGaze,
+  remoteScreenPoint,
+  remoteTrackingPoint,
   predictRemoteGazeWithoutHeadCorrection,
   remoteFeatureVersion,
   validObservation,
+  WebcamPrediction,
+  webcamMotion,
 } from "@/features/remote-eye-tracking/calibration"
 import { RemoteCalibrationOverlay } from "@/features/remote-eye-tracking/calibration-overlay"
+import type { TargetCollectorOptions } from "@/features/remote-eye-tracking/sample-collector.types"
 import { AdaptiveCalibrationOverlay } from "@/features/remote-eye-tracking/adaptive-calibration-overlay"
 import type {
   AdaptiveCalibrationResult,
@@ -95,12 +143,16 @@ import type {
   Point,
   Rect,
   RemoteCalibration,
+  RemoteObservation,
   RemoteMode,
   ValidationResult,
 } from "@/features/remote-eye-tracking/remote-eye-tracking.types"
 import {
   usePhoneRotation,
   useRemoteTracker,
+  desktopFrame,
+  desktopProjection,
+  useDesktopFrame,
   useWebcamPlacement,
 } from "@/features/remote-eye-tracking/use-remote-tracker"
 import {
@@ -130,9 +182,10 @@ import {
   Square,
   SwitchCamera,
   X,
+  Moon,
+  Sun,
 } from "lucide-react"
-import Link from "next/link"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   EyeAppStyles,
   StatusLightStyles,
@@ -155,28 +208,36 @@ import {
   RemoteGoodStyles,
   RemoteHeadPanelStyles,
   RemoteHeaderToolsStyles,
-  RemoteIconButtonStyles,
   RemoteLiveStatusStyles,
   RemoteMutedStyles,
   RemotePageHeadingStyles,
   RemotePanelTitleStyles,
   RemotePreviewFooterStyles,
-  RemoteSetupHeadingStyles,
   RemoteSummaryStyles,
   RemoteTitleStyles,
-  RemoteTooltipStyles,
   RemoteWorkspaceStyles,
 } from "../features/tracking-ui/remote-styles"
 import type {
+  AreaRefinementEvidence,
+  CheckBiasAdjustment,
+  FreeMotionBenchmark,
+  ShiftReport,
+  ShiftSummaryProps,
+  MovementSummaryProps,
   RemoteCaptureKind,
   RemotePreviewDimensions,
+  WebcamAccuracyReference,
+  WebcamCenterIssue,
   WebcamRecenterAdjustment,
   WebcamMovementCheck,
+  RemoteEyeTrackingPageProps,
 } from "./remote-eye-tracking-page.types"
 const FULL_ROI: Rect = { x: 0, y: 0, width: 1, height: 1 }
 const CHECK_TARGETS: Partial<Record<RemoteCaptureKind, Point[]>> = {
   "movement-check": HEAD_CHECK_TARGETS,
+  "free-motion": HEAD_CHECK_TARGETS,
   check: RETURN_CHECK_TARGETS,
+  detailed: DETAILED_CHECK_TARGETS,
   recenter: RECENTER_TARGETS,
 }
 const CAPTURE_PHASES = {
@@ -185,16 +246,114 @@ const CAPTURE_PHASES = {
   validate: "validation",
   check: "check",
   repair: "repair",
+  detailed: "validation",
+  area: "repair",
   recenter: "recenter",
   "movement-check": "movement-check",
+  "free-motion": "free-motion",
+  "gaze-shifts": "gaze-shifts",
 } as const
-export function RemoteEyeTrackingPage() {
+function checkInstructions(
+  capture: RemoteCaptureKind,
+  area: RefinementScope,
+  axis: HeadCheckAxis,
+  centerHoldOptions: TargetCollectorOptions,
+  areaHoldOptions: TargetCollectorOptions
+) {
+  switch (capture) {
+    case "area":
+      if (area === "all") {
+        return {
+          targets: areaTargets(area),
+          stageLabel: "All quarters",
+          captureStageId: "all-quarters",
+          targetProgressLabel: allAreasProgress,
+          collectionOptions: areaHoldOptions,
+          finalTargetOptions: centerHoldOptions,
+          completeOnFinalHold: true,
+          welcomeTitle: "Improve all quarters",
+          welcomeInstruction:
+            "Follow five dots in each quarter, then look at the center. We'll keep your previous center if the check is inconclusive.",
+        }
+      }
+      return {
+        targets: areaTargets(area),
+        captureStageId: area,
+        stageLabel: SCREEN_AREAS[area],
+        collectionOptions: areaHoldOptions,
+        welcomeTitle: `Improve ${SCREEN_AREAS[area].toLowerCase()}`,
+        welcomeInstruction: "Follow five dots. Two will check the correction.",
+      }
+    case "detailed":
+      return {
+        captureStageId: "detailed",
+        welcomeTitle: "Detailed accuracy check",
+        welcomeInstruction:
+          "Follow 13 dots to measure error across the screen.",
+      }
+    case "recenter":
+      return {
+        autoStart: true,
+        collectionOptions: centerHoldOptions,
+        completeOnFinalHold: true,
+        stageLabel: "Recenter",
+        stageInstruction:
+          "Look at the center dot until it disappears. It anchors your gaze in your current position.",
+      }
+    case "gaze-shifts":
+      return {
+        welcomeTitle: "Follow the jumps",
+        welcomeInstruction:
+          "Turn your head slightly left. Follow the dot with your eyes, even for tiny jumps. Halfway through, turn slightly right on cue. About 27 seconds. This won't change calibration.",
+        startButtonLabel: "Start without video",
+      }
+    case "free-motion":
+      return {
+        welcomeTitle: "Five fixed dots",
+        welcomeInstruction:
+          "Keep looking at each dot. Start still, then turn, nod, tilt, shift sideways and vertically, and lean in and out. Return to neutral on cue. About 2 minutes.",
+        startButtonLabel: "Start without video",
+      }
+    case "movement-check":
+      return {
+        movementAxis: axis,
+        welcomeTitle: HEAD_CHECK_MOVEMENTS[axis].label + " check",
+        welcomeInstruction:
+          "Look at each of five dots. Start facing forward, follow the movement cue, then hold still until the dot changes.",
+        startButtonLabel: "Start movement check",
+      }
+    default:
+      return {}
+  }
+}
+function latestCenterSamples(samples: CalibrationSample[]) {
+  return recentCenterHold(samples, (sample) => sample.observation.timestamp)
+}
+function latestAreaSamples(samples: CalibrationSample[]) {
+  return recentAreaHold(samples, (sample) => sample.observation.timestamp)
+}
+export function RemoteEyeTrackingPage({
+  controls,
+  permission,
+}: RemoteEyeTrackingPageProps = {}) {
+  const native = preview()?.desktop === true
+  const account = preview()?.account
+  const storage = useMemo(
+    () => (account ? accountStorage(account.id) : undefined),
+    [account]
+  )
+  const initialMode = preview()?.phone ? "mobile" : "webcam"
+  const { theme, toggleTheme } = useRemoteTheme()
   const screenGeometry = useScreenGeometry()
-  const [mode, setMode] = useState<RemoteMode | null>(null)
-  const [step, setStep] = useState(0)
+  const [mode, setMode] = useState<RemoteMode | null>(
+    native ? initialMode : null
+  )
+  const [step, setStep] = useState(native ? 1 : 0)
   const [advanceAfterStart, setAdvanceAfterStart] = useState(false)
   const { deviceId, setDeviceId } = useCameraSourcePreferences(
-    `remote-${mode ?? "webcam"}`
+    `remote-${mode ?? "webcam"}`,
+    undefined,
+    account?.id
   )
   const [roi, setRoi] = useState<Rect>(FULL_ROI)
   const [threshold, setThreshold] = useState(0)
@@ -211,7 +370,20 @@ export function RemoteEyeTrackingPage() {
   const { offset, setOffset } = useGazeAdjustment(calibration)
   const [lastRecenter, setLastRecenter] =
     useState<WebcamRecenterAdjustment | null>(null)
+  const [centerIssue, setCenterIssue] = useState<WebcamCenterIssue | null>(null)
+  const lastCenterIssue =
+    centerIssue?.model === calibration ? centerIssue : null
   const { alignment, setAlignment } = useSessionAlignment(calibration)
+  const [refiningArea, setRefiningArea] = useState<RefinementScope>("top-left")
+  const [areaHistory, setAreaHistory] = useState<AreaRefinementAttempt[]>([])
+  const [areaEvidence, setAreaEvidence] =
+    useState<AreaRefinementEvidence | null>(null)
+  const lastRefinement = areaHistory.at(-1)
+  const [areaComparison, setAreaComparison] =
+    useState<AreaCheckComparison | null>(null)
+  const [pendingVerification, setPendingVerification] = useState(false)
+  const [validationAlignment, setValidationAlignment] =
+    useState<SessionAlignment | null>(null)
   const neutralHead =
     fiveDotSetup && calibration && lastRecenter?.model === calibration
       ? lastRecenter.neutral
@@ -219,11 +391,25 @@ export function RemoteEyeTrackingPage() {
   const [movementAxis, setMovementAxis] = useState<HeadCheckAxis>("x")
   const [lastMovementCheck, setLastMovementCheck] =
     useState<WebcamMovementCheck | null>(null)
-  const movementReport =
-    lastMovementCheck?.model === calibration ? lastMovementCheck.report : null
+  const [benchmark, setBenchmark] = useState<FreeMotionBenchmark | null>(null)
+  const [shiftTargets, setShiftTargets] = useState<Point[]>([])
+  const shiftStarts = useRef<number[]>([])
+  const [shiftReport, setShiftReport] = useState<ShiftReport | null>(null)
+  const [accuracyReference, setAccuracyReference] =
+    useState<WebcamAccuracyReference | null>(null)
   const [validationOffset, setValidationOffset] = useState<Point>([0, 0])
+  const [biasAdjustment, setBiasAdjustment] =
+    useState<CheckBiasAdjustment | null>(null)
   const [validationPresenceEpoch, setValidationPresenceEpoch] = useState(0)
   const [validation, setValidation] = useState<ValidationResult | null>(null)
+  const [resultView, setResultView] = useState(native ? "Live" : "Check")
+  const [validationSize, setValidationSize] =
+    useState<RemotePreviewDimensions | null>(null)
+  const showMap =
+    step === 5 &&
+    resultView === "Check" &&
+    validationSize &&
+    validation?.targets?.length
   const [validationRequirements, setValidationRequirements] = useState({
     targetCount: 5,
     minimumSamples: 18,
@@ -238,27 +424,60 @@ export function RemoteEyeTrackingPage() {
     CalibrationSample[]
   >([])
   const [viewport, setViewport] = useState({ width: 0, height: 0 })
+  const [anchor, setAnchor] = useState<ReturnType<typeof desktopFrame>>(null)
+  const frame = useDesktopFrame(mode === "webcam" && !!calibration)
+  const desktop = mode === "webcam" && calibration ? anchor : null
+  const projection = useMemo(
+    () => desktopProjection(desktop, frame, native),
+    [desktop, frame, native]
+  )
+  const [checkedProjection, setCheckedProjection] = useState("")
+  const projectionKey = useMemo(
+    () => (projection?.changed ? JSON.stringify(projection) : ""),
+    [projection]
+  )
+  const viewChanged = checkedProjection !== projectionKey
+  const profileWidth = desktop?.width ?? screenGeometry.width
+  const profileHeight = desktop?.height ?? screenGeometry.height
   const [capture, setCapture] = useState<RemoteCaptureKind | null>(null)
+  const motionTest = capture === "free-motion" || capture === "gaze-shifts"
   const [correctionRequest, setCorrectionRequest] = useState(0)
   const [showGaze, setShowGaze] = useState(false)
-  const [showVectors, setShowVectors] = useState(true)
+  const gazeSnapshot = useRef<GazeBubbleOverlaySnapshot | null>(null)
+  const [showVectors, setShowVectors] = useState(false)
   const [notice, setNotice] = useState("")
   const [recordCalibration, setRecordCalibration] = useState(false)
   const recording = useRemoteCapture()
+  const downloadLabel = recording.session
+    ? "Download session ZIP"
+    : "Download & clear"
   const { stop: stopRecording, observe: recordObservation } = recording
-  const clearCalibration = useCallback(() => {
-    stopRecording("setup-changed")
+  const clearCorrectionChecks = useCallback(() => {
     setLastMovementCheck(null)
-    setCalibration(null)
+    setAccuracyReference(null)
+  }, [])
+  const resetLiveCheck = useCallback(() => {
+    clearCorrectionChecks()
     setValidation(null)
     setCapture(null)
     setShowGaze(false)
+  }, [clearCorrectionChecks])
+  const clearCalibration = useCallback(() => {
+    stopRecording("setup-changed")
+    setBenchmark(null)
+    setShiftReport(null)
+    resetLiveCheck()
+    setPendingVerification(false)
+    setCalibration(null)
+    setAreaHistory([])
+    setAreaEvidence(null)
+    setAreaComparison(null)
     setSamples([])
     setHeadSamples([])
     setRefinement(undefined)
     setSphereDiagnostic(null)
     setValidationSamples([])
-  }, [stopRecording])
+  }, [resetLiveCheck, stopRecording])
   const settings = useMemo(
     () => ({ roi, threshold, irRollCompensation }),
     [roi, threshold, irRollCompensation]
@@ -276,15 +495,18 @@ export function RemoteEyeTrackingPage() {
     settings,
     () => {
       stopRecording("camera-interrupted")
+      resetLiveCheck()
       setAdvanceAfterStart(false)
-      setValidation(null)
-      setCapture(null)
-      setShowGaze(false)
       setStep(1)
       setNotice("Camera paused · calibration kept. Reconnect the same camera.")
     },
     () => {
-      if (capture && capture !== "validate") {
+      if (
+        capture &&
+        capture !== "validate" &&
+        capture !== "detailed" &&
+        !motionTest
+      ) {
         stopRecording("tracking-interrupted")
         setCapture(null)
         setNotice(
@@ -322,23 +544,20 @@ export function RemoteEyeTrackingPage() {
           : ""
       )
     },
-    [clearCalibration, ready, replaying]
+    [clearCalibration, ready, replaying, setNotice]
   )
   const phoneRotation = usePhoneRotation(
     mobile && ready && !replaying,
     invalidateCalibration
   )
   const observation = tracker.observation
-  useEffect(() => {
-    if (observation) {
-      recordObservation(observation)
-    }
-  }, [observation, recordObservation])
   const valid = ready && !!observation && validObservation(observation)
   const faceClipped =
     fiveDotSetup && valid && !replaying ? isFaceClipped(observation) : null
   const calibrationSignalReady =
-    valid && (!observation?.baseModelVersion || hasRgbBasePoint(observation))
+    valid &&
+    !observation?.singleRgbEye &&
+    (!observation?.baseModelVersion || hasRgbBasePoint(observation))
   const presenceEpoch = fiveDotSetup ? tracker.webcamPresenceEpoch : 0
   const [captureStart, setCaptureStart] = useState({
     kind: capture,
@@ -349,10 +568,20 @@ export function RemoteEyeTrackingPage() {
   }
   const previousTrackingSession =
     validation !== null && validationPresenceEpoch !== presenceEpoch
-  const activeCalibration = ready && !replaying ? calibration : null
+  const movementReport =
+    lastMovementCheck?.model === calibration &&
+    lastMovementCheck.presenceEpoch === presenceEpoch &&
+    lastMovementCheck.report.alignment === alignment &&
+    offset.every((value, i) => value === lastMovementCheck.report.offset[i]) &&
+    viewportMatches(lastMovementCheck.report.viewport, screenGeometry, 0)
+      ? lastMovementCheck.report
+      : null
+  const activeCalibration =
+    ready && !replaying && (!desktop || projection) ? calibration : null
   if (advanceAfterStart && ready) {
     setAdvanceAfterStart(false)
-    setStep(calibration ? 5 : 3)
+    const resumeStep = pendingVerification ? 4 : 5
+    setStep(calibration ? resumeStep : 3)
   }
   const cameraIdentity = useCameraIdentity(tracker.cameraDeviceId ?? deviceId)
   const { placement, positions, setPlacement } = useWebcamPlacement(
@@ -363,7 +592,7 @@ export function RemoteEyeTrackingPage() {
     fiveDotSetup &&
     (placement.position !== "unspecified" || placement.tilt !== "unspecified")
   let observedVersion = calibration?.featureVersion ?? ""
-  if (valid && observation) {
+  if (valid && observation && !observation.singleRgbEye) {
     observedVersion = remoteFeatureVersion(observation)
   }
   const [lastFeatureVersion, setLastFeatureVersion] = useState("")
@@ -394,12 +623,14 @@ export function RemoteEyeTrackingPage() {
       height: inputHeight,
       inputTransform: "camera-raw",
       outputSpace: "screen",
-      screenAspect: screenGeometry.aspectRatio,
+      screenAspect: profileHeight ? profileWidth / profileHeight : 0,
       setupKey: JSON.stringify({
         ...(!fiveDotSetup && { roi, irRollCompensation }),
-        viewport: [screenGeometry.width, screenGeometry.height],
+        viewport: [profileWidth, profileHeight],
         ...(mobile && phoneRotation !== null && { phoneRotation }),
-        ...(hasPlacement && { webcamPlacement: placement }),
+        ...((hasPlacement || (account && fiveDotSetup)) && {
+          webcamPlacement: placement,
+        }),
       }),
       geometryId: null,
     }
@@ -413,12 +644,12 @@ export function RemoteEyeTrackingPage() {
     inputHeight,
     roi,
     irRollCompensation,
-    screenGeometry.width,
-    screenGeometry.height,
-    screenGeometry.aspectRatio,
+    profileWidth,
+    profileHeight,
     mobile,
     phoneRotation,
     hasPlacement,
+    account,
     fiveDotSetup,
     placement,
   ])
@@ -427,36 +658,69 @@ export function RemoteEyeTrackingPage() {
     [calibration]
   )
   const profiles = useSavedCalibration({
+    storage,
     context: profileContext,
     payload: profilePayload,
     offset,
     alignment,
     ready,
-    disabled: !!capture || replaying,
+    disabled: !!capture || replaying || pendingVerification,
     onIncompatible: invalidateCalibration,
     onLoaded: (payload, savedOffset, savedAlignment) => {
       if (payload.kind !== "remote") {
         return
       }
+      clearCorrectionChecks()
       setLastRecenter(null)
-      setNotice("")
+      const loadedViewport = {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }
+      const areas = savedAlignment?.areas
+      const responsiveAreas =
+        areas && retainResponsiveAreaCorrections(areas, loadedViewport)
+      const skippedAreas = responsiveAreas !== areas
+      setNotice(
+        skippedAreas
+          ? "Skipped saved quarter corrections that compressed gaze movement."
+          : ""
+      )
+      setPendingVerification(false)
       setCalibration(payload.model)
+      setAreaHistory([])
+      setAreaEvidence(null)
+      setAreaComparison(null)
       setOffset(savedOffset, payload.model)
-      setAlignment(savedAlignment, payload.model)
+      setAlignment(
+        savedAlignment && skippedAreas
+          ? { ...savedAlignment, areas: responsiveAreas }
+          : savedAlignment,
+        payload.model
+      )
       setSamples([])
       setHeadSamples([])
       setRefinement(undefined)
       setSphereDiagnostic(null)
       setValidationSamples([])
       setValidation(null)
-      setViewport({ width: window.innerWidth, height: window.innerHeight })
+      setViewport(loadedViewport)
+      preview()?.captureDisplay?.()
+      setAnchor(desktopFrame())
+      setCheckedProjection("")
+      if (native) {
+        setResultView("Live")
+      }
       setShowGaze(true)
       setStep(5)
     },
   })
-  const supported =
+  const withinCalibration =
     !activeCalibration ||
     poseSupported(activeCalibration, observation?.pose ?? null)
+  const withinTrackingRange =
+    fiveDotSetup && activeCalibration
+      ? withinWebcamTrackingRange(activeCalibration, observation?.pose ?? null)
+      : withinCalibration
   const checkedPoseSupport = useMemo(() => {
     if (!calibration || validationSamples.length === 0) {
       return null
@@ -476,11 +740,124 @@ export function RemoteEyeTrackingPage() {
   const withinCheckedPose =
     checkedPoseSupport !== null &&
     poseSupported(checkedPoseSupport, observation?.pose ?? null, "validation")
-  const mappedPoint =
-    activeCalibration && observation
-      ? predictRemoteGaze(activeCalibration, observation)
+  const useService =
+    Boolean(preview()?.desktop) ||
+    (mode === "webcam" && Boolean(preview()?.ticket))
+  const server = useServerPoint(
+    useService ? activeCalibration : null,
+    samples,
+    observation,
+    tracker.webcamTrackingEpoch
+  )
+  const serviceLabel = activeCalibration ? server.status : "Video stays local"
+  const liveSample = useService
+    ? (server.reading?.observation ?? null)
+    : observation
+  const livePrediction = useMemo(
+    () =>
+      !useService && activeCalibration
+        ? new WebcamPrediction(activeCalibration)
+        : null,
+    [activeCalibration, useService]
+  )
+  const cursorMotion = useMemo(
+    () =>
+      mode === "webcam" && liveSample ? webcamMotion(liveSample) : undefined,
+    [mode, liveSample]
+  )
+  const localMappedPoint = useMemo(
+    () =>
+      livePrediction?.predict(observation, tracker.webcamTrackingEpoch) ?? null,
+    [livePrediction, observation, tracker.webcamTrackingEpoch]
+  )
+  const mappedPoint = useService
+    ? (server.reading?.point ?? null)
+    : localMappedPoint
+  const calibratedPoint = remoteTrackingPoint(
+    mappedPoint,
+    alignment,
+    offset,
+    activeCalibration,
+    liveSample
+  )
+  const projectedPoint = projectViewport(calibratedPoint, projection)
+  const point =
+    projection?.changed &&
+    projectedPoint?.some((value) => value < 0 || value > 1)
+      ? null
+      : projectedPoint
+  const localOffset = useMemo<Point>(
+    () =>
+      projection
+        ? [offset[0] * projection.scale[0], offset[1] * projection.scale[1]]
+        : offset,
+    [projection, offset]
+  )
+  useEffect(() => {
+    if (observation && recording.status === "recording") {
+      recordObservation(observation, point)
+    }
+  }, [observation, point, recordObservation, recording.status])
+  function originalOffset(value: Point): Point {
+    return projection
+      ? [value[0] / projection.scale[0], value[1] / projection.scale[1]]
+      : value
+  }
+  const areaReading = useCallback(
+    ({ observation, target, targetId }: CalibrationSample) => ({
+      target,
+      targetId,
+      timestamp: observation.timestamp,
+      point: projectViewport(
+        remoteScreenPoint(
+          calibration && predictRemoteGaze(calibration, observation),
+          alignment,
+          offset,
+          !!projection?.changed
+        ),
+        projection
+      ),
+      reason: observation.reason,
+    }),
+    [calibration, alignment, offset, projection]
+  )
+  const centerHoldOptions = useMemo<TargetCollectorOptions>(
+    () => ({
+      ...RECENTER_HOLD,
+      canComplete(samples) {
+        const { status } = evaluateCenterRecenter(
+          latestCenterSamples(samples).map(areaReading),
+          { width: window.innerWidth, height: window.innerHeight },
+          localOffset,
+          projection?.changed ? undefined : alignment?.areas
+        )
+        return status === "aligned" || status === "adjusted"
+      },
+    }),
+    [areaReading, localOffset, alignment?.areas, projection]
+  )
+  const areaHoldOptions = useMemo<TargetCollectorOptions>(
+    () => ({
+      ...AREA_REFINEMENT_HOLD,
+      canComplete(samples) {
+        return usableAreaHold(latestAreaSamples(samples).map(areaReading), {
+          width: window.innerWidth,
+          height: window.innerHeight,
+        })
+      },
+    }),
+    [areaReading]
+  )
+  const recenterFixation =
+    point &&
+    observation &&
+    lastRecenter?.model === activeCalibration &&
+    lastRecenter.after === offset &&
+    lastRecenter.fixation &&
+    observation.timestamp <= lastRecenter.fixation.timestamp
+      ? lastRecenter.fixation
       : null
-  const point = applyGazeOffset(alignGazePoint(mappedPoint, alignment), offset)
+  const singleEye = fiveDotSetup && Boolean(observation?.singleRgbEye)
   const liveTrace = useRemoteLiveTrace({
     calibration: activeCalibration,
     alignment,
@@ -502,28 +879,97 @@ export function RemoteEyeTrackingPage() {
       : null
   const adjustedSinceValidation =
     validation !== null &&
-    offset.some((value, index) => value !== validationOffset[index])
+    (viewChanged ||
+      alignment !== validationAlignment ||
+      offset.some((value, index) => value !== validationOffset[index]))
+  const bubbleError =
+    singleEye || adjustedSinceValidation || previousTrackingSession
+      ? null
+      : (validation?.p95Pixels ?? null)
+  const { size: bubbleSize, settings: bubbleSettings } = useBubbleSettings(
+    bubbleError,
+    storage
+  )
+  usePreviewOutput(
+    (mode === "webcam" || mode === "mobile") &&
+      (step === 5 || (step === 1 && native)) &&
+      !pendingVerification &&
+      !capture &&
+      !!activeCalibration &&
+      !!server.reading,
+    ready ||
+      tracker.status === "loading" ||
+      !!capture ||
+      recording.status === "recording",
+    liveSample,
+    native ? calibratedPoint : projectedPoint,
+    cursorMotion,
+    bubbleSize
+  )
+  const suggestedShift = useMemo(
+    () =>
+      fiveDotSetup &&
+      validation &&
+      validationSize &&
+      !projection?.changed &&
+      !alignment &&
+      !previousTrackingSession &&
+      !adjustedSinceValidation &&
+      offset.every((value) => value === 0)
+        ? suggestCheckOffset(validation, validationSize)
+        : null,
+    [
+      fiveDotSetup,
+      validation,
+      validationSize,
+      projection?.changed,
+      alignment,
+      previousTrackingSession,
+      adjustedSinceValidation,
+      offset,
+    ]
+  )
   useEffect(() => {
+    let resizeTimer: number | undefined
     const invalidate = () => {
+      window.clearTimeout(resizeTimer)
       const current = { width: window.innerWidth, height: window.innerHeight }
       if (
         !calibration ||
         capture ||
-        viewportMatches(
-          viewport,
-          current,
-          fiveDotSetup ? RGB_VIEWPORT_TOLERANCE_PX : 0
-        )
+        (desktop
+          ? desktopProjection(desktop, desktopFrame(), native)
+          : viewportMatches(
+              viewport,
+              current,
+              fiveDotSetup ? RGB_VIEWPORT_TOLERANCE_PX : 0
+            ))
       ) {
         return
       }
-      invalidateCalibration(viewportMismatchReason(viewport, current))
+      if (!desktop) {
+        invalidateCalibration(viewportMismatchReason(viewport, current))
+        return
+      }
+      resizeTimer = window.setTimeout(() => {
+        if (
+          !document.hidden &&
+          !desktopProjection(desktop, desktopFrame(), native)
+        ) {
+          invalidateCalibration(viewportMismatchReason(viewport, current))
+        }
+      }, 800)
     }
     const hidden = () => {
+      invalidate()
       if (document.hidden && mode) {
         stopRecording("page-hidden")
-        setCapture(null)
-        setShowGaze(false)
+        if (capture === "movement-check" || motionTest) {
+          setCapture(null)
+          setNotice(
+            "Repeat the movement check without switching apps between poses."
+          )
+        }
       }
     }
     // An empty setup has nothing to invalidate. On rotation a late resize
@@ -533,15 +979,20 @@ export function RemoteEyeTrackingPage() {
     // Capture can end while resized even when saved profiles are unavailable.
     invalidate()
     return () => {
+      window.clearTimeout(resizeTimer)
       window.removeEventListener("resize", invalidate)
       document.removeEventListener("visibilitychange", hidden)
     }
   }, [
     mode,
     capture,
+    motionTest,
     calibration,
     fiveDotSetup,
     viewport,
+    desktop,
+    native,
+    frame,
     invalidateCalibration,
     stopRecording,
   ])
@@ -561,9 +1012,7 @@ export function RemoteEyeTrackingPage() {
       return
     }
     stopRecording("camera-restarted")
-    setValidation(null)
-    setCapture(null)
-    setShowGaze(false)
+    resetLiveCheck()
     setNotice("")
     void startTracker(mode, deviceId || undefined)
     // Starting a replacement stream synchronously stops the old session first.
@@ -582,11 +1031,12 @@ export function RemoteEyeTrackingPage() {
   }
   function stop() {
     stopRecording("camera-stopped", partialRecordingResults())
+    if (native) {
+      preview()?.onStop?.()
+    }
+    resetLiveCheck()
     setAdvanceAfterStart(false)
     stopTracker()
-    setCapture(null)
-    setShowGaze(false)
-    setValidation(null)
     setStep(1)
   }
   function returnToCameraChoices() {
@@ -606,7 +1056,7 @@ export function RemoteEyeTrackingPage() {
     }
     goToStep(step === 3 ? 1 : step - 1)
   }
-  const allowedSteps = [0]
+  const allowedSteps: number[] = native ? [] : [0]
   if (mode) {
     allowedSteps.push(1)
   }
@@ -614,7 +1064,10 @@ export function RemoteEyeTrackingPage() {
     allowedSteps.push(3)
   }
   if (activeCalibration) {
-    allowedSteps.push(4, 5)
+    allowedSteps.push(4)
+    if (!pendingVerification) {
+      allowedSteps.push(5)
+    }
   }
   function goToStep(nextStep: number) {
     if (!allowedSteps.includes(nextStep)) {
@@ -631,20 +1084,201 @@ export function RemoteEyeTrackingPage() {
     setNotice("")
     setStep(nextStep)
   }
+  function recordCenterIssue(
+    model: RemoteCalibration,
+    reason: CenterCheckIssue
+  ) {
+    const attempts = (lastCenterIssue?.attempts ?? 0) + 1
+    setCenterIssue({ model, reason, attempts })
+    return attempts
+  }
+  function applyRecenter(
+    model: RemoteCalibration,
+    result: CenterRecenterResult,
+    hold: CalibrationSample[]
+  ): string {
+    setShowGaze(true)
+    if (result.status === "unstable" || result.status === "too-far") {
+      const reason = result.status === "too-far" ? "too-far" : result.reason
+      const attempts = recordCenterIssue(model, reason)
+      const { detail, next } = centerCheckFeedback(reason, attempts > 1)
+      return `Center kept. ${detail} ${next}`
+    }
+    setCenterIssue(null)
+    const neutral = webcamHeadCenter(hold)
+    const after =
+      result.status === "adjusted" ? originalOffset(result.offset) : offset
+    const lastSample = hold.at(-1)
+    setLastRecenter({
+      model,
+      before: offset,
+      after,
+      previousNeutral: neutralHead,
+      neutral: neutral ?? neutralHead,
+      fixation: lastSample && {
+        point: result.fixation,
+        timestamp: lastSample.observation.timestamp,
+      },
+    })
+    if (result.status === "adjusted") {
+      setOffset(after)
+    }
+    const gazeMessage =
+      result.status === "adjusted"
+        ? `Gaze recentered by ${Math.round(result.shiftPixels)} px.`
+        : "Gaze is already centered."
+    return `${gazeMessage} ${neutral ? "Head angles reset." : "Hold your head still to reset the head angles too."}`
+  }
+  function undoRecenter() {
+    if (!lastRecenter?.before) {
+      return
+    }
+    setOffset(lastRecenter.before)
+    setLastRecenter({
+      ...lastRecenter,
+      neutral: lastRecenter.previousNeutral,
+      previousNeutral: null,
+      before: null,
+      after: lastRecenter.before,
+      fixation: undefined,
+    })
+    setNotice("Previous head and gaze centers restored.")
+  }
+  function applyRefinedAreas(areas: AreaCorrections) {
+    const base: SessionAlignment = alignment ?? {
+      method: "translation",
+      offset: [0, 0],
+      verified: false,
+      targetCount: 5,
+    }
+    const next = { ...base, areas }
+    setAlignment(next)
+    setLastMovementCheck(null)
+    return next
+  }
+  function recordAreaAttempt(
+    attempt: Omit<AreaRefinementAttempt, "before" | "scope">
+  ) {
+    setAreaHistory((previous) => [
+      ...previous.slice(-7),
+      { ...attempt, scope: refiningArea, before: { offset, alignment } },
+    ])
+    setAreaComparison(null)
+  }
+  function restoreFiveDotCalibration() {
+    if (calibration?.webcamDrift || calibration?.webcamTurnGain) {
+      updateMovementCorrection()
+    }
+    setAlignment(null)
+    setOffset([0, 0])
+    setLastRecenter(null)
+    setCenterIssue(null)
+    setLastMovementCheck(null)
+    setAreaComparison(null)
+    setShowGaze(true)
+    setNotice("Restored your five-dot calibration.")
+  }
+  function updateMovementCorrection(
+    correction?: RemoteCalibration["webcamDrift"] | number
+  ) {
+    if (!calibration) {
+      return
+    }
+    const updated = {
+      ...calibration,
+      webcamDrift: typeof correction === "number" ? undefined : correction,
+      webcamTurnGain: typeof correction === "number" ? correction : undefined,
+    }
+    setCalibration(updated)
+    setAlignment(alignment, updated)
+    setOffset(offset, updated)
+    setLastRecenter(null)
+    setAreaComparison(null)
+    setValidation(null)
+    setValidationSamples([])
+    clearCorrectionChecks()
+    setNotice(
+      correction
+        ? "Movement correction applied. Check accuracy with fresh dots."
+        : "Movement correction removed."
+    )
+    if (correction) {
+      setCapture("validate")
+    }
+  }
   function finishCapture(
     collected: CalibrationSample[],
     dimensions: RemotePreviewDimensions,
     attempts?: CalibrationSample[]
   ) {
-    setCapture(null)
     if (capture !== "movement-check") {
       setShowGaze(false)
     }
     if (replaying) {
       return
     }
+    if (motionTest && calibration) {
+      const predictor = new WebcamPrediction(calibration)
+      const project = (sample: RemoteObservation | null) =>
+        remoteTrackingPoint(
+          predictor.predict(sample),
+          alignment,
+          offset,
+          calibration,
+          sample,
+          projection
+        )
+      const webcam = calibration.mode === "webcam"
+      if (capture === "gaze-shifts") {
+        setShiftReport({
+          ...scoreGazeShifts(
+            attempts ?? [],
+            dimensions,
+            project,
+            webcam,
+            shiftTargets,
+            shiftStarts.current
+          ),
+          calibration,
+          alignment,
+          offset,
+          projection,
+        })
+        setNotice("")
+        return
+      }
+      const report = scoreFreeMotion(
+        attempts ?? [],
+        dimensions,
+        project,
+        webcam
+      )
+      const turnGain =
+        calibration.mode === "webcam" &&
+        calibration.inputKind === "base-point" &&
+        calibration.targetCount === 5 &&
+        !calibration.webcamDrift &&
+        !calibration.webcamTurnGain &&
+        !alignment &&
+        !projection?.changed &&
+        captureStart.presenceEpoch === presenceEpoch
+          ? fitWebcamTurn(report, calibration.poseBounds)
+          : null
+      setBenchmark({
+        ...report,
+        alignment,
+        offset,
+        projection,
+        calibration,
+        turnGain,
+        presenceEpoch,
+      })
+      setNotice("")
+      return
+    }
     if (
       capture !== "validate" &&
+      capture !== "detailed" &&
       captureStart.presenceEpoch !== presenceEpoch
     ) {
       setNotice(
@@ -652,7 +1286,15 @@ export function RemoteEyeTrackingPage() {
       )
       return
     }
-    if (capture === "check" || capture === "validate") {
+    if (
+      capture === "check" ||
+      capture === "validate" ||
+      capture === "detailed"
+    ) {
+      setValidationAlignment(alignment)
+      setValidationSize(dimensions)
+      setResultView(native ? "Live" : "Check")
+      setCheckedProjection(projectionKey)
       setValidationPresenceEpoch(captureStart.presenceEpoch)
     }
     if (capture === "movement-check" && calibration) {
@@ -662,13 +1304,18 @@ export function RemoteEyeTrackingPage() {
         readings,
         dimensions,
         (obs) =>
-          applyGazeOffset(
-            alignGazePoint(predictRemoteGaze(calibration, obs), alignment),
-            offset
+          remoteTrackingPoint(
+            predictRemoteGaze(calibration, obs),
+            alignment,
+            offset,
+            calibration,
+            obs,
+            projection
           )
       )
       setLastMovementCheck({
         model: calibration,
+        presenceEpoch: captureStart.presenceEpoch,
         report: {
           ...result,
           attempts: readings,
@@ -678,6 +1325,110 @@ export function RemoteEyeTrackingPage() {
         },
       })
       setNotice("")
+      return
+    }
+    if ((capture === "area" || capture === "recenter") && calibration) {
+      const areas = projection?.changed ? {} : (alignment?.areas ?? {})
+      const reference =
+        accuracyReference?.model === calibration &&
+        accuracyReference.presenceEpoch === presenceEpoch &&
+        viewportMatches(
+          accuracyReference.viewport,
+          dimensions,
+          RGB_VIEWPORT_TOLERANCE_PX
+        )
+          ? accuracyReference.samples.map(areaReading)
+          : []
+      if (capture === "recenter") {
+        const hold = latestCenterSamples(collected)
+        const result = evaluateCenterRecenter(
+          hold.map(areaReading),
+          dimensions,
+          localOffset,
+          areas,
+          reference
+        )
+        setNotice(applyRecenter(calibration, result, hold))
+        return
+      }
+      const centerId =
+        refiningArea === "all" ? areaTargets("all").length - 1 : null
+      const holds = new Map<number, CalibrationSample[]>()
+      for (const sample of collected) {
+        const hold = holds.get(sample.targetId) ?? []
+        hold.push(sample)
+        holds.set(sample.targetId, hold)
+      }
+      const hold =
+        centerId === null ? [] : latestCenterSamples(holds.get(centerId) ?? [])
+      if (centerId !== null) {
+        holds.delete(centerId)
+      }
+      const readings = [...holds.values()].flatMap((samples) =>
+        latestAreaSamples(samples).map(areaReading)
+      )
+      const centerHold = hold.map(areaReading)
+      setAreaEvidence({
+        viewport: dimensions,
+        readings,
+        attemptedReadings: (attempts ?? collected).map(areaReading),
+        centerHold,
+        reference,
+      })
+      if (refiningArea === "all") {
+        const result = fitAllQuarters(
+          readings,
+          centerHold,
+          dimensions,
+          offset,
+          areas,
+          reference
+        )
+        const nextAlignment = result.improved.length
+          ? applyRefinedAreas(result.areas)
+          : alignment
+        recordAreaAttempt({
+          decisions: result.decisions,
+          center: result.recenter.status,
+          centerIssue:
+            result.recenter.status === "kept"
+              ? result.recenter.reason
+              : undefined,
+          after: {
+            alignment: nextAlignment,
+            offset:
+              result.recenter.status === "adjusted"
+                ? result.recenter.offset
+                : offset,
+          },
+        })
+        if (result.recenter.status === "kept") {
+          setShowGaze(true)
+          recordCenterIssue(calibration, result.recenter.reason)
+        } else {
+          applyRecenter(calibration, result.recenter, hold)
+        }
+        return
+      }
+      const fitted = assessAreaCorrection(
+        refiningArea,
+        readings,
+        dimensions,
+        areas,
+        reference
+      )
+      setShowGaze(true)
+      let nextAlignment = alignment
+      if (fitted.shifts) {
+        nextAlignment = applyRefinedAreas({
+          ...areas,
+          [refiningArea]: fitted.shifts,
+        })
+      }
+      recordAreaAttempt({
+        decisions: [fitted.decision],
+        after: { offset, alignment: nextAlignment },
+      })
       return
     }
     if (capture === "repair" && calibration) {
@@ -702,65 +1453,18 @@ export function RemoteEyeTrackingPage() {
       setValidation(null)
       setStep(4)
       setNotice("Grid repaired · validate before use")
-    } else if ((capture === "check" || capture === "recenter") && calibration) {
-      const checkSamples =
-        capture === "recenter" ? collected : (attempts ?? collected)
-      const readings = checkSamples.map((sample) => ({
+    } else if (capture === "check" && !fiveDotSetup && calibration) {
+      const readings = (attempts ?? collected).map((sample) => ({
         timestamp: sample.observation.timestamp,
         targetId: sample.targetId,
         target: sample.target,
-        point: applyGazeOffset(
-          alignGazePoint(
-            predictRemoteGaze(calibration, sample.observation),
-            alignment
-          ),
+        point: remoteScreenPoint(
+          predictRemoteGaze(calibration, sample.observation),
+          alignment,
           offset
         ),
         reason: sample.observation.reason,
       }))
-      if (capture === "recenter") {
-        if (
-          collected.some(
-            ({ observation }) => !poseSupported(calibration, observation.pose)
-          )
-        ) {
-          setNotice(
-            "Return to the calibrated head range and try recentering again."
-          )
-          setShowGaze(true)
-          return
-        }
-        const result = evaluateCenterRecenter(readings, dimensions, offset)
-        if (result.status === "adjusted" || result.status === "aligned") {
-          const neutral = webcamHeadCenter(collected)
-          if (!neutral) {
-            setNotice("Hold your head still and look at the center dot again.")
-            setShowGaze(true)
-            return
-          }
-          const after = result.status === "adjusted" ? result.offset : offset
-          setLastRecenter({
-            model: calibration,
-            before: offset,
-            after,
-            previousNeutral: neutralHead,
-            neutral,
-          })
-          if (result.status === "adjusted") {
-            setOffset(after)
-          }
-        }
-        setNotice(
-          {
-            adjusted: "Head and gaze recentered. Tracking resumed.",
-            aligned: "Gaze is centered. Head orientation recentered.",
-            unstable: "Hold your gaze steady on the center dot and try again.",
-            "too-far": "The center shift is large. Run the three-dot check.",
-          }[result.status]
-        )
-        setShowGaze(true)
-        return
-      }
       const checked = evaluateReturnCheck(readings, dimensions)
       if (
         !checked.offset ||
@@ -815,18 +1519,80 @@ export function RemoteEyeTrackingPage() {
           : "Check complete"
       )
     } else if (calibration) {
+      const readings = attempts ?? collected
       const result = evaluateRemoteValidation(
         calibration,
-        attempts ?? collected,
+        readings,
         dimensions.width,
         dimensions.height,
         offset,
-        alignment
+        alignment,
+        projection
       )
-      setValidationRequirements({ targetCount: 5, minimumSamples: 18 })
+      const targetCount = CHECK_TARGETS[capture ?? "validate"]?.length ?? 5
+      const attempt = areaHistory.at(-1)
+      let comparison: AreaCheckComparison | null = null
+      if (
+        result &&
+        attempt &&
+        attempt.after.alignment === alignment &&
+        attempt.after.offset.every((v, i) => v === offset[i])
+      ) {
+        const prior = evaluateRemoteValidation(
+          calibration,
+          readings,
+          dimensions.width,
+          dimensions.height,
+          attempt.before.offset,
+          attempt.before.alignment,
+          projection
+        )
+        if (
+          prior &&
+          prior.targetCount === targetCount &&
+          result.targetCount === targetCount
+        ) {
+          comparison = {
+            beforePx: prior.meanPixels,
+            afterPx: result.meanPixels,
+            dots: targetCount,
+          }
+        }
+      }
+      setAreaComparison(comparison)
+      const minimumSamples = capture === "check" ? 4 : 18
+      const complete =
+        result !== null &&
+        assessValidation(result, dimensions, targetCount, minimumSamples)
+          .status !== "incomplete"
+      if (
+        fiveDotSetup &&
+        (capture === "validate" || capture === "detailed") &&
+        complete &&
+        captureStart.presenceEpoch === presenceEpoch
+      ) {
+        setAccuracyReference({
+          model: calibration,
+          presenceEpoch,
+          viewport: dimensions,
+          samples: readings,
+        })
+      }
+      setValidationRequirements({ targetCount, minimumSamples })
       setValidationOffset([...offset])
       setValidation(result)
-      setValidationSamples(attempts ?? collected)
+      setValidationSamples(readings)
+      if (pendingVerification && !complete) {
+        setStep(4)
+        setNotice(
+          "Five-dot check incomplete. Keep both eyes visible and retry."
+        )
+        return
+      }
+      setPendingVerification(false)
+      if (native) {
+        setShowGaze(true)
+      }
       setStep(5)
       setNotice(
         result
@@ -865,9 +1631,12 @@ export function RemoteEyeTrackingPage() {
       )
       return
     }
-    const validateNext = !fiveDotSetup || recording.status === "recording"
-    setShowGaze(!validateNext)
+    setPendingVerification(fiveDotSetup)
+    setShowGaze(false)
     setCalibration(result.model)
+    setAreaHistory([])
+    setAreaEvidence(null)
+    setAreaComparison(null)
     if (capture === "head" && !result.refinement?.accepted) {
       setOffset(offset, result.model)
       setAlignment(alignment, result.model)
@@ -875,14 +1644,15 @@ export function RemoteEyeTrackingPage() {
     setSamples(result.samples)
     setValidationSamples([])
     setViewport(result.viewport)
+    preview()?.captureDisplay?.()
+    setAnchor(desktopFrame())
+    setCheckedProjection("")
     setValidationOffset([0, 0])
     setValidationPresenceEpoch(captureStart.presenceEpoch)
     setValidation(result.validation)
     setValidationRequirements({ targetCount: 5, minimumSamples: 18 })
-    setStep(5)
-    if (validateNext) {
-      setCapture("validate")
-    }
+    setStep(fiveDotSetup ? 4 : 5)
+    setCapture("validate")
     setNotice("")
     if (
       mode === "ir" &&
@@ -925,14 +1695,28 @@ export function RemoteEyeTrackingPage() {
       createdAt: new Date().toISOString(),
       mode,
       method: observation?.method,
-      viewport,
+      viewport: { width: screenGeometry.width, height: screenGeometry.height },
+      calibrationViewport: viewport,
+      viewportProjection: projection,
+      validationProjection: checkedProjection
+        ? JSON.parse(checkedProjection)
+        : null,
       ...(mobile && { phoneRotation }),
       camera: { width: observation?.width, height: observation?.height },
       calibration,
       validation,
       ...(fiveDotSetup && {
         headMovementCheck: movementReport,
+        freeMotionBenchmark: benchmark,
+        gazeShiftBenchmark: shiftReport,
         webcamPlacement: placement,
+        areaRefinementHistory: areaHistory,
+        areaRefinementComparison: areaComparison,
+        areaRefinementEvidence: areaEvidence,
+        centerCheckIssue: lastCenterIssue && {
+          reason: lastCenterIssue.reason,
+          attempts: lastCenterIssue.attempts,
+        },
       }),
       samples,
       headSamples,
@@ -945,9 +1729,14 @@ export function RemoteEyeTrackingPage() {
       ...(fiveDotSetup && { webcamHeadCenter: neutralHead }),
       sessionAlignment: alignment,
       validationOffset,
+      validationAlignment,
       previousTrackingSession,
       accuracyVerified,
       screenPosition: point,
+      ...(fiveDotSetup && {
+        displayedScreenPosition:
+          point && (gazeSnapshot.current?.bubble.center ?? null),
+      }),
       liveTrace: liveTrace.read(),
       liveTraceCoordinates:
         "Mapped model output and aligned/offset screen coordinates before display smoothing; last 20 seconds, at most 10 readings per second. No video frames are retained.",
@@ -981,46 +1770,58 @@ export function RemoteEyeTrackingPage() {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
   function partialRecordingResults() {
+    if (recording.session && recording.status === "recording") {
+      return resultData()
+    }
     // Until the new model is fitted, page state still contains the previous
     // calibration. Do not attribute those results to this recording.
     return capture === "validate" ? resultData() : undefined
   }
+  function startRecording(session: boolean) {
+    const video = videoRef.current
+    if (!video) {
+      setNotice("Camera preview is not ready for recording.")
+      return false
+    }
+    const stream = video.srcObject as MediaStream | null
+    const settings = stream?.getVideoTracks?.()[0]?.getSettings?.()
+    if (
+      !recording.start(video, {
+        mode,
+        ...(session && {
+          session,
+          hiddenPolicy: "pause-video",
+          diagnosticFormat: "compact",
+        }),
+        protocolVersion: 1,
+        ...(mobile && { phoneRotation }),
+        headMovementEnabled: includeHeadMovement,
+        ...(fiveDotSetup && { webcamPlacement: placement }),
+        roi,
+        threshold,
+        irRollCompensation,
+        viewport: {
+          width: window.innerWidth,
+          height: window.innerHeight,
+          devicePixelRatio: window.devicePixelRatio,
+        },
+        camera: {
+          width: video.videoWidth,
+          height: video.videoHeight,
+          frameRate: settings?.frameRate,
+          facingMode: settings?.facingMode,
+        },
+        userAgent: navigator.userAgent,
+      })
+    ) {
+      return false
+    }
+    setRecordCalibration(false)
+    return true
+  }
   function startCalibration() {
-    if (recordCalibration) {
-      const video = videoRef.current
-      if (!video) {
-        setNotice("Camera preview is not ready for recording.")
-        return
-      }
-      const stream = video.srcObject as MediaStream | null
-      const settings = stream?.getVideoTracks?.()[0]?.getSettings?.()
-      if (
-        !recording.start(video, {
-          mode,
-          protocolVersion: 1,
-          ...(mobile && { phoneRotation }),
-          headMovementEnabled: includeHeadMovement,
-          ...(fiveDotSetup && { webcamPlacement: placement }),
-          roi,
-          threshold,
-          irRollCompensation,
-          viewport: {
-            width: window.innerWidth,
-            height: window.innerHeight,
-            devicePixelRatio: window.devicePixelRatio,
-          },
-          camera: {
-            width: video.videoWidth,
-            height: video.videoHeight,
-            frameRate: settings?.frameRate,
-            facingMode: settings?.facingMode,
-          },
-          userAgent: navigator.userAgent,
-        })
-      ) {
-        return
-      }
-      setRecordCalibration(false)
+    if (recordCalibration && !startRecording(false)) {
+      return
     }
     setCapture("calibrate")
     setShowGaze(false)
@@ -1034,7 +1835,7 @@ export function RemoteEyeTrackingPage() {
   }
   const assessment = assessValidation(
     validation,
-    viewport,
+    screenGeometry,
     validationRequirements.targetCount,
     validationRequirements.minimumSamples
   )
@@ -1042,30 +1843,58 @@ export function RemoteEyeTrackingPage() {
     assessment.status === "checked" &&
     !adjustedSinceValidation &&
     !previousTrackingSession &&
-    supported &&
+    withinCalibration &&
     withinCheckedPose
   // Finalize after the validation result has committed. Adaptive calibration
   // switches straight into validation, so both stages stay in the same video.
   useEffect(() => {
-    if (!capture && recording.status === "recording") {
+    if (!capture && recording.status === "recording" && !recording.session) {
       stopRecording("completed", resultData())
     }
   })
   let startLabel = ready ? "Restart camera" : "Start camera"
   if (tracker.status === "loading") {
-    startLabel = "Starting camera"
+    startLabel = tracker.resumePreview ? "Play preview" : "Starting camera"
   }
   let StartIcon = ready ? RefreshCcw : Play
   if (tracker.status === "loading") {
-    StartIcon = LoaderCircle
+    StartIcon = tracker.resumePreview ? Play : LoaderCircle
   }
   const signalLabel =
     observationStatus(observation?.reason) ??
     (replaying ? "Waiting for a video frame" : "Waiting for camera")
-  const pausedGazeLabel = fiveDotSetup
-    ? (observationStatus(observation?.reason) ??
-      "Waiting for fresh eye tracking")
+  const gazeButton = (
+    <>
+      <button
+        type="button"
+        className={EyeButtonStyles}
+        aria-pressed={showGaze}
+        onClick={() => setShowGaze((value) => !value)}
+      >
+        {showGaze ? <EyeOff size={16} /> : <Eye size={16} />}
+        {showGaze ? "Hide gaze dot" : "Show live gaze"}
+      </button>
+      {!native && bubbleSettings}
+    </>
+  )
+  const resumeLabel =
+    native && !pendingVerification ? "Live preview" : "Resume results"
+  const localMaxAge = mode === "ir" ? GAZE_BUBBLE_MAX_AGE_MS : undefined
+  let waiting = "Waiting for fresh eye tracking"
+  if (useService) {
+    waiting = server.reading
+      ? "No gaze estimate · face the camera"
+      : "Waiting for a live prediction"
+    if (!observation) {
+      waiting = "Waiting for a camera frame"
+    }
+  }
+  let pausedGazeLabel = fiveDotSetup
+    ? (observationStatus(observation?.reason) ?? waiting)
     : "Paused"
+  if (useService && server.status !== "Connected") {
+    pausedGazeLabel = server.status
+  }
   const referenceTracking =
     mode === "ir" &&
     (observation?.pose?.kind === "eye-reference" ||
@@ -1083,6 +1912,13 @@ export function RemoteEyeTrackingPage() {
   if (referenceTracking) {
     headLabel = "Eye reference tracking"
   }
+  let previewStatus = valid ? "Ready" : "No signal"
+  if (native && !ready) {
+    previewStatus =
+      tracker.status === "loading"
+        ? "Loading tracking models"
+        : "Keep both eyes in view"
+  }
   const previousStepLabel =
     step === 1 ? "Back to camera choices" : "Previous step"
   const adaptiveCapture = capture === "calibrate" || capture === "head"
@@ -1091,77 +1927,150 @@ export function RemoteEyeTrackingPage() {
     headCalibration = { model: calibration, samples, viewport }
   }
   return (
-    <main className={`eye-app ${EyeAppStyles} remote-app ${RemoteAppStyles}`}>
+    <main
+      data-theme={theme}
+      className={`eye-app ${EyeAppStyles} remote-app ${RemoteAppStyles}`}
+    >
       <header className={`eye-header ${EyeHeaderStyles}`}>
-        <TrackingBrand version="REMOTE" />
+        <div className="remote-page-heading flex items-center gap-3">
+          {native && !preview()?.openDashboard ? (
+            <div className="eye-brand native-brand">
+              <span className="eye-logo grid size-8 place-items-center">
+                <Eye size={20} aria-hidden="true" />
+              </span>
+              GazeCore
+            </div>
+          ) : (
+            <TrialMenu
+              current="remote"
+              openDashboard={preview()?.openDashboard}
+            />
+          )}
+          <h1 className="border-l border-[var(--line)] pl-5 text-sm text-[var(--dim)] max-sm:sr-only">
+            Remote eye tracking
+          </h1>
+        </div>
         <div className={`remote-header-tools ${RemoteHeaderToolsStyles}`}>
-          <Hint label="On-device processing">
+          <Hint
+            label={
+              useService
+                ? "Video stays local. Measurements go to the tracking service."
+                : "On-device processing"
+            }
+            className="max-sm:hidden!"
+          >
             <ShieldCheck size={18} />
+            <span className="text-[13px] max-sm:hidden">
+              {useService ? serviceLabel : "On this device"}
+            </span>
           </Hint>
+          <IconButton
+            label={theme === "dark" ? "Switch to Latte" : "Switch to Espresso"}
+            icon={theme === "dark" ? Sun : Moon}
+            onClick={toggleTheme}
+          />
+          {controls?.(
+            <>
+              {bubbleSettings}
+              {account && (
+                <LocalData
+                  accountId={account.id}
+                  onRemove={profiles.removeMany}
+                  disabled={
+                    profiles.disabled || recording.status === "recording"
+                  }
+                />
+              )}
+            </>
+          )}
           <SetupHelp preparation={selected?.preparation} />
         </div>
       </header>
       <div className={`remote-content ${RemoteContentStyles}`}>
-        <div className={`remote-title ${RemoteTitleStyles}`}>
-          <div className={`remote-page-heading ${RemotePageHeadingStyles}`}>
-            {step === 0 ? (
-              <Link
-                className={`remote-icon-button ${RemoteIconButtonStyles}`}
-                href="/dashboard"
-                aria-label="Dashboard"
-              >
-                <ArrowLeft size={18} />
-                <span
-                  className={`remote-tooltip ${RemoteTooltipStyles}`}
-                  aria-hidden="true"
-                >
-                  Dashboard
-                </span>
-              </Link>
-            ) : (
-              <IconButton
-                label={previousStepLabel}
-                icon={ArrowLeft}
-                onClick={goToPreviousStep}
-              />
-            )}
-            <h1>Remote eye tracking</h1>
-          </div>
-          <RemoteSetupProgress
-            step={step}
-            replaying={replaying}
-            allowedSteps={allowedSteps}
-            onStepChange={goToStep}
-          />
-        </div>
-        {step === 0 && (
-          <>
-            <RemoteModePicker onChoose={choose} />
-            <HeatmapHistory
-              kind="remote"
-              log={null}
-              background={null}
-              ready={false}
-              fallbackWidth={screenGeometry.width || 640}
-              fallbackHeight={screenGeometry.height || 480}
-            />
-          </>
-        )}
         {step > 0 && selected && (
-          <div className={`remote-setup-heading ${RemoteSetupHeadingStyles}`}>
-            <span>
-              <selected.icon size={18} />
-              {selected.short}
-            </span>
-            <div className={`remote-actions ${RemoteActionsStyles}`}>
-              <LocalVideoButton onSelect={inspectVideo} />
+          <div className={`remote-title ${RemoteTitleStyles}`}>
+            <div className={`remote-page-heading ${RemotePageHeadingStyles}`}>
+              {(!native || step !== 1) && (
+                <IconButton
+                  label={previousStepLabel}
+                  icon={ArrowLeft}
+                  onClick={goToPreviousStep}
+                />
+              )}
+              <span className="mr-2 flex items-center gap-2 border-r border-[var(--line)] pr-4 max-[1250px]:hidden">
+                <selected.icon size={18} aria-hidden="true" />
+                {selected.short}
+              </span>
+              <RemoteSetupProgress
+                singleMode={native}
+                step={step}
+                replaying={replaying}
+                allowedSteps={allowedSteps}
+                onStepChange={goToStep}
+              />
+            </div>
+            <div className="flex items-center justify-end gap-1 [&_.remote-tooltip]:right-0 [&_.remote-tooltip]:left-auto [&_.remote-tooltip]:translate-x-0 [&_.remote-tooltip]:transform-none">
+              {ready && !replaying && recording.status === "idle" && (
+                <div className="text-sm">
+                  <button
+                    type="button"
+                    popoverTarget="record-session-options"
+                    className="flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-3 hover:bg-[var(--secondary)]"
+                  >
+                    <FileVideo size={16} />
+                    <span className="max-[440px]:sr-only">Record session</span>
+                    <span aria-hidden="true" className="min-[441px]:hidden">
+                      Record
+                    </span>
+                  </button>
+                  <div id="record-session-options" popover="auto">
+                    <p className="mb-3 text-[13px] leading-relaxed text-[var(--dim)]">
+                      Silent camera video, gaze and tests. Only in this tab, up
+                      to 10 minutes or the size limit. Video pauses in the
+                      background. Download before leaving or reloading.
+                    </p>
+                    <button
+                      type="button"
+                      className={`primary ${EyeButtonStyles}`}
+                      onClick={() => startRecording(true)}
+                    >
+                      Start temporary recording
+                    </button>
+                  </div>
+                </div>
+              )}
+              {step !== 5 && <LocalVideoButton onSelect={inspectVideo} />}
               {replaying && (
                 <IconButton label="Stop video" icon={Square} onClick={stop} />
               )}
-              <IconButton
-                label="Change setup"
-                icon={SwitchCamera}
-                onClick={returnToCameraChoices}
+              {!native && (
+                <IconButton
+                  label="Change setup"
+                  icon={SwitchCamera}
+                  onClick={returnToCameraChoices}
+                />
+              )}
+            </div>
+          </div>
+        )}
+        {(step === 0 ||
+          (native && step === 1 && !ready && tracker.status !== "loading")) && (
+          <div
+            className={
+              native
+                ? "native-history"
+                : "mx-auto w-full pt-[clamp(12px,calc(43svh-262px),160px)]"
+            }
+          >
+            {!native && <RemoteModePicker onChoose={choose} />}
+            <div className="mx-auto mt-5 grid max-w-xl justify-items-center text-[var(--dim)] [&>button]:min-h-11 [&>div]:w-full [&>div>button]:mx-auto [&>div>button]:min-h-11">
+              <HeatmapHistory
+                kind="remote"
+                log={null}
+                background={null}
+                ready={false}
+                fallbackWidth={screenGeometry.width || 640}
+                fallbackHeight={screenGeometry.height || 480}
               />
             </div>
           </div>
@@ -1170,18 +2079,35 @@ export function RemoteEyeTrackingPage() {
           recording.error ||
           recording.message) && (
           <section
-            aria-label="Calibration recording"
-            className="my-4 rounded-md border border-[var(--line)] bg-[var(--card)] p-4 text-sm"
+            aria-label={
+              recording.session ? "Session recording" : "Calibration recording"
+            }
+            className="my-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--line)] bg-[var(--card)] px-4 py-3 text-sm"
           >
-            <p role="status" className="mb-2">
+            <p className="flex items-center gap-2 tabular-nums">
+              {recording.status === "recording" && (
+                <span
+                  aria-hidden="true"
+                  className="size-2 shrink-0 rounded-full bg-[#e06c57]"
+                />
+              )}
               {recording.status === "recording" &&
-                `Recording calibration · ${Math.floor(recording.elapsedMs / 1000)}s · ${recording.frameCount} frames`}
-              {recording.status === "finalizing" &&
-                "Finishing calibration recording…"}
+                `Recording ${recording.session ? "session" : "calibration"} · ${Math.floor(recording.elapsedMs / 1000)}s · ${recording.frameCount} frames`}
+              {recording.status === "finalizing" && "Finishing recording…"}
               {recording.status === "ready" &&
-                `Calibration capture ready · ${(recording.byteSize / 1024 / 1024).toFixed(1)} MB`}
+                `${recording.session ? "Session" : "Calibration"} capture ready · ${(recording.byteSize / 1024 / 1024).toFixed(1)} MB`}
               {recording.status === "idle" && recording.message}
             </p>
+            {recording.session && recording.status === "recording" && (
+              <button
+                type="button"
+                className={EyeButtonStyles}
+                onClick={() => stopRecording("completed", resultData())}
+              >
+                <Square size={14} />
+                Finish recording
+              </button>
+            )}
             {recording.error && (
               <p role="alert" className={`remote-alert ${RemoteAlertStyles}`}>
                 {recording.error}
@@ -1189,11 +2115,13 @@ export function RemoteEyeTrackingPage() {
             )}
             {recording.status === "ready" && (
               <>
-                <p className={`remote-muted ${RemoteMutedStyles}`}>
-                  One ZIP with video, target timestamps, tracking readings and
-                  results. Download before closing or reloading this tab.
-                  Nothing is uploaded.
-                </p>
+                {!recording.session && (
+                  <p className={`remote-muted ${RemoteMutedStyles}`}>
+                    One ZIP with video, target timestamps, tracking readings and
+                    results. Download before closing or reloading this tab.
+                    Nothing is uploaded.
+                  </p>
+                )}
                 <div className={`remote-actions ${RemoteActionsStyles}`}>
                   <button
                     type="button"
@@ -1202,9 +2130,7 @@ export function RemoteEyeTrackingPage() {
                     onClick={() => void recording.download()}
                   >
                     <Download size={16} aria-hidden="true" />
-                    {recording.downloading
-                      ? "Preparing ZIP…"
-                      : "Download & clear"}
+                    {recording.downloading ? "Preparing ZIP…" : downloadLabel}
                   </button>
                   <button
                     type="button"
@@ -1223,8 +2149,16 @@ export function RemoteEyeTrackingPage() {
           className={`remote-workspace ${RemoteWorkspaceStyles}`}
           hidden={step === 0}
         >
+          {!!showMap && validation && validationSize && (
+            <AccuracyMap
+              validation={validation}
+              {...validationSize}
+              previous={adjustedSinceValidation || previousTrackingSession}
+            />
+          )}
           <section
-            className={`remote-camera-panel ${RemoteCameraPanelStyles}`}
+            inert={!!showMap}
+            className={`remote-camera-panel ${RemoteCameraPanelStyles} ${showMap ? "pointer-events-none fixed top-0 left-0 size-px overflow-hidden opacity-0" : ""}`}
             aria-label="Camera preview"
           >
             <div className={`remote-panel-title ${RemotePanelTitleStyles}`}>
@@ -1236,6 +2170,7 @@ export function RemoteEyeTrackingPage() {
                 }
               >
                 {replaying ? <FileVideo size={16} /> : <Camera size={16} />}
+                <span>{replaying ? "Local video" : "Preview"}</span>
               </Hint>
               <div className="flex items-center gap-3">
                 <IconButton
@@ -1307,7 +2242,7 @@ export function RemoteEyeTrackingPage() {
                       : `remote-muted ${RemoteMutedStyles}`
                   }
                 />
-                <span>{valid ? "Ready" : "No signal"}</span>
+                <span>{previewStatus}</span>
               </Hint>
               <span>
                 {observation
@@ -1320,7 +2255,12 @@ export function RemoteEyeTrackingPage() {
                 {WEBCAM_FRAMING_HINT}
               </p>
             )}
-            <div className={`remote-head-panel ${RemoteHeadPanelStyles}`}>
+            <div
+              hidden={
+                (native && !ready) || (step === 5 && resultView === "Check")
+              }
+              className={`remote-head-panel ${RemoteHeadPanelStyles} [&[hidden]]:hidden`}
+            >
               <Hint label={headLabel}>
                 <Move3D size={18} />
               </Hint>
@@ -1348,6 +2288,14 @@ export function RemoteEyeTrackingPage() {
             )}
           </section>
           <section className={`remote-controls ${RemoteControlsStyles}`}>
+            {projection?.changed && (
+              <p role="status">
+                Window adjusted.{" "}
+                {viewChanged
+                  ? "Check accuracy here or recenter with one dot. Save profiles and refine areas in the original window."
+                  : "Using this window’s coordinates."}
+              </p>
+            )}
             {fiveDotSetup &&
               !replaying &&
               observation?.webcamDirectionError && (
@@ -1360,6 +2308,11 @@ export function RemoteEyeTrackingPage() {
                   <p>{observation.webcamDirectionError}</p>
                 </details>
               )}
+            {tracker.resumePreview && (
+              <p role="status">
+                Camera access granted. Choose Play preview to continue.
+              </p>
+            )}
             {tracker.error && (
               <div
                 className={`remote-alert ${RemoteAlertStyles} error`}
@@ -1378,12 +2331,27 @@ export function RemoteEyeTrackingPage() {
             )}
             {step === 1 && (
               <>
-                <h2>Camera</h2>
-                <p>
-                  {tracker.cameraAccess === "granted"
-                    ? "Select a camera."
-                    : "Allow access to choose a camera."}
-                </p>
+                <h2 className={native ? "native-setup-title" : undefined}>
+                  {native ? "Set up your camera" : "Camera"}
+                </h2>
+                {native ? (
+                  <>
+                    <p>
+                      {mobile
+                        ? "Rest your phone on a support."
+                        : "Center the lens above or below your display."}{" "}
+                      Allow camera access when prompted, then follow five dots
+                      to calibrate.
+                    </p>
+                    {permission}
+                  </>
+                ) : (
+                  <p>
+                    {tracker.cameraAccess === "granted"
+                      ? "Select a camera."
+                      : "Start the camera, then allow access in your browser."}
+                  </p>
+                )}
                 <label className={`remote-field ${RemoteFieldStyles}`}>
                   <span
                     className={`remote-field-label ${RemoteFieldLabelStyles}`}
@@ -1426,7 +2394,9 @@ export function RemoteEyeTrackingPage() {
                 {cameraResolution}
                 {tracker.cameraAccess === "requesting" && (
                   <p className={`remote-muted ${RemoteMutedStyles}`}>
-                    Allow camera access in your browser.
+                    {native
+                      ? "Allow camera access in system settings."
+                      : "Allow camera access in your browser."}
                   </p>
                 )}
                 {tracker.cameraError && (
@@ -1438,23 +2408,25 @@ export function RemoteEyeTrackingPage() {
                   </div>
                 )}
                 <div className={`remote-actions ${RemoteActionsStyles}`}>
-                  <IconButton
-                    label={
-                      tracker.cameraAccess === "granted"
-                        ? "Refresh cameras"
-                        : "Discover cameras"
-                    }
-                    icon={DiscoveryIcon}
-                    disabled={
-                      tracker.cameraAccess === "requesting" ||
-                      tracker.status === "loading"
-                    }
-                    onClick={() => {
-                      void (tracker.cameraAccess === "granted"
-                        ? refreshDevices()
-                        : requestCameraAccess())
-                    }}
-                  />
+                  {(!native || tracker.cameraAccess === "granted") && (
+                    <IconButton
+                      label={
+                        tracker.cameraAccess === "granted"
+                          ? "Refresh cameras"
+                          : "Discover cameras"
+                      }
+                      icon={DiscoveryIcon}
+                      disabled={
+                        tracker.cameraAccess === "requesting" ||
+                        tracker.status === "loading"
+                      }
+                      onClick={() => {
+                        void (tracker.cameraAccess === "granted"
+                          ? refreshDevices()
+                          : requestCameraAccess())
+                      }}
+                    />
+                  )}
                   {tracker.cameraAccess === "requesting" && (
                     <IconButton
                       label="Cancel camera access"
@@ -1467,10 +2439,11 @@ export function RemoteEyeTrackingPage() {
                     icon={StartIcon}
                     primary={!ready}
                     disabled={
-                      tracker.status === "loading" ||
+                      (tracker.status === "loading" &&
+                        !tracker.resumePreview) ||
                       tracker.cameraAccess === "requesting"
                     }
-                    onClick={start}
+                    onClick={tracker.resumePreview ?? start}
                   />
                   {(ready || tracker.status === "loading") && (
                     <IconButton
@@ -1481,14 +2454,19 @@ export function RemoteEyeTrackingPage() {
                   )}
                   <IconButton
                     label={
-                      calibration ? "Resume results" : "Continue to calibration"
+                      calibration ? resumeLabel : "Continue to calibration"
                     }
                     icon={ArrowRight}
                     primary={ready}
+                    className={ready ? "" : "hidden!"}
                     disabled={!ready}
                     onClick={() => {
                       if (calibration) {
-                        setStep(5)
+                        if (native && !pendingVerification) {
+                          setResultView("Live")
+                          setShowGaze(true)
+                        }
+                        setStep(pendingVerification ? 4 : 5)
                         return
                       }
                       setStep(3)
@@ -1603,17 +2581,51 @@ export function RemoteEyeTrackingPage() {
                 )}
               </>
             )}
-            {step >= 3 && !replaying && (
-              <CalibrationProfileControls
-                controller={profiles}
-                sceneLabels={false}
-              />
-            )}
             {step === 3 && !replaying && (
               <>
                 <h2>Calibration</h2>
-                <p>Follow the dot.</p>
-                {cameraResolution}
+                <p>Look at the center of each dot until it moves.</p>
+              </>
+            )}
+            {step >= 3 && !replaying && (
+              <div
+                hidden={
+                  (step === 5 && resultView !== "Tools") ||
+                  (step === 3 &&
+                    !calibration &&
+                    !profiles.profiles.length &&
+                    !profiles.error)
+                }
+              >
+                {account && (
+                  <p
+                    className={RemoteMutedStyles}
+                    style={{ overflowWrap: "anywhere" }}
+                  >
+                    Local profiles for <strong>{account.label}</strong>
+                    <br />
+                    {inputWidth} × {inputHeight} ·{" "}
+                    {positions[placement.position as keyof typeof positions]} ·{" "}
+                    {WEBCAM_TILTS[placement.tilt]}
+                  </p>
+                )}
+                <CalibrationProfileControls
+                  controller={
+                    projection?.changed
+                      ? {
+                          ...profiles,
+                          disabled: true,
+                          canSave: false,
+                          canLoad: false,
+                        }
+                      : profiles
+                  }
+                  sceneLabels={false}
+                />
+              </div>
+            )}
+            {step === 3 && !replaying && (
+              <>
                 {fiveDotSetup && (
                   <>
                     <p>
@@ -1621,57 +2633,60 @@ export function RemoteEyeTrackingPage() {
                         ? "Rest your phone in the orientation you’ll use. Choose the edge with the selfie camera."
                         : "Keep the lens centered above or below the display you are looking at. Keep both eyes visible as you turn."}
                     </p>
-                    <label className={RemoteFieldStyles}>
-                      <span className={RemoteFieldLabelStyles}>
-                        {positionLabel}
-                      </span>
-                      <select
-                        aria-label={positionLabel}
-                        value={placement.position}
-                        onChange={(event) => {
-                          setPlacement({
-                            ...placement,
-                            position: event.target
-                              .value as WebcamPlacement["position"],
-                          })
-                          clearCalibration()
-                        }}
-                      >
-                        {Object.entries(positions).map(([key, label]) => (
-                          <option key={key} value={key}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className={RemoteFieldStyles}>
-                      <span className={RemoteFieldLabelStyles}>
-                        {tiltLabel}
-                      </span>
-                      <select
-                        aria-label={tiltLabel}
-                        value={placement.tilt}
-                        onChange={(event) => {
-                          setPlacement({
-                            ...placement,
-                            tilt: event.target.value as WebcamPlacement["tilt"],
-                          })
-                          clearCalibration()
-                        }}
-                      >
-                        {Object.entries(WEBCAM_TILTS).map(([key, label]) => (
-                          <option key={key} value={key}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <p className={RemoteMutedStyles}>
-                      Saved calibrations match this camera position and tilt.
-                    </p>
+                    <div
+                      className={`grid ${native ? "grid-cols-1" : "grid-cols-2"} gap-2 [&>label]:min-w-0`}
+                    >
+                      <label className={RemoteFieldStyles}>
+                        <span className={RemoteFieldLabelStyles}>
+                          {positionLabel}
+                        </span>
+                        <select
+                          aria-label={positionLabel}
+                          value={placement.position}
+                          onChange={(event) => {
+                            setPlacement({
+                              ...placement,
+                              position: event.target
+                                .value as WebcamPlacement["position"],
+                            })
+                            clearCalibration()
+                          }}
+                        >
+                          {Object.entries(positions).map(([key, label]) => (
+                            <option key={key} value={key}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className={RemoteFieldStyles}>
+                        <span className={RemoteFieldLabelStyles}>
+                          {tiltLabel}
+                        </span>
+                        <select
+                          aria-label={tiltLabel}
+                          value={placement.tilt}
+                          onChange={(event) => {
+                            setPlacement({
+                              ...placement,
+                              tilt: event.target
+                                .value as WebcamPlacement["tilt"],
+                            })
+                            clearCalibration()
+                          }}
+                        >
+                          {Object.entries(WEBCAM_TILTS).map(([key, label]) => (
+                            <option key={key} value={key}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
                   </>
                 )}
-                {calibration && (
+                {cameraResolution}
+                {calibration && !pendingVerification && (
                   <IconButton
                     label="Preview current calibration"
                     icon={Eye}
@@ -1710,11 +2725,13 @@ export function RemoteEyeTrackingPage() {
                   <FileVideo size={18} aria-hidden="true" />
                   <span>Record calibration for download</span>
                 </label>
-                <p className={`remote-muted ${RemoteMutedStyles}`}>
-                  Camera video, target labels and results in one ZIP. Temporary
-                  in this tab until downloaded or discarded. Includes the
-                  validation test.
-                </p>
+                {recordCalibration && (
+                  <p className={`remote-muted ${RemoteMutedStyles}`}>
+                    Camera video, target labels and results in one ZIP.
+                    Temporary in this tab until downloaded or discarded.
+                    Includes the validation test.
+                  </p>
+                )}
                 <div className={`remote-actions ${RemoteActionsStyles}`}>
                   <Hint
                     label={
@@ -1724,7 +2741,7 @@ export function RemoteEyeTrackingPage() {
                     }
                   >
                     <Crosshair size={16} />
-                    <span>{fiveDotSetup ? 5 : 9}</span>
+                    <span>{fiveDotSetup ? 5 : 9} dots</span>
                   </Hint>
                   <IconButton
                     label="Start calibration"
@@ -1737,24 +2754,35 @@ export function RemoteEyeTrackingPage() {
                     onClick={startCalibration}
                   />
                 </div>
+                {fiveDotSetup && calibration && (
+                  <p className={RemoteMutedStyles}>
+                    Starting a new calibration replaces this session’s map and
+                    quarter corrections. To measure the current map, choose
+                    Five-dot check in Results.
+                  </p>
+                )}
               </>
             )}
             {step === 4 && (
               <>
                 <h2>Validation</h2>
-                <IconButton
-                  label="Quick check · 3 comfortable dots"
-                  icon={Crosshair}
-                  disabled={!valid || !activeCalibration}
-                  onClick={() => setCapture("check")}
-                />
-                <IconButton
-                  label="Trial grid repair · 5 inset dots over this calibration"
-                  icon={RefreshCcw}
-                  disabled={!valid || !activeCalibration || !profileContext}
-                  onClick={() => setCapture("repair")}
-                />
-                <p>Follow 5 new targets.</p>
+                {!pendingVerification && (
+                  <IconButton
+                    label="Quick check · 3 comfortable dots"
+                    icon={Crosshair}
+                    disabled={!valid || !activeCalibration}
+                    onClick={() => setCapture("check")}
+                  />
+                )}
+                {!fiveDotSetup && (
+                  <IconButton
+                    label="Trial grid repair · 5 inset dots over this calibration"
+                    icon={RefreshCcw}
+                    disabled={!valid || !activeCalibration || !profileContext}
+                    onClick={() => setCapture("repair")}
+                  />
+                )}
+                <p>Look at five new dots to measure your accuracy.</p>
                 {calibration && (
                   <div className={`remote-summary ${RemoteSummaryStyles}`}>
                     <Hint
@@ -1770,19 +2798,22 @@ export function RemoteEyeTrackingPage() {
                   </div>
                 )}
                 <div className={`remote-actions ${RemoteActionsStyles}`}>
-                  <IconButton
-                    label="Validate gaze"
-                    icon={Play}
-                    primary
+                  <button
+                    type="button"
+                    className={`primary ${EyeButtonStyles}`}
                     disabled={!valid || !activeCalibration}
                     onClick={() => setCapture("validate")}
-                  />
-                  <IconButton
-                    label="Use unverified preview"
-                    icon={Eye}
-                    disabled={!activeCalibration}
-                    onClick={() => setStep(5)}
-                  />
+                  >
+                    Start five-dot check
+                  </button>
+                  {!pendingVerification && (
+                    <IconButton
+                      label="Use unverified preview"
+                      icon={Eye}
+                      disabled={!activeCalibration}
+                      onClick={() => setStep(5)}
+                    />
+                  )}
                   <IconButton
                     label="Repeat calibration"
                     icon={RefreshCcw}
@@ -1795,13 +2826,92 @@ export function RemoteEyeTrackingPage() {
             )}
             {step === 5 && calibration && (
               <>
-                <RemoteValidationSummary
-                  validation={validation}
-                  adjustedSinceValidation={adjustedSinceValidation}
-                  previousTrackingSession={previousTrackingSession}
-                  outsideCheckedPose={!withinCheckedPose}
-                  assessment={assessment}
-                />
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <h2>Results</h2>
+                  <button
+                    type="button"
+                    className="inline-flex min-h-11 items-center gap-2 text-sm text-[var(--dim)] hover:text-[var(--ink)]"
+                    aria-label="Export results"
+                    onClick={exportResults}
+                  >
+                    <Download size={16} />
+                    Export results
+                  </button>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Results view"
+                  className={`mb-4 grid ${native ? "grid-cols-4" : "grid-cols-3"} rounded-[14px] bg-[var(--background)] p-1 text-sm`}
+                >
+                  {[
+                    ...(native ? ["Live"] : []),
+                    "Check",
+                    "Adjust",
+                    "Tools",
+                  ].map((view) => (
+                    <button
+                      type="button"
+                      key={view}
+                      aria-pressed={view === resultView}
+                      className="min-h-11 rounded-[10px] text-[var(--dim)] hover:text-[var(--ink)] aria-pressed:bg-[var(--secondary)] aria-pressed:text-[var(--ink)] aria-pressed:shadow-sm"
+                      onClick={() => {
+                        setResultView(view)
+                        if (view === "Live") {
+                          setShowGaze(true)
+                        }
+                      }}
+                    >
+                      {view}
+                    </button>
+                  ))}
+                </div>
+                <div hidden={resultView !== "Check"}>
+                  <RemoteValidationSummary
+                    validation={validation}
+                    adjustedSinceValidation={adjustedSinceValidation}
+                    previousTrackingSession={previousTrackingSession}
+                    outsideCheckedPose={!withinCheckedPose}
+                    webcam={fiveDotSetup}
+                    assessment={assessment}
+                  />
+                </div>
+                {fiveDotSetup && (
+                  <div
+                    className={`remote-actions flex-wrap ${RemoteActionsStyles}`}
+                  >
+                    <button
+                      type="button"
+                      className={`eye-button ${EyeButtonStyles}`}
+                      disabled={!point || !valid || singleEye || !!capture}
+                      onClick={() => {
+                        setNotice("")
+                        setCapture("recenter")
+                      }}
+                    >
+                      <Crosshair size={16} aria-hidden="true" />
+                      Recenter eye tracking
+                    </button>
+                    {lastRecenter?.model === calibration &&
+                      lastRecenter.before &&
+                      lastRecenter.after === offset && (
+                        <button
+                          type="button"
+                          className={`eye-button ${EyeButtonStyles}`}
+                          disabled={!!capture}
+                          onClick={undoRecenter}
+                        >
+                          Undo recenter
+                        </button>
+                      )}
+                  </div>
+                )}
+                {singleEye && (
+                  <p className={RemoteMutedStyles} role="status">
+                    {point
+                      ? "Using one visible eye · lower accuracy"
+                      : "One eye visible · this profile needs both eyes"}
+                  </p>
+                )}
                 {activeCalibration &&
                   (fiveDotSetup || headSamples.length > 0) &&
                   !hasRemoteHeadCompensation(activeCalibration) && (
@@ -1811,25 +2921,21 @@ export function RemoteEyeTrackingPage() {
                         : "Head compensation was not learned. Use Learn head correction if gaze shifts when you move."}
                     </p>
                   )}
-                {!supported && (
-                  <div
-                    className={`remote-alert ${RemoteAlertStyles}`}
-                    role="status"
-                  >
-                    Outside the supported head range · accuracy may be lower.
-                  </div>
-                )}
-                <GazeOffsetControls
-                  onCorrect={() => {
-                    setShowGaze(true)
-                    setCorrectionRequest((value) => value + 1)
-                  }}
-                  offset={offset}
-                  width={viewport.width}
-                  height={viewport.height}
-                  onChange={setOffset}
-                />
-                <div className={`remote-live-status ${RemoteLiveStatusStyles}`}>
+                {!withinTrackingRange &&
+                  (!fiveDotSetup || (valid && point)) && (
+                    <div
+                      className={`remote-alert ${RemoteAlertStyles}`}
+                      role="status"
+                    >
+                      Outside the supported head range · accuracy may be lower.
+                    </div>
+                  )}
+                <div
+                  hidden={
+                    !!point && resultView !== "Tools" && resultView !== "Live"
+                  }
+                  className={`remote-live-status ${RemoteLiveStatusStyles} [&[hidden]]:hidden`}
+                >
                   <span
                     className={`status-light ${StatusLightStyles} ${point ? "on" : ""}`}
                   />
@@ -1837,115 +2943,272 @@ export function RemoteEyeTrackingPage() {
                     ? `${(point[0] * 100).toFixed(1)}%, ${(point[1] * 100).toFixed(1)}%`
                     : pausedGazeLabel}
                 </div>
-                {fiveDotSetup && (
-                  <div
-                    className={`remote-actions flex-wrap ${RemoteActionsStyles}`}
-                  >
+                {resultView === "Live" && (
+                  <>
+                    <p className={RemoteMutedStyles}>
+                      Live preview shows your gaze on the screen. Open Check to
+                      review your accuracy or Tools to save a profile.
+                    </p>
+                    {gazeButton}
+                  </>
+                )}
+                <div hidden={resultView !== "Check"}>
+                  {suggestedShift && validation && validationSize && (
                     <button
                       type="button"
-                      className={`eye-button ${EyeButtonStyles}`}
-                      disabled={!point || !valid}
-                      onClick={() => setCapture("recenter")}
+                      className={`eye-button mb-3 w-full ${EyeButtonStyles}`}
+                      onClick={() => {
+                        setBiasAdjustment({
+                          check: validation,
+                          applied: suggestedShift,
+                        })
+                        setOffset(suggestedShift)
+                        setNotice(
+                          "Offset applied. Run a fresh check to verify it."
+                        )
+                      }}
                     >
-                      <Crosshair size={16} aria-hidden="true" />
-                      Recenter with one dot
+                      Correct consistent offset ·{" "}
+                      {Math.round(
+                        Math.hypot(
+                          suggestedShift[0] * validationSize.width,
+                          suggestedShift[1] * validationSize.height
+                        )
+                      )}{" "}
+                      px
                     </button>
-                    <button
-                      type="button"
-                      className={`eye-button ${EyeButtonStyles}`}
-                      disabled={!point || !valid}
-                      onClick={() => setCapture("check")}
-                    >
-                      Three-dot check
-                    </button>
-                    {lastRecenter?.model === calibration &&
-                      lastRecenter.before &&
-                      lastRecenter.after === offset && (
+                  )}
+                  {biasAdjustment &&
+                    biasAdjustment.check === validation &&
+                    biasAdjustment.applied === offset && (
+                      <button
+                        type="button"
+                        className={`eye-button mb-3 w-full ${EyeButtonStyles}`}
+                        onClick={() => {
+                          setOffset(validationOffset)
+                          setBiasAdjustment(null)
+                          setNotice("")
+                        }}
+                      >
+                        Undo offset correction
+                      </button>
+                    )}
+                  {fiveDotSetup && (
+                    <>
+                      <button
+                        type="button"
+                        className={`eye-button primary w-full ${EyeButtonStyles}`}
+                        disabled={!valid || !point || !activeCalibration}
+                        onClick={() => {
+                          setNotice("")
+                          setCapture("free-motion")
+                        }}
+                      >
+                        <Move3D size={18} />
+                        Five-dot movement test
+                      </button>
+                      <button
+                        type="button"
+                        className={`eye-button mt-2 w-full ${EyeButtonStyles}`}
+                        disabled={!valid || !point || !activeCalibration}
+                        onClick={() => {
+                          shiftStarts.current = []
+                          setShiftTargets(gazeShiftTargets(window.innerWidth))
+                          setNotice("")
+                          setCapture("gaze-shifts")
+                        }}
+                      >
+                        Eye shifts while turned
+                      </button>
+                      {shiftReport && <ShiftSummary report={shiftReport} />}
+                      {calibration?.webcamTurnGain ? (
                         <button
                           type="button"
-                          className={`eye-button ${EyeButtonStyles}`}
-                          onClick={() => {
-                            if (!lastRecenter.before) {
-                              return
-                            }
-                            setOffset(lastRecenter.before)
-                            setLastRecenter({
-                              ...lastRecenter,
-                              neutral: lastRecenter.previousNeutral,
-                              previousNeutral: null,
-                              before: null,
-                              after: lastRecenter.before,
-                            })
-                            setNotice(
-                              "Previous head and gaze centers restored."
-                            )
-                          }}
+                          className={`eye-button mt-2 w-full ${EyeButtonStyles}`}
+                          onClick={() => updateMovementCorrection()}
                         >
-                          Undo recenter
+                          Remove turn correction
                         </button>
-                      )}
+                      ) : null}
+                      {benchmark?.turnGain &&
+                      benchmark.calibration === activeCalibration &&
+                      benchmark.presenceEpoch === presenceEpoch &&
+                      !alignment &&
+                      !projection?.changed &&
+                      benchmark.offset.every(
+                        (value, index) => value === offset[index]
+                      ) ? (
+                        <button
+                          type="button"
+                          className={`eye-button mt-2 w-full ${EyeButtonStyles}`}
+                          disabled={!valid || !point}
+                          onClick={() =>
+                            updateMovementCorrection(benchmark.turnGain!)
+                          }
+                        >
+                          Apply turn correction &amp; recheck
+                        </button>
+                      ) : null}
+                      {benchmark && <MovementSummary benchmark={benchmark} />}
+                    </>
+                  )}
+                  <div className={`remote-actions ${RemoteActionsStyles}`}>
+                    {gazeButton}
+                    {!fiveDotSetup && (
+                      <>
+                        <IconButton
+                          label="Five-dot check"
+                          icon={Crosshair}
+                          disabled={!valid}
+                          onClick={() => setCapture("validate")}
+                        />
+                        <IconButton
+                          label="Trial grid repair · 5 inset dots over this calibration"
+                          icon={RefreshCcw}
+                          disabled={!valid || !profileContext}
+                          onClick={() => setCapture("repair")}
+                        />
+                      </>
+                    )}
+                    {!fiveDotSetup && (
+                      <IconButton
+                        label="Learn head correction"
+                        icon={Move3D}
+                        disabled={!calibrationSignalReady}
+                        onClick={() => setCapture("head")}
+                      />
+                    )}
                   </div>
+                </div>
+                {fiveDotSetup && (
+                  <>
+                    <div hidden={resultView !== "Adjust"}>
+                      <AreaAccuracy
+                        areas={alignment?.areas}
+                        lastAttempt={lastRefinement}
+                        repeatedCenterIssue={
+                          lastCenterIssue !== null &&
+                          lastCenterIssue.reason ===
+                            lastRefinement?.centerIssue &&
+                          lastCenterIssue.attempts > 1
+                        }
+                        comparison={areaComparison}
+                        validation={validation}
+                        expectedDots={validationRequirements.targetCount}
+                        stale={
+                          adjustedSinceValidation || previousTrackingSession
+                        }
+                        disabled={!valid || !point || !!projection?.changed}
+                        restoreFiveDots={
+                          (alignment?.areas &&
+                            Object.keys(alignment.areas).length > 0) ||
+                          offset.some((value) => value !== 0)
+                            ? restoreFiveDotCalibration
+                            : undefined
+                        }
+                        refine={(area) => {
+                          setNotice("")
+                          setRefiningArea(area)
+                          setCapture("area")
+                        }}
+                      />
+                    </div>
+                    <div hidden={resultView !== "Check"}>
+                      <details className={RemoteDetailsStyles}>
+                        <summary>Accuracy checks</summary>
+                        <div
+                          className={`remote-actions flex-wrap ${RemoteActionsStyles}`}
+                        >
+                          <button
+                            type="button"
+                            className={`eye-button ${EyeButtonStyles}`}
+                            disabled={!point || !valid}
+                            onClick={() => setCapture("check")}
+                          >
+                            Three-dot check
+                          </button>
+                          <button
+                            type="button"
+                            className={EyeButtonStyles}
+                            disabled={!valid}
+                            onClick={() => setCapture("validate")}
+                          >
+                            Five-dot check
+                          </button>
+                          <button
+                            type="button"
+                            className={EyeButtonStyles}
+                            disabled={!valid}
+                            onClick={() => setCapture("detailed")}
+                          >
+                            Detailed check · 13 dots
+                          </button>
+                        </div>
+                      </details>
+                    </div>
+                  </>
                 )}
-                <div className={`remote-actions ${RemoteActionsStyles}`}>
-                  <IconButton
-                    label={showGaze ? "Hide gaze dot" : "Show live gaze"}
-                    icon={showGaze ? EyeOff : Eye}
-                    primary
-                    aria-pressed={showGaze}
-                    onClick={() => setShowGaze((value) => !value)}
-                  />
-                  <IconButton
-                    label="Validate adjustment"
-                    icon={Crosshair}
-                    disabled={!valid}
-                    onClick={() => setCapture("validate")}
-                  />
-                  <IconButton
-                    label="Trial grid repair · 5 inset dots over this calibration"
-                    icon={RefreshCcw}
-                    disabled={!valid || !profileContext}
-                    onClick={() => setCapture("repair")}
-                  />
-                  <IconButton
-                    label="Export results"
-                    icon={Download}
-                    onClick={exportResults}
-                  />
-                  {!fiveDotSetup && (
-                    <IconButton
-                      label="Learn head correction"
-                      icon={Move3D}
-                      disabled={!calibrationSignalReady}
-                      onClick={() => setCapture("head")}
+                <div hidden={resultView !== "Adjust"}>
+                  <details className={RemoteDetailsStyles}>
+                    <summary>Manual gaze adjustment</summary>
+                    <GazeOffsetControls
+                      onCorrect={() => {
+                        setShowGaze(true)
+                        setCorrectionRequest((value) => value + 1)
+                      }}
+                      offset={offset}
+                      width={viewport.width}
+                      height={viewport.height}
+                      onChange={setOffset}
+                    />
+                  </details>
+                  {fiveDotSetup && (
+                    <HeadMovementCheckControls
+                      applyCorrection={
+                        movementReport?.candidate &&
+                        !calibration.webcamTurnGain &&
+                        !calibration.webcamDrift &&
+                        !alignment &&
+                        !projection?.changed &&
+                        calibration.inputKind === "base-point"
+                          ? () =>
+                              updateMovementCorrection(
+                                movementReport.candidate!
+                              )
+                          : undefined
+                      }
+                      removeCorrection={
+                        calibration.webcamDrift
+                          ? () => updateMovementCorrection()
+                          : undefined
+                      }
+                      axis={movementAxis}
+                      changeAxis={setMovementAxis}
+                      start={() => setCapture("movement-check")}
+                      disabled={!point || !valid}
+                      result={movementReport}
                     />
                   )}
                 </div>
-                {fiveDotSetup && (
-                  <HeadMovementCheckControls
-                    axis={movementAxis}
-                    changeAxis={setMovementAxis}
-                    start={() => setCapture("movement-check")}
-                    disabled={!point || !valid}
-                    result={movementReport}
-                  />
-                )}
-                {calibration && (
-                  <CalibratedHeadRange calibration={calibration} />
-                )}
+                <div hidden={resultView !== "Tools"}>
+                  {calibration && (
+                    <CalibratedHeadRange calibration={calibration} />
+                  )}
+                </div>
               </>
             )}
-            <div hidden={step !== 5}>
+            <div hidden={step !== 5 || resultView !== "Tools"}>
               <ScreenRecordingControls
                 name="remote-eye-tracking"
                 historyKind="remote"
                 point={point}
                 timestamp={observation?.timestamp}
-                usable={valid && supported && !!point}
+                usable={valid && withinTrackingRange && !!point}
                 invalidReason={remoteRecordingReason(
                   observation?.reason,
                   valid,
                   point,
-                  supported
+                  withinTrackingRange
                 )}
                 confidence={observation?.quality ?? 0}
                 enabled={
@@ -1957,8 +3220,8 @@ export function RemoteEyeTrackingPage() {
                   recording.status !== "recording" &&
                   recording.status !== "finalizing"
                 }
-                width={viewport.width || screenGeometry.width}
-                height={viewport.height || screenGeometry.height}
+                width={screenGeometry.width}
+                height={screenGeometry.height}
                 calibration={activeCalibration}
                 alignment={alignment}
                 offset={offset}
@@ -1969,11 +3232,6 @@ export function RemoteEyeTrackingPage() {
               <div
                 className={`remote-bottom-actions ${RemoteBottomActionsStyles}`}
               >
-                <IconButton
-                  label="Previous step"
-                  icon={ArrowLeft}
-                  onClick={goToPreviousStep}
-                />
                 <IconButton label="Stop camera" icon={Square} onClick={stop} />
               </div>
             )}
@@ -1985,7 +3243,8 @@ export function RemoteEyeTrackingPage() {
           role="status"
           className="pointer-events-none fixed bottom-2 left-1/2 z-[110] -translate-x-1/2 rounded bg-black/80 px-3 py-1 text-xs text-white"
         >
-          Recording calibration · {Math.floor(recording.elapsedMs / 1000)}s
+          Recording {recording.session ? "session" : "calibration"} ·{" "}
+          {Math.floor(recording.elapsedMs / 1000)}s
         </div>
       )}
       {adaptiveCapture && ready && !replaying && mode && (
@@ -2012,40 +3271,53 @@ export function RemoteEyeTrackingPage() {
         <RemoteCalibrationOverlay
           key={capture}
           latest={latest}
-          captureViewport={viewport}
-          movementAxis={capture === "movement-check" ? movementAxis : undefined}
-          welcomeTitle={
-            capture === "movement-check"
-              ? HEAD_CHECK_MOVEMENTS[movementAxis].label + " check"
+          captureViewport={fiveDotSetup ? undefined : viewport}
+          targets={
+            capture === "gaze-shifts" ? shiftTargets : CHECK_TARGETS[capture]
+          }
+          startWithVideo={
+            motionTest && recording.status === "idle"
+              ? () => startRecording(true)
               : undefined
           }
-          welcomeInstruction={
-            capture === "movement-check"
-              ? "Look at each of five dots. Start facing forward, follow the movement cue, then hold still until the dot changes."
-              : undefined
-          }
-          startButtonLabel={
-            capture === "movement-check" ? "Start movement check" : undefined
-          }
-          targets={CHECK_TARGETS[capture]}
-          autoStart={capture === "recenter"}
-          collectionOptions={capture === "recenter" ? RECENTER_HOLD : undefined}
-          stageLabel={capture === "recenter" ? "Recenter" : undefined}
-          stageInstruction={
-            capture === "recenter"
-              ? "Settle into your usual head position and look at the center dot until it disappears."
-              : undefined
-          }
+          videoError={motionTest ? recording.error : undefined}
+          {...checkInstructions(
+            capture,
+            refiningArea,
+            movementAxis,
+            centerHoldOptions,
+            areaHoldOptions
+          )}
+          {...(motionTest &&
+            recording.status === "recording" && {
+              startButtonLabel: "Start with session recording",
+            })}
           repairTargets={
             capture === "repair" ? PERSONAL_RESIDUAL_TARGETS : undefined
           }
           comfortableHold={capture === "check" || capture === "repair"}
           calibration={activeCalibration}
           onTargetEvent={
-            recording.status === "recording" ? recording.target : undefined
+            capture === "gaze-shifts" || recording.status === "recording"
+              ? (event) => {
+                  if (
+                    event.phase === "gaze-shifts" &&
+                    event.status === "visible" &&
+                    event.targetId !== null
+                  ) {
+                    shiftStarts.current[event.targetId] ??= event.atMs
+                  }
+                  if (recording.status === "recording") {
+                    recording.target(event)
+                  }
+                }
+              : undefined
           }
           capturePhase={CAPTURE_PHASES[capture]}
-          onComplete={finishCapture}
+          onComplete={(samples, dimensions, attempts) => {
+            finishCapture(samples, dimensions, attempts)
+            setCapture(null)
+          }}
           onCancel={() => {
             stopRecording("canceled", partialRecordingResults())
             setCapture(null)
@@ -2055,28 +3327,113 @@ export function RemoteEyeTrackingPage() {
       )}
       {showGaze && !capture && (
         <GazeBubbleOverlay
+          snapshotRef={gazeSnapshot}
           correction={
             activeCalibration
-              ? { onChange: setOffset, request: correctionRequest }
+              ? {
+                  onChange: (next) => setOffset(originalOffset(next)),
+                  request: correctionRequest,
+                }
               : undefined
           }
           stabilize={false}
           profile={fiveDotSetup ? "remote-webcam" : "remote-stable"}
-          maxAgeMs={mode === "ir" ? GAZE_BUBBLE_MAX_AGE_MS : undefined}
-          point={point}
-          timestamp={observation?.timestamp ?? null}
-          errorRadiusPx={
-            adjustedSinceValidation || previousTrackingSession
-              ? null
-              : (validation?.p95Pixels ?? null)
+          motion={recenterFixation ? undefined : cursorMotion}
+          maxAgeMs={
+            useService
+              ? livePreviewLifetime(liveSample?.timing?.endToEndMs)
+              : localMaxAge
           }
-          verified={accuracyVerified}
+          point={recenterFixation?.point ?? point}
+          timestamp={
+            recenterFixation?.timestamp ?? liveSample?.timestamp ?? null
+          }
+          errorRadiusPx={bubbleError}
+          size={bubbleSize}
+          verified={accuracyVerified && !singleEye}
           resetKey={activeCalibration}
           trackingEpoch={fiveDotSetup ? tracker.webcamTrackingEpoch : undefined}
-          offset={offset}
+          offset={localOffset}
           markerClassName="remote-live-dot"
         />
       )}
     </main>
+  )
+}
+
+function formatDrift(pixels: number | null) {
+  return pixels === null ? "—" : Math.round(pixels)
+}
+
+function ShiftSummary({ report }: ShiftSummaryProps) {
+  const { targets } = report
+  const attempted = targets.reduce((sum, row) => sum + row.attempted, 0)
+  const valid = targets.reduce((sum, row) => sum + row.raw.valid, 0)
+  const accurate = targets.reduce((sum, row) => sum + row.raw.below100, 0)
+  const small = targets.filter((row) => row.stepPx !== null && row.stepPx <= 41)
+  const followed = small.filter(
+    (row) =>
+      row.cursor.responseErrorPx !== null &&
+      row.cursor.responseErrorPx <= row.stepPx! * 0.35
+  )
+  if (!valid) {
+    return (
+      <p role="status">No valid settled estimates. Repeat the eye shifts.</p>
+    )
+  }
+  return (
+    <p role="status" className="mt-2 text-sm">
+      Last eye shifts · {accurate}/{valid} settled estimates under 100 px ·{" "}
+      {attempted - valid} missing · {followed.length}/{small.length} small
+      cursor shifts matched
+    </p>
+  )
+}
+
+function MovementSummary({ benchmark }: MovementSummaryProps) {
+  const complete = benchmark.targets.filter(
+    (dot) => dot.coveredAxes.length === 6 && dot.driftP95Px !== null
+  )
+  return (
+    <details className={RemoteDetailsStyles}>
+      <summary>
+        Last movement test · {complete.length}/{benchmark.targets.length} dots
+        with all axes
+      </summary>
+      <p>
+        Drift from still gaze in pixels · 95th percentile. Cursor uses replayed
+        smoothing.
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[285px] text-right text-xs tabular-nums">
+          <thead>
+            <tr>
+              <th className="text-left">Dot</th>
+              <th>Axes</th>
+              <th>Valid</th>
+              <th>Raw</th>
+              <th>Cursor</th>
+              <th>Return</th>
+            </tr>
+          </thead>
+          <tbody>
+            {benchmark.targets.map((dot) => (
+              <tr key={dot.targetId} className="border-t border-[var(--line)]">
+                <td className="py-2 text-left">{dot.targetId + 1}</td>
+                <td>{dot.coveredAxes.length}/6</td>
+                <td>
+                  {dot.attempted
+                    ? `${Math.round((100 * dot.valid) / dot.attempted)}%`
+                    : "—"}
+                </td>
+                <td>{formatDrift(dot.driftP95Px)}</td>
+                <td>{formatDrift(dot.cursorDriftP95Px)}</td>
+                <td>{formatDrift(dot.returnDriftPx)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
   )
 }
