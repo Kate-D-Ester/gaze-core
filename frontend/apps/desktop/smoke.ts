@@ -46,26 +46,20 @@ export async function smoke() {
     await log("invalid login rejected")
     password.value = credentials.password
     click("Sign in")
-    await waitFor(".onboard section > button")
-    for (
-      let i = 0;
-      i < 100 &&
-      document.querySelector("h1")?.textContent !== "Allow camera access";
-      i++
-    )
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    await log("permission UI " + document.querySelector("h1")?.textContent)
-    // Never request a hardware camera in the test binary.
-    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
-      value: async () => new MediaStream(),
-    })
-    click("Allow camera")
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    if (!document.querySelector("main.remote-app"))
-      throw Error("Remote page failed to mount")
-    if (document.querySelectorAll(".remote-mode-card").length !== 1)
-      throw Error("Expected webcam only")
-    await log("mounted " + document.querySelector("h1")?.textContent)
+    await waitFor("main.remote-app")
+    if (document.querySelector(".remote-mode-card, #scene-trials"))
+      throw Error("Native app exposed a web tracker menu")
+    await waitFor('[aria-label="Camera"]')
+    await log("Camera setup opened without using the camera")
+    document.querySelector<HTMLButtonElement>(".control-trigger")!.click()
+    await waitFor("dialog[open]")
+    click("Get code")
+    await waitFor(".access-code")
+    click("Revoke")
+    document
+      .querySelector<HTMLButtonElement>('[aria-label="Close controls"]')!
+      .click()
+    await log("App controls and SDK access ready")
     const worker = new Worker(
       new URL(
         "../web/src/features/remote-eye-tracking/remote.worker.ts",
@@ -132,8 +126,12 @@ export async function smoke() {
     }
     paint()
     const video = document.createElement("video")
+    video.defaultMuted = true
+    video.autoplay = true
     video.muted = true
     video.playsInline = true
+    video.style.cssText =
+      "position:fixed;top:0;left:0;width:320px;height:240px;z-index:1000"
     document.body.appendChild(video)
     let detected = 0
     let seen = 0,
@@ -143,6 +141,19 @@ export async function smoke() {
       video,
       (state) => {
         if (state.error) error = state.error
+        if (state.resumePreview && !document.getElementById("play-fixture")) {
+          const button = document.createElement("button")
+          button.id = "play-fixture"
+          button.style.cssText =
+            "position:fixed;bottom:30px;left:40px;background:white;color:black;padding:20px;z-index:9999"
+          button.textContent = "Play simulated preview"
+          button.onclick = () => {
+            button.remove()
+            void state.resumePreview?.()
+          }
+          document.body.appendChild(button)
+          void log("Playback requires a user gesture")
+        }
         if (state.observation && state.observation.timestamp > last) {
           last = state.observation.timestamp
           if (state.observation.basePoint) detected++

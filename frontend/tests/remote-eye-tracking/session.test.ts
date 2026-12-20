@@ -1010,3 +1010,46 @@ test("a refresh failure during a pending permission request cannot open a second
     await Promise.all([first, second])
   }
 })
+
+test("blocked preview playback can resume without requesting the camera again", async () => {
+  const camera = fixture()
+  let plays = 0
+  camera.video.play = async () => {
+    if (++plays === 1)
+      throw new DOMException("Gesture required", "NotAllowedError")
+  }
+  const started = camera.session.start("webcam")
+  camera.resolve()
+  await started
+  camera.ready()
+  const blocked = camera.states.at(-1)!
+  expect(blocked.cameraAccess).toBe("granted")
+  expect(blocked.status).toBe("loading")
+  expect(blocked.resumePreview).toBeFunction()
+  await blocked.resumePreview!()
+  expect(camera.video.srcObject).toBe(camera.stream)
+  expect(camera.states.at(-1)?.status).toBe("ready")
+  expect(camera.states.at(-1)?.resumePreview).toBeUndefined()
+  expect(plays).toBe(2)
+  camera.session.dispose()
+  expect(camera.stopped()).toBe(1)
+})
+
+test("a dismissed preview cannot replay a stopped camera", async () => {
+  const camera = fixture()
+  let plays = 0
+  camera.video.play = async () => {
+    plays++
+    throw new DOMException("Gesture required", "NotAllowedError")
+  }
+  const started = camera.session.start("mobile")
+  camera.resolve()
+  await started
+  const retry = camera.states.at(-1)!.resumePreview!
+  camera.session.stop()
+  await retry()
+  expect(plays).toBe(1)
+  expect(camera.stopped()).toBe(1)
+  expect(camera.states.at(-1)?.resumePreview).toBeUndefined()
+  camera.session.dispose()
+})

@@ -23,6 +23,12 @@ const out = "artifacts"
 await mkdir(out, { recursive: true })
 switch (process.argv[2]) {
   case "configure": {
+    if (
+      process.env.VITE_NATIVE_TEST === "1" ||
+      process.env.VITE_MOBILE === "1" ||
+      process.env.VITE_FACE_FIXTURE === "1"
+    )
+      throw Error("A desktop release cannot include a mobile or test runtime")
     const key = process.env.UPDATER_PUBLIC_KEY
     if (
       !key ||
@@ -33,6 +39,24 @@ switch (process.argv[2]) {
     const config = await Bun.file("src-tauri/tauri.conf.json").json()
     if (key === config.plugins.updater.pubkey)
       throw Error("A separate production key is required")
+    const api = new URL(process.env.VITE_API_URL)
+    const site = new URL(process.env.VITE_SITE_URL)
+    if (
+      api.origin !== process.env.VITE_API_URL ||
+      site.origin !== process.env.VITE_SITE_URL
+    )
+      throw Error("Use bare HTTPS origins for the API and website")
+    config.app.security.csp = config.app.security.csp.replace(
+      "http://localhost:4000 ws://localhost:4000",
+      api.origin + " wss://" + api.host
+    )
+    if (
+      !config.app.security.csp.includes(api.origin + " wss://" + api.host) ||
+      config.app.security.csp.includes("localhost:4000") ||
+      !config.plugins.updater.requireSignedVersion
+    ) {
+      throw Error("Incomplete release security configuration")
+    }
     config.version = version
     config.identifier = "app.gazecore.desktop"
     config.productName = "GazeCore"

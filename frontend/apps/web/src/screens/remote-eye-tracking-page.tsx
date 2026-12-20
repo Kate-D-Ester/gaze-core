@@ -223,6 +223,7 @@ import type {
   WebcamCenterIssue,
   WebcamRecenterAdjustment,
   WebcamMovementCheck,
+  RemoteEyeTrackingPageProps,
 } from "./remote-eye-tracking-page.types"
 const FULL_ROI: Rect = { x: 0, y: 0, width: 1, height: 1 }
 const CHECK_TARGETS: Partial<Record<RemoteCaptureKind, Point[]>> = {
@@ -334,7 +335,12 @@ function readRemoteTheme() {
   }
 }
 
-export function RemoteEyeTrackingPage() {
+export function RemoteEyeTrackingPage({
+  controls,
+  permission,
+}: RemoteEyeTrackingPageProps = {}) {
+  const native = preview()?.desktop === true
+  const initialMode = preview()?.phone ? "mobile" : "webcam"
   const [theme, setTheme] = useState(readRemoteTheme)
   useEffect(() => {
     function syncTheme(event: StorageEvent) {
@@ -355,8 +361,10 @@ export function RemoteEyeTrackingPage() {
     }
   }
   const screenGeometry = useScreenGeometry()
-  const [mode, setMode] = useState<RemoteMode | null>(null)
-  const [step, setStep] = useState(0)
+  const [mode, setMode] = useState<RemoteMode | null>(
+    native ? initialMode : null
+  )
+  const [step, setStep] = useState(native ? 1 : 0)
   const [advanceAfterStart, setAdvanceAfterStart] = useState(false)
   const { deviceId, setDeviceId } = useCameraSourcePreferences(
     `remote-${mode ?? "webcam"}`
@@ -1014,6 +1022,9 @@ export function RemoteEyeTrackingPage() {
   }
   function stop() {
     stopRecording("camera-stopped", partialRecordingResults())
+    if (native) {
+      preview()?.onStop?.()
+    }
     resetLiveCheck()
     setAdvanceAfterStart(false)
     stopTracker()
@@ -1036,7 +1047,7 @@ export function RemoteEyeTrackingPage() {
     }
     goToStep(step === 3 ? 1 : step - 1)
   }
-  const allowedSteps = [0]
+  const allowedSteps: number[] = native ? [] : [0]
   if (mode) {
     allowedSteps.push(1)
   }
@@ -1830,11 +1841,11 @@ export function RemoteEyeTrackingPage() {
   })
   let startLabel = ready ? "Restart camera" : "Start camera"
   if (tracker.status === "loading") {
-    startLabel = "Starting camera"
+    startLabel = tracker.resumePreview ? "Play preview" : "Starting camera"
   }
   let StartIcon = ready ? RefreshCcw : Play
   if (tracker.status === "loading") {
-    StartIcon = LoaderCircle
+    StartIcon = tracker.resumePreview ? Play : LoaderCircle
   }
   const signalLabel =
     observationStatus(observation?.reason) ??
@@ -1860,6 +1871,13 @@ export function RemoteEyeTrackingPage() {
   if (referenceTracking) {
     headLabel = "Eye reference tracking"
   }
+  let previewStatus = valid ? "Ready" : "No signal"
+  if (native && !ready) {
+    previewStatus =
+      tracker.status === "loading"
+        ? "Loading tracking models"
+        : "Keep both eyes in view"
+  }
   const previousStepLabel =
     step === 1 ? "Back to camera choices" : "Previous step"
   const adaptiveCapture = capture === "calibrate" || capture === "head"
@@ -1874,7 +1892,16 @@ export function RemoteEyeTrackingPage() {
     >
       <header className={`eye-header ${EyeHeaderStyles}`}>
         <div className="remote-page-heading flex items-center gap-3">
-          <TrialMenu current="remote" />
+          {native ? (
+            <div className="eye-brand native-brand">
+              <span className="eye-logo grid size-8 place-items-center">
+                <Eye size={20} aria-hidden="true" />
+              </span>
+              GazeCore
+            </div>
+          ) : (
+            <TrialMenu current="remote" />
+          )}
           <h1 className="border-l border-[var(--line)] pl-5 text-sm text-[var(--dim)] max-sm:sr-only">
             Remote eye tracking
           </h1>
@@ -1898,15 +1925,7 @@ export function RemoteEyeTrackingPage() {
             icon={theme === "dark" ? Sun : Moon}
             onClick={toggleTheme}
           />
-          {preview()?.phone && (
-            <button
-              type="button"
-              className={EyeButtonStyles}
-              onClick={preview()?.manageAccess}
-            >
-              App
-            </button>
-          )}
+          {controls}
           <SetupHelp preparation={selected?.preparation} />
         </div>
       </header>
@@ -1914,16 +1933,19 @@ export function RemoteEyeTrackingPage() {
         {step > 0 && selected && (
           <div className={`remote-title ${RemoteTitleStyles}`}>
             <div className={`remote-page-heading ${RemotePageHeadingStyles}`}>
-              <IconButton
-                label={previousStepLabel}
-                icon={ArrowLeft}
-                onClick={goToPreviousStep}
-              />
+              {(!native || step !== 1) && (
+                <IconButton
+                  label={previousStepLabel}
+                  icon={ArrowLeft}
+                  onClick={goToPreviousStep}
+                />
+              )}
               <span className="mr-2 flex items-center gap-2 border-r border-[var(--line)] pr-4 max-[1250px]:hidden">
                 <selected.icon size={18} aria-hidden="true" />
                 {selected.short}
               </span>
               <RemoteSetupProgress
+                singleMode={native}
                 step={step}
                 replaying={replaying}
                 allowedSteps={allowedSteps}
@@ -1964,17 +1986,26 @@ export function RemoteEyeTrackingPage() {
               {replaying && (
                 <IconButton label="Stop video" icon={Square} onClick={stop} />
               )}
-              <IconButton
-                label="Change setup"
-                icon={SwitchCamera}
-                onClick={returnToCameraChoices}
-              />
+              {!native && (
+                <IconButton
+                  label="Change setup"
+                  icon={SwitchCamera}
+                  onClick={returnToCameraChoices}
+                />
+              )}
             </div>
           </div>
         )}
-        {step === 0 && (
-          <div className="mx-auto w-full pt-[clamp(12px,calc(43svh-262px),160px)]">
-            <RemoteModePicker onChoose={choose} />
+        {(step === 0 ||
+          (native && step === 1 && !ready && tracker.status !== "loading")) && (
+          <div
+            className={
+              native
+                ? "native-history"
+                : "mx-auto w-full pt-[clamp(12px,calc(43svh-262px),160px)]"
+            }
+          >
+            {!native && <RemoteModePicker onChoose={choose} />}
             <div className="mx-auto mt-5 grid max-w-xl justify-items-center text-[var(--dim)] [&>button]:min-h-11 [&>div]:w-full [&>div>button]:mx-auto [&>div>button]:min-h-11">
               <HeatmapHistory
                 kind="remote"
@@ -2154,7 +2185,7 @@ export function RemoteEyeTrackingPage() {
                       : `remote-muted ${RemoteMutedStyles}`
                   }
                 />
-                <span>{valid ? "Ready" : "No signal"}</span>
+                <span>{previewStatus}</span>
               </Hint>
               <span>
                 {observation
@@ -2168,7 +2199,9 @@ export function RemoteEyeTrackingPage() {
               </p>
             )}
             <div
-              hidden={step === 5 && resultView === "Check"}
+              hidden={
+                (native && !ready) || (step === 5 && resultView === "Check")
+              }
               className={`remote-head-panel ${RemoteHeadPanelStyles} [&[hidden]]:hidden`}
             >
               <Hint label={headLabel}>
@@ -2218,6 +2251,11 @@ export function RemoteEyeTrackingPage() {
                   <p>{observation.webcamDirectionError}</p>
                 </details>
               )}
+            {tracker.resumePreview && (
+              <p role="status">
+                Camera access granted. Choose Play preview to continue.
+              </p>
+            )}
             {tracker.error && (
               <div
                 className={`remote-alert ${RemoteAlertStyles} error`}
@@ -2236,12 +2274,27 @@ export function RemoteEyeTrackingPage() {
             )}
             {step === 1 && (
               <>
-                <h2>Camera</h2>
-                <p>
-                  {tracker.cameraAccess === "granted"
-                    ? "Select a camera."
-                    : "Start the camera, then allow access in your browser."}
-                </p>
+                <h2 className={native ? "native-setup-title" : undefined}>
+                  {native ? "Set up your camera" : "Camera"}
+                </h2>
+                {native ? (
+                  <>
+                    <p>
+                      {mobile
+                        ? "Rest your phone on a support."
+                        : "Center the lens above or below your display."}{" "}
+                      Allow camera access when prompted, then follow five dots
+                      to calibrate.
+                    </p>
+                    {permission}
+                  </>
+                ) : (
+                  <p>
+                    {tracker.cameraAccess === "granted"
+                      ? "Select a camera."
+                      : "Start the camera, then allow access in your browser."}
+                  </p>
+                )}
                 <label className={`remote-field ${RemoteFieldStyles}`}>
                   <span
                     className={`remote-field-label ${RemoteFieldLabelStyles}`}
@@ -2284,7 +2337,9 @@ export function RemoteEyeTrackingPage() {
                 {cameraResolution}
                 {tracker.cameraAccess === "requesting" && (
                   <p className={`remote-muted ${RemoteMutedStyles}`}>
-                    Allow camera access in your browser.
+                    {native
+                      ? "Allow camera access in system settings."
+                      : "Allow camera access in your browser."}
                   </p>
                 )}
                 {tracker.cameraError && (
@@ -2296,23 +2351,25 @@ export function RemoteEyeTrackingPage() {
                   </div>
                 )}
                 <div className={`remote-actions ${RemoteActionsStyles}`}>
-                  <IconButton
-                    label={
-                      tracker.cameraAccess === "granted"
-                        ? "Refresh cameras"
-                        : "Discover cameras"
-                    }
-                    icon={DiscoveryIcon}
-                    disabled={
-                      tracker.cameraAccess === "requesting" ||
-                      tracker.status === "loading"
-                    }
-                    onClick={() => {
-                      void (tracker.cameraAccess === "granted"
-                        ? refreshDevices()
-                        : requestCameraAccess())
-                    }}
-                  />
+                  {(!native || tracker.cameraAccess === "granted") && (
+                    <IconButton
+                      label={
+                        tracker.cameraAccess === "granted"
+                          ? "Refresh cameras"
+                          : "Discover cameras"
+                      }
+                      icon={DiscoveryIcon}
+                      disabled={
+                        tracker.cameraAccess === "requesting" ||
+                        tracker.status === "loading"
+                      }
+                      onClick={() => {
+                        void (tracker.cameraAccess === "granted"
+                          ? refreshDevices()
+                          : requestCameraAccess())
+                      }}
+                    />
+                  )}
                   {tracker.cameraAccess === "requesting" && (
                     <IconButton
                       label="Cancel camera access"
@@ -2325,10 +2382,11 @@ export function RemoteEyeTrackingPage() {
                     icon={StartIcon}
                     primary={!ready}
                     disabled={
-                      tracker.status === "loading" ||
+                      (tracker.status === "loading" &&
+                        !tracker.resumePreview) ||
                       tracker.cameraAccess === "requesting"
                     }
-                    onClick={start}
+                    onClick={tracker.resumePreview ?? start}
                   />
                   {(ready || tracker.status === "loading") && (
                     <IconButton

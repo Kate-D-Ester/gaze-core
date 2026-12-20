@@ -3,12 +3,16 @@ import { REMOTE_STEPS } from "./remote-setup"
 import { RemoteStepsStyles } from "@/features/tracking-ui/remote-styles"
 import type { RemoteSetupProgressProps } from "./remote-setup-progress.types"
 export function RemoteSetupProgress({
+  singleMode,
   step,
   replaying,
   allowedSteps,
   onStepChange,
 }: RemoteSetupProgressProps) {
-  const steps = replaying ? REMOTE_STEPS.slice(0, 3) : REMOTE_STEPS
+  const steps = REMOTE_STEPS.slice(
+    singleMode ? 1 : 0,
+    replaying ? 3 : undefined
+  )
   const labels = steps.map((item) =>
     replaying && item.id === 3 ? "Inspect" : item.label
   )

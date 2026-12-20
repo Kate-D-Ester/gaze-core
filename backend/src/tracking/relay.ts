@@ -22,14 +22,14 @@ type Share = {
 export class Relay {
   private grants = new Map<string, Share>();
   private memberships = new Map<string, string>();
-  constructor(private redeem: (ticket: string) => boolean) {}
+  constructor(private redeem: (ticket: string, peer: Peer) => boolean) {}
   receive(peer: Peer, raw: unknown) {
     const code = this.memberships.get(peer.id);
     if (!code) {
       const request = z
         .strictObject({ ticket: z.string(), join: z.uuid().optional() })
         .safeParse(raw);
-      if (!request.success || !this.redeem(request.data.ticket))
+      if (!request.success || !this.redeem(request.data.ticket, peer))
         return peer.close(4401);
       if (request.data.join) {
         const grant = this.grants.get(request.data.join);

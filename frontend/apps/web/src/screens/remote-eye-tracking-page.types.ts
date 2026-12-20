@@ -98,3 +98,8 @@ export type RemoteCaptureKind =
   | "movement-check"
   | "free-motion"
   | "gaze-shifts"
+
+export type RemoteEyeTrackingPageProps = {
+  controls?: React.ReactNode
+  permission?: React.ReactNode
+}

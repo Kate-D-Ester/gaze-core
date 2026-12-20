@@ -19,14 +19,14 @@ The default API is http://localhost:4000. Set VITE_API_URL and VITE_SITE_URL bef
 
 ## Using the desktop bubble
 
-1. Sign in and allow camera access. Pick the built-in or USB webcam.
+1. Sign in, select your camera, then choose **Start camera**. Allow access when prompted.
 2. Leave the window maximized on the target display during calibration. Complete the five targets and the accuracy check.
-3. Enable **Desktop gaze bubble** from the menu bar or tray. Close the main window to keep it running. Use **Open GazeCore** to return.
-4. **Stop camera** ends tracking and revokes local SDK access. Choose **Sign out** on the camera screen to leave the account. **Quit** ends the app.
+3. Enable **Floating bubble** in **Controls** or **Desktop gaze bubble** from the menu bar or tray. Close the main window to keep it running. Use **Open GazeCore** to return.
+4. **Stop camera** ends tracking and revokes local SDK access. Choose **Sign out** in **Controls** to leave the account. **Quit** ends the app.
 
 The transparent overlay follows one display and passes clicks through. A visual filter smooths the ring and stretches it during movement. Reduced Motion removes the effect. The SDK receives the original points. Loss of the tracking connection clears output. A hidden webview still owns the camera, so background performance can vary.
 
-Use **Manage SDK access** to generate a temporary code for a trusted program on this computer. Run `uv run --no-project sdk/gazecore.py` from the repository root and enter the code. Never share it or save it with a recording. A dashboard API key grants backend access independently of this local consent.
+Use **Controls → Local SDK access** to generate a temporary code for a trusted program on this computer. Run `uv run --no-project sdk/gazecore.py` from the repository root and enter the code. Never share it or save it with a recording. A dashboard API key grants backend access independently of this local consent.
 
 ## Tests
 

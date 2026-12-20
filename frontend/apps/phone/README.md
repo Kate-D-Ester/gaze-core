@@ -29,7 +29,7 @@ adb reverse tcp:4081 tcp:4081
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Sign in and optionally grant display permission before opening the camera. Start the mobile camera and complete five targets. Use **App → Enable floating bubble** to start the foreground service. Press Home to leave the activity running. The service stops on screen lock, sign-out or task removal. Apps that suppress overlays and vendor power policies can interrupt output. Camera access and inference still depend on the WebView. Confirm the frame rate, bubble placement and data freshness on physical devices.
+Sign in and optionally grant display permission before opening the camera. Start the mobile camera and complete five targets. Use **Controls → Floating bubble** to start the foreground service. Press Home to leave the activity running. The service stops on screen lock, sign-out or task removal. Apps that suppress overlays and vendor power policies can interrupt output. Camera access and inference still depend on the WebView. Confirm the frame rate, bubble placement and data freshness on physical devices.
 
 ### iOS
 

@@ -1,4 +1,7 @@
 import { androidClock, phone, mobileEvent, openDevice, output } from "./native"
+import { SlidersHorizontal, Eye, LogOut, VideoOff } from "lucide-react"
+import { StudioLandscape } from "@/features/remote-eye-tracking/components/remote-mode-picker"
+import { AccessCode, Controls } from "./Controls"
 import { Sharing } from "./share"
 import { googleSignIn } from "./device"
 import { frameClock } from "./clock"
@@ -35,11 +38,26 @@ function App() {
     sharing.stop()
     updateShare("")
   }
-  const stopCamera = () => {
+  const [generation, reset] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [changing, setChanging] = useState(false)
+  const [accessPending, setAccessPending] = useState(false)
+  const authGeneration = useRef(0)
+  const stopCamera = (resetTracker = true) => {
+    authGeneration.current++
     stopShare()
     setOverlay(false)
     if (phone) mobileEvent("stop")
-    stageTo((current) => (current === "tracker" ? "camera" : current))
+    else {
+      void invoke("sdk_access", { enabled: false }).catch(() =>
+        report("Could not revoke local access. Quit Preview to stop sharing.")
+      )
+      void invoke("desktop_bubble", { enabled: false }).catch(() =>
+        report("Could not close overlay")
+      )
+    }
+    if (resetTracker) reset((n) => n + 1)
+    setBusy(false)
     setToken("")
     showSdk(false)
     trackingBusy(false)
@@ -73,7 +91,8 @@ function App() {
       }
     }
     if (import.meta.env.VITE_NATIVE_TEST !== "1") startUpdates(report)
-    void listen("pause-camera", stopCamera)
+    void listen<boolean>("bubble-state", (event) => setOverlay(event.payload))
+    void listen("pause-camera", () => stopCamera())
     void listen("manage-sdk", () => {
       if (!preview()?.ticket) {
         fail("Sign in before enabling SDK access.")
@@ -85,11 +104,30 @@ function App() {
       report("Overlay unavailable on this desktop")
     )
   }, [])
-  async function access(enabled: boolean) {
+  async function toggleBubble() {
+    const generation = authGeneration.current
+    setChanging(true)
     try {
-      setToken(await invoke<string>("sdk_access", { enabled }))
+      if (phone) mobileEvent(overlay ? "stop" : "overlay")
+      else await invoke("desktop_bubble", { enabled: !overlay })
+      if (authGeneration.current === generation) setOverlay(!overlay)
+    } catch {
+      report("Could not change the floating bubble.")
+    } finally {
+      setChanging(false)
+    }
+  }
+  async function access(enabled: boolean) {
+    const generation = authGeneration.current
+    setAccessPending(true)
+    try {
+      const value = await invoke<string>("sdk_access", { enabled })
+      if (generation === authGeneration.current) setToken(value)
+      else if (enabled) await invoke("sdk_access", { enabled: false })
     } catch {
       report("SDK service unavailable. Please retry.")
+    } finally {
+      setAccessPending(false)
     }
   }
   function signOut(message = "") {
@@ -113,14 +151,7 @@ function App() {
         })
         .catch(() => report("Signed out locally. Could not reach GazeCore."))
     }
-    trackingBusy(false)
-    stopShare()
-    setOverlay(false)
-    if (phone) mobileEvent("stop")
-    else void invoke("sdk_access", { enabled: false })
-    void output({ point: null, timestamp: 0, quality: 0 })
-    showSdk(false)
-    setToken("")
+    stopCamera()
     stageTo("welcome")
     fail(message)
   }
@@ -128,13 +159,16 @@ function App() {
     configurePreview({
       desktop: true,
       phone,
-      manageAccess: () => showSdk(true),
+      onStop: () => stopCamera(false),
       clock:
         phone === "android" ? androidClock() : phone ? undefined : frameClock(),
       endpoint,
       ticket: () => trackingTicket(endpoint, secret),
       unauthorized: () => signOut("Your session expired. Sign in again."),
-      busy: trackingBusy,
+      busy: (active) => {
+        trackingBusy(active)
+        setBusy(active)
+      },
       publish: (sample) => {
         void output(sample)
           .then((point) => sharing.send({ ...sample, point }))
@@ -142,7 +176,7 @@ function App() {
       },
     })
     fail("")
-    stageTo("camera")
+    stageTo("tracker")
   }
   async function google() {
     const attempt = new AbortController()
@@ -215,231 +249,254 @@ function App() {
       setPending(false)
     }
   }
-  async function allow() {
-    setPending(true)
-    try {
-      const ticket = preview()?.ticket
-      try {
-        if (!ticket) throw Error()
-        await ticket()
-      } catch {
-        signOut("Could not verify your session. Reconnect and sign in again.")
-        return
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: false,
-      })
-      stream.getTracks().forEach((track) => track.stop())
-      fail("")
-      stageTo("tracker")
-    } catch {
-      fail("Check Camera in system privacy settings, then try again.")
-    } finally {
-      setPending(false)
-    }
-  }
+  const shared = !!(token || shareCode)
   return (
     <>
       {stage === "tracker" ? (
-        <RemoteEyeTrackingPage />
+        <RemoteEyeTrackingPage
+          key={generation}
+          permission={
+            phone === "android" &&
+            !busy && (
+              <button
+                type="button"
+                className="bubble-permission"
+                disabled={permitted}
+                onClick={() => mobileEvent("permission")}
+              >
+                {permitted
+                  ? "Display permission granted"
+                  : "Allow floating bubble (optional)"}
+              </button>
+            )
+          }
+          controls={
+            <>
+              <button
+                className="control-trigger"
+                data-active={shared || overlay}
+                aria-haspopup="dialog"
+                aria-label="App controls"
+                onClick={() => showSdk(true)}
+              >
+                <SlidersHorizontal size={17} />
+                <span>{shared ? "Sharing" : "Controls"}</span>
+              </button>
+              {sdk && (
+                <Controls close={() => showSdk(false)}>
+                  <p>
+                    Video stays on this device. GazeCore uses measurements to
+                    calculate gaze coordinates.
+                  </p>
+                  {phone !== "ios" && (
+                    <div className="control-row">
+                      <div>
+                        <strong>Floating bubble</strong>
+                        <p>
+                          {phone
+                            ? "Keep tracking over other apps after calibration."
+                            : "After calibration, close the window to keep the bubble on your desktop."}
+                        </p>
+                      </div>
+                      <button
+                        role="switch"
+                        aria-label="Floating bubble"
+                        aria-checked={overlay}
+                        disabled={changing || (phone === "android" && !busy)}
+                        onClick={toggleBubble}
+                      >
+                        {overlay ? "On" : "Off"}
+                      </button>
+                    </div>
+                  )}
+                  {!phone && (
+                    <>
+                      <div className="control-row">
+                        <div>
+                          <strong>Local SDK access</strong>
+                          <p>
+                            Give a trusted app on this computer access to live
+                            gaze.
+                          </p>
+                        </div>
+                        <button
+                          disabled={accessPending}
+                          onClick={() => access(!token)}
+                        >
+                          {token ? "Revoke" : "Get code"}
+                        </button>
+                      </div>
+                      {token && (
+                        <AccessCode
+                          key={token}
+                          value={token}
+                          label="local code"
+                        />
+                      )}
+                    </>
+                  )}
+                  <div className="control-row">
+                    <div>
+                      <strong>Share across devices</strong>
+                      <p>
+                        A signed-in reader with your code can receive gaze for
+                        up to 15 minutes.
+                      </p>
+                    </div>
+                    <button
+                      disabled={shareCode === "Connecting…"}
+                      onClick={() => {
+                        if (shareCode) return stopShare()
+                        setShareCode("Connecting…")
+                        void sharing.start(updateShare).catch(() => {
+                          updateShare("")
+                          report("Could not start sharing")
+                        })
+                      }}
+                    >
+                      {shareCode === "Connecting…"
+                        ? shareCode
+                        : shareCode
+                          ? "Stop sharing"
+                          : "Share"}
+                    </button>
+                  </div>
+                  {shareCode && shareCode !== "Connecting…" && (
+                    <AccessCode
+                      key={shareCode}
+                      value={shareCode}
+                      label="sharing code"
+                    />
+                  )}
+                  <footer>
+                    {busy && (
+                      <button onClick={() => stopCamera()}>
+                        <VideoOff size={16} /> Stop camera
+                      </button>
+                    )}
+                    <button onClick={() => signOut()}>
+                      <LogOut size={16} /> Sign out
+                    </button>
+                  </footer>
+                  {update && <p role="status">{update}</p>}
+                </Controls>
+              )}
+            </>
+          }
+        />
       ) : (
         <main className="onboard">
           <section key={stage}>
-            <small>{title}</small>
-            {code ? (
-              <>
-                <h1>Check your browser</h1>
-                <p>
-                  Sign in with Google, then approve only if the code matches.
-                </p>
-                <code>{code}</code>
-                <button
-                  className="secondary"
-                  onClick={() => {
-                    login.current?.abort()
-                    login.current = null
-                    setCode("")
-                    setPending(false)
-                  }}
-                >
-                  Cancel
-                </button>
-              </>
-            ) : stage === "camera" ? (
-              <>
-                <h1>Allow camera access</h1>
-                {phone ? (
+            <header>
+              <strong>
+                <Eye size={20} />
+                {title}
+              </strong>
+              <small>Account</small>
+            </header>
+            <div className="auth-view">
+              <StudioLandscape vignette />
+              {code ? (
+                <>
+                  <h1>Check your browser</h1>
                   <p>
-                    Your front camera measures your gaze. Video stays on this
-                    device.{" "}
-                    {phone === "android"
-                      ? "For a floating bubble, allow display over other apps before starting the camera. Turn it on in App after calibration."
-                      : "Keep GazeCore open while tracking."}
+                    Sign in with Google, then approve only if the code matches.
                   </p>
-                ) : (
-                  <p>
-                    GazeCore needs your camera to find your eyes. Video stays on
-                    your device. After calibration, choose Desktop gaze bubble
-                    in the menu bar or system tray. Closing the window keeps
-                    tracking while the bubble or SDK access is on. Stop camera
-                    or Quit ends tracking.
-                  </p>
-                )}
-                {phone === "android" && (
+                  <code>{code}</code>
                   <button
-                    disabled={pending || permitted}
                     className="secondary"
-                    onClick={() => mobileEvent("permission")}
+                    onClick={() => {
+                      login.current?.abort()
+                      login.current = null
+                      setCode("")
+                      setPending(false)
+                    }}
                   >
-                    {permitted
-                      ? "Display permission granted"
-                      : "Allow floating bubble (optional)"}
+                    Cancel
                   </button>
-                )}
-                <button disabled={pending} onClick={allow}>
-                  Allow camera
-                </button>
-                <button
-                  className="secondary"
-                  disabled={pending}
-                  onClick={() => signOut()}
-                >
-                  Sign out
-                </button>
-              </>
-            ) : (
-              <>
-                <h1>Sign in to GazeCore</h1>
-                <p>
-                  Your camera video stays on this device. GazeCore uses your
-                  measurements to calculate gaze coordinates.
-                </p>
-                {stage === "welcome" && (
-                  <>
-                    <button
-                      type="button"
-                      className="google"
-                      disabled={pending}
-                      onClick={google}
-                    >
-                      Continue with Google
-                    </button>
-                    <div className="separator">or</div>
-                  </>
-                )}
-                <form onSubmit={signIn}>
-                  {stage === "key" ? (
-                    <input
-                      required
-                      autoComplete="off"
-                      name="key"
-                      type="password"
-                      aria-label="API key"
-                      placeholder="API key"
-                    />
-                  ) : (
+                </>
+              ) : (
+                <>
+                  <h1>
+                    {stage === "key"
+                      ? "Connect with an API key"
+                      : "Sign in to GazeCore"}
+                  </h1>
+                  <p>
+                    {stage === "key"
+                      ? "Use a key from your GazeCore dashboard."
+                      : "Video stays on your device. Only measurements are sent for gaze prediction."}
+                  </p>
+                  {stage === "welcome" && (
                     <>
-                      <input
-                        required
-                        name="email"
-                        type="email"
-                        aria-label="Email"
-                        autoComplete="username"
-                        placeholder="Email"
-                      />
-                      <input
-                        required
-                        name="password"
-                        type="password"
-                        aria-label="Password"
-                        autoComplete="current-password"
-                        placeholder="Password"
-                      />
+                      <button
+                        type="button"
+                        className="google"
+                        disabled={pending}
+                        onClick={google}
+                      >
+                        Continue with Google
+                      </button>
+                      <div className="separator">or</div>
                     </>
                   )}
-                  <button disabled={pending}>
-                    {stage === "key" ? "Connect" : "Sign in"}
+                  <form onSubmit={signIn}>
+                    {stage === "key" ? (
+                      <input
+                        required
+                        autoComplete="off"
+                        name="key"
+                        type="password"
+                        aria-label="API key"
+                        placeholder="API key"
+                      />
+                    ) : (
+                      <>
+                        <input
+                          required
+                          name="email"
+                          type="email"
+                          aria-label="Email"
+                          autoComplete="username"
+                          placeholder="Email address"
+                          inputMode="email"
+                        />
+                        <input
+                          required
+                          name="password"
+                          type="password"
+                          aria-label="Password"
+                          autoComplete="current-password"
+                          placeholder="Password"
+                        />
+                      </>
+                    )}
+                    <button disabled={pending}>
+                      {pending
+                        ? "Connecting…"
+                        : stage === "key"
+                          ? "Connect"
+                          : "Sign in"}
+                    </button>
+                  </form>
+                  <button
+                    disabled={pending}
+                    className="secondary"
+                    onClick={() => {
+                      fail("")
+                      stageTo(stage === "key" ? "welcome" : "key")
+                    }}
+                  >
+                    {stage === "key" ? "Use email" : "Use an API key"}
                   </button>
-                </form>
-                <button
-                  disabled={pending}
-                  className="secondary"
-                  onClick={() => stageTo(stage === "key" ? "welcome" : "key")}
-                >
-                  {stage === "key" ? "Use email" : "Use an API key"}
-                </button>
-              </>
-            )}
-            {error && <p role="alert">{error}</p>}
+                </>
+              )}
+              {error && <p role="alert">{error}</p>}
+            </div>
           </section>
         </main>
       )}
-      {sdk && (stage === "camera" || stage === "tracker") && (
-        <div className="onboard dialog">
-          <section>
-            <h1>{phone ? "App controls" : "SDK access"}</h1>
-            {phone === "android" && (
-              <button
-                onClick={() => {
-                  if (!overlay) {
-                    setOverlay(true)
-                    mobileEvent("overlay")
-                  } else {
-                    setOverlay(false)
-                    mobileEvent("stop")
-                  }
-                }}
-              >
-                {overlay ? "Stop floating bubble" : "Enable floating bubble"}
-              </button>
-            )}
-            {!phone && (
-              <>
-                <p>
-                  Only share this code with a trusted app. Anyone with it on
-                  this computer can read live gaze after webcam calibration.
-                </p>
-                {token && <code>{token}</code>}
-                <button onClick={() => access(!token)}>
-                  {token ? "Revoke access" : "Generate access code"}
-                </button>
-              </>
-            )}
-            <p>
-              Share calibrated coordinates with a trusted app for up to 15
-              minutes. The reader also needs a valid GazeCore API key or
-              session.
-            </p>
-            {shareCode && <code className="grant">{shareCode}</code>}
-            <button
-              disabled={shareCode === "Connecting…"}
-              onClick={() => {
-                if (shareCode) {
-                  stopShare()
-                  return
-                }
-                setShareCode("Connecting…")
-                void sharing.start(updateShare).catch(() => {
-                  setShareCode("")
-                  report("Could not start sharing")
-                })
-              }}
-            >
-              {shareCode ? "Stop sharing" : "Share across devices"}
-            </button>
-            {phone && (
-              <button className="secondary" onClick={() => signOut()}>
-                Sign out
-              </button>
-            )}
-            <button className="secondary" onClick={() => showSdk(false)}>
-              Done
-            </button>
-          </section>
-        </div>
-      )}
-      {update && (
+      {update && !sdk && (
         <div role="status" className="update">
           {update}
         </div>

@@ -4,51 +4,98 @@ import { clientOrigins } from "../lib/frontend-origins";
 import { auth } from "../lib/auth";
 import { TrackingEngine } from "./engine";
 
-export async function authorize(headers: Headers) {
+import { db, apikey, session } from "../db";
+import { and, eq, gt, or, isNull } from "drizzle-orm";
+
+type Check = () => Promise<boolean>;
+type Peer = { id: string; close(code: number): unknown };
+
+export async function authorize(headers: Headers): Promise<Check | null> {
   const authorization = headers.get("authorization");
-  if (authorization !== null) {
-    if (!authorization.startsWith("Bearer ")) return null;
-    if (!authorization.startsWith("Bearer gaze_"))
-      return (
-        await auth.api.getSession({ headers: new Headers({ authorization }) })
-      )?.user.id;
+  if (authorization !== null && !authorization.startsWith("Bearer "))
+    return null;
+  if (authorization?.startsWith("Bearer gaze_")) {
     const result = await auth.api.verifyApiKey({
       body: { key: authorization.slice(7) },
     });
-    return result.valid ? result.key?.referenceId : null;
+    if (!result.valid || !result.key) return null;
+    const id = result.key.id;
+    return async () =>
+      !!(await db.query.apikey.findFirst({
+        columns: { id: true },
+        where: and(
+          eq(apikey.id, id),
+          eq(apikey.enabled, true),
+          or(isNull(apikey.expiresAt), gt(apikey.expiresAt, new Date())),
+        ),
+      }));
   }
-  return (await auth.api.getSession({ headers }))?.user.id;
+  const result = await auth.api.getSession({
+    headers: authorization ? new Headers({ authorization }) : headers,
+  });
+  if (!result?.user.emailVerified) return null;
+  const id = result.session.id;
+  return async () =>
+    !!(await db.query.session.findFirst({
+      columns: { id: true },
+      where: and(eq(session.id, id), gt(session.expiresAt, new Date())),
+    }));
 }
-export function trackingRoutes(verify = authorize) {
-  const tickets = new Map<string, number>();
+
+export function trackingRoutes(verify = authorize, checkInterval = 10_000) {
+  const tickets = new Map<string, { until: number; check: Check }>();
+  const checks = new Map<string, ReturnType<typeof setInterval>>();
+  function unwatch(id: string) {
+    clearInterval(checks.get(id));
+    checks.delete(id);
+  }
   const sockets = new Map<
     string,
     { engine: TrackingEngine; expires: number; lastFit: number }
   >();
   const allowed = (origin: string | null) =>
     !origin || clientOrigins().includes(origin);
-  const redeem = (ticket: string) => {
-    const until = tickets.get(ticket);
+  // The credential is verified once. Subsequent checks use the row ID only,
+  // so a long tracking session does not repeatedly consume API key quota.
+  const redeem = (ticket: string, peer: Peer) => {
+    const grant = tickets.get(ticket);
     tickets.delete(ticket);
-    return !!until && until > Date.now();
+    if (!grant || grant.until <= Date.now() || checks.has(peer.id))
+      return false;
+    let pending = false;
+    const timer = setInterval(async () => {
+      if (checks.get(peer.id) !== timer) return;
+      if (!pending) {
+        pending = true;
+        const valid = await grant.check().catch(() => false);
+        pending = false;
+        if (valid || checks.get(peer.id) !== timer) return;
+      }
+      unwatch(peer.id);
+      peer.close(4401);
+    }, checkInterval);
+    checks.set(peer.id, timer);
+    return true;
   };
   const relay = new Relay(redeem);
   return new Elysia({ prefix: "/api/tracking" })
     .post("/ticket", async ({ request, status, set }) => {
       if (!allowed(request.headers.get("Origin")))
         return status(403, "Origin denied");
+      let check: Check | null;
       try {
-        if (!(await verify(request.headers)))
-          return status(401, "Sign in or provide a valid API key");
+        check = await verify(request.headers);
+        if (!check) return status(401, "Sign in or provide a valid API key");
       } catch {
         return status(503, "Authentication unavailable");
       }
       const now = Date.now();
-      for (const [key, until] of tickets) if (until <= now) tickets.delete(key);
+      for (const [key, { until }] of tickets)
+        if (until <= now) tickets.delete(key);
       if (tickets.size >= 512)
         return status(429, "Too many pending connections");
       const ticket = crypto.randomUUID();
-      tickets.set(ticket, now + 15000);
+      tickets.set(ticket, { until: now + 15000, check });
       set.headers["cache-control"] = "no-store";
       return { ticket };
     })
@@ -63,6 +110,7 @@ export function trackingRoutes(verify = authorize) {
         relay.receive(ws, data);
       },
       close(ws) {
+        unwatch(ws.id);
         relay.close(ws.id);
       },
     })
@@ -81,7 +129,7 @@ export function trackingRoutes(verify = authorize) {
             data && typeof data === "object" && "ticket" in data
               ? data.ticket
               : null;
-          if (typeof ticket !== "string" || !redeem(ticket)) {
+          if (typeof ticket !== "string" || !redeem(ticket, ws)) {
             ws.close(4401, "Invalid ticket");
             return;
           }
@@ -113,6 +161,7 @@ export function trackingRoutes(verify = authorize) {
         }
       },
       close(ws) {
+        unwatch(ws.id);
         sockets.delete(ws.id);
       },
     });

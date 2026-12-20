@@ -102,7 +102,7 @@ test("pixels and embeddings cannot enter the tracking protocol", () => {
 });
 test("real loopback WebSocket, one-use ticket, fit and live prediction", async () => {
   const app = trackingRoutes(async (headers) =>
-    headers.get("authorization") === "Bearer fixture" ? "test" : null,
+    headers.get("authorization") === "Bearer fixture" ? async () => true : null,
   ).listen({ hostname: "127.0.0.1", port: 0 });
   const url = "127.0.0.1:" + app.server!.port + "/api/tracking/";
   try {
@@ -157,3 +157,39 @@ test("mobile calibration supports five targets and restores the same predictions
   expect(restored.handle(frame)).toEqual(engine.handle(frame));
   expect(() => engine.handle({ ...fit, mode: "scene" })).toThrow();
 });
+
+for (const channel of ["stream", "relay"]) {
+  test(channel + " closes an active socket after revocation", async () => {
+    let valid = true;
+    const app = trackingRoutes(async () => async () => valid, 25).listen({
+      hostname: "127.0.0.1",
+      port: 0,
+    });
+    try {
+      const host = "127.0.0.1:" + app.server!.port + "/api/tracking/";
+      const response = await fetch("http://" + host + "ticket", {
+        method: "POST",
+      });
+      const { ticket } = await response.json();
+      const result = await new Promise<number>((resolve, reject) => {
+        const socket = new WebSocket("ws://" + host + channel);
+        const timeout = setTimeout(() => {
+          socket.close();
+          reject(Error("revocation timeout"));
+        }, 2000);
+        socket.onopen = () => socket.send(JSON.stringify({ ticket }));
+        socket.onmessage = () => {
+          valid = false;
+        };
+        socket.onclose = (event) => {
+          clearTimeout(timeout);
+          resolve(event.code);
+        };
+      });
+      expect(valid).toBe(false);
+      expect(result).toBe(4401);
+    } finally {
+      await app.stop(true);
+    }
+  });
+}

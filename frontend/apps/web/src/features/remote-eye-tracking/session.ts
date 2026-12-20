@@ -107,6 +107,9 @@ export function browserEnvironment(
 function cameraError(error: unknown): string {
   if (error instanceof DOMException) {
     if (error.name === "NotAllowedError") {
+      if (preview()?.desktop) {
+        return "Camera access is off. Enable GazeCore in your system camera settings and try again."
+      }
       return "Camera permission was denied. Allow camera access in your browser and try again."
     }
     if (error.name === "NotFoundError") {
@@ -404,6 +407,7 @@ export class RemoteSession {
       source: null,
       cameraDeviceId: "",
       cameraTrack: undefined,
+      resumePreview: undefined,
       sourceName: "",
       cameraAccess:
         this.state.cameraAccess === "requesting"
@@ -568,37 +572,69 @@ export class RemoteSession {
         cameraTrack,
       })
       this.video.srcObject = stream
-      await this.video.play()
-      if (generation !== this.generation) {
-        return
-      }
-      let captureWidth = this.video.videoWidth
-      let captureHeight = this.video.videoHeight
-      const syncCaptureSize = () => {
-        const { videoWidth: width, videoHeight: height } = this.video
-        if (generation !== this.generation || !width || !height) {
-          return
-        }
-        if (captureWidth === width && captureHeight === height) {
-          return
-        }
-        captureWidth = width
-        captureHeight = height
-        this.resizedAt = performance.now()
-        this.update({ observation: null })
-      }
-      this.video.addEventListener?.("resize", syncCaptureSize)
-      this.removeMediaEvents = () =>
-        this.video.removeEventListener?.("resize", syncCaptureSize)
-      this.mediaReady = true
-      this.activate(generation)
-      this.update({ cameraAccess: "granted", cameraError: "" })
-      void this.refreshDevices()
+      await this.playCamera(generation)
     } catch (error) {
       if (generation === this.generation) {
         this.fail(cameraError(error))
       }
     }
+  }
+  // WebKit can require a user gesture even for an already authorized, muted
+  // stream. Keep the existing track and the setup timeout until the user acts.
+  private async playCamera(generation: number, retry = false): Promise<void> {
+    if (generation !== this.generation || !this.stream) {
+      return
+    }
+    if (retry) {
+      this.update({ resumePreview: undefined })
+    }
+    try {
+      await this.video.play()
+    } catch (error) {
+      if (generation !== this.generation) {
+        return
+      }
+      if (
+        !retry &&
+        error instanceof DOMException &&
+        error.name === "NotAllowedError"
+      ) {
+        this.update({
+          cameraAccess: "granted",
+          resumePreview: () => this.playCamera(generation, true),
+        })
+      } else {
+        this.fail(
+          "Camera playback could not start. Stop other video apps and try again."
+        )
+      }
+      return
+    }
+    if (generation !== this.generation) {
+      return
+    }
+    let captureWidth = this.video.videoWidth
+    let captureHeight = this.video.videoHeight
+    const syncCaptureSize = () => {
+      const { videoWidth: width, videoHeight: height } = this.video
+      if (generation !== this.generation || !width || !height) {
+        return
+      }
+      if (captureWidth === width && captureHeight === height) {
+        return
+      }
+      captureWidth = width
+      captureHeight = height
+      this.resizedAt = performance.now()
+      this.update({ observation: null })
+    }
+    this.video.addEventListener?.("resize", syncCaptureSize)
+    this.removeMediaEvents = () =>
+      this.video.removeEventListener?.("resize", syncCaptureSize)
+    this.mediaReady = true
+    this.activate(generation)
+    this.update({ cameraAccess: "granted", cameraError: "" })
+    void this.refreshDevices()
   }
   async startVideo(mode: RemoteMode, file: File): Promise<void> {
     if (this.disposed) {

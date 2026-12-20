@@ -64,7 +64,11 @@ fn sdk_access(
     if enabled {
         return state.hub.enable();
     }
+    let enabled_before = state.hub.enabled();
     state.hub.disable();
+    if enabled_before && !state.has_consumer() && !window.is_visible().unwrap_or(true) {
+        let _ = window.emit("pause-camera", ());
+    }
     Ok(String::new())
 }
 impl Runtime {
@@ -106,6 +110,7 @@ fn publish(
     let bounds = monitor.size();
     let pos = window.inner_position().map_err(|e| e.to_string())?;
     let size = window.inner_size().map_err(|e| e.to_string())?;
+    let point = point.filter(|p| p.iter().all(|n| n.is_finite() && (0.0..=1.0).contains(n)));
     let pixel = point.map(|[x, y]| {
         [
             pos.x as f64 + x * size.width as f64,
@@ -125,8 +130,8 @@ fn publish(
         "sequence": state.sequence.fetch_add(1, Ordering::Relaxed),
         "timestampMs": timestamp,
         "valid": valid,
-        "normalized": normalized,
-        "desktopPixels": pixel,
+        "normalized": normalized.filter(|_| valid),
+        "desktopPixels": pixel.filter(|_| valid),
         "display": monitor.name(),
         "quality": quality
     });
@@ -150,8 +155,21 @@ fn show(window: &WebviewWindow) {
     let _ = window.set_focus();
 }
 
+#[tauri::command]
+async fn desktop_bubble(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Access denied".into());
+    }
+    let item = window.state::<tauri::menu::CheckMenuItem<tauri::Wry>>();
+    set_overlay(&window, enabled).map_err(|_| "Unable to change the desktop bubble")?;
+    item.set_checked(enabled)
+        .map_err(|_| "Unable to sync tray menu".into())
+}
 fn set_overlay(w: &WebviewWindow, enabled: bool) -> tauri::Result<()> {
     let state = w.state::<Runtime>();
+    if enabled && state.overlay.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     if !enabled {
         state.overlay.store(false, Ordering::Relaxed);
         if let Some(overlay) = w.get_webview_window("overlay") {
@@ -209,6 +227,7 @@ fn main() {
             open_device,
             tracking_activity,
             frame_delay,
+            desktop_bubble,
             set_sharing,
             sdk_access,
             publish,
@@ -231,7 +250,7 @@ fn main() {
             let mut items = vec![];
             for (id, text) in [
                 ("open", "Open GazeCore"),
-                ("sdk", "Manage SDK access"),
+                ("sdk", "App controls"),
                 ("pause", "Stop camera"),
                 ("quit", "Quit"),
             ] {
@@ -246,6 +265,7 @@ fn main() {
                 false,
                 None::<&str>,
             )?;
+            app.manage(bubble.clone());
             menu.append(&bubble)?;
             for item in &items {
                 menu.append(item)?;
@@ -282,6 +302,7 @@ fn main() {
                                 let _ = bubble.set_checked(false);
                                 let _ = w.emit("overlay-error", ());
                             }
+                            let _ = w.emit("bubble-state", state.overlay.load(Ordering::Relaxed));
                         }
                         _ => {}
                     }

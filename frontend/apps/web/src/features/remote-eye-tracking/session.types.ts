@@ -18,6 +18,7 @@ export type SessionState = {
   /** Actual selected hardware identity; local preferences only, never diagnostics. */
   cameraDeviceId?: string
   cameraTrack?: MediaStreamTrack
+  resumePreview?: () => Promise<void>
   sourceName: string
 }
 

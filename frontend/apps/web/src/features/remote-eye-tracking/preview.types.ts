@@ -13,7 +13,7 @@ export type PreviewRuntime = (
   | { desktop: false; ticket?: () => Promise<string>; endpoint?: string }
 ) & {
   phone?: "android" | "ios"
-  manageAccess?: () => void
+  onStop?: () => void
   unauthorized?: () => void
   clock?: {
     request: (callback: () => void) => number
