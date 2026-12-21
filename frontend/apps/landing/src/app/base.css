@@ -1,0 +1,7 @@
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+
+body {
+  margin: 0;
+  font-family: "Geist Variable", system-ui, sans-serif;
+}

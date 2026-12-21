@@ -27,6 +27,16 @@ const nextConfig: NextConfig = {
   async redirects() {
     return [
       {
+        source: "/blog/:path*",
+        destination: "https://gaze-core.vercel.app/blog/:path*",
+        permanent: false,
+      },
+      {
+        source: "/download",
+        destination: "https://gaze-core.vercel.app/download",
+        permanent: false,
+      },
+      {
         source: "/v2",
         destination: "/trial/screen-eye-tracking",
         permanent: true,

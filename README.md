@@ -8,7 +8,7 @@ Sign in to open the dashboard. Use the GazeCore menu to switch workspaces.
 - Remote eye tracking: `/trial/remote-eye-tracking`
 - Scene camera eye tracking: `/trial/scene-camera-eye-tracking`
 
-All three trackers require sign-in. The landing page, journal and downloads are public. Older links at `/trial`, `/trials` and `/v2` redirect to Screen.
+All three trackers require sign-in. The app root opens the protected dashboard. [The public website](https://gaze-core.vercel.app/) hosts the landing page, journal and downloads. Older links at `/trial`, `/trials` and `/v2` redirect to Screen.
 
 ## Choose a guide
 
@@ -57,6 +57,8 @@ security fixes and verification. The separate `vision_assistant` Python work is
 not imported, bundled, deleted or changed by this application migration.
 
 ## Production deployment
+
+Vercel builds the public site from `frontend/apps/landing`. Coolify builds the tracker from `frontend/apps/web` using the frontend Dockerfile. Keep their routes and components in their own folders. The public site redirects dashboard and tracking links to `https://gaze-core.nodehq.in`.
 
 Pushes to `main` notify Coolify through one signed GitHub push webhook. Both production applications use `main` at `HEAD` with **Deploy on push** enabled. Keep the GitHub webhook secret and both Coolify GitHub webhook secrets in sync. The separate `v3` preview uses its own GitHub App integration.
 

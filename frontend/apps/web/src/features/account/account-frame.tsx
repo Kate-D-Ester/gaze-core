@@ -34,7 +34,7 @@ export function AccountFrame({ children }: PropsWithChildren) {
   return (
     <main data-theme={appearance.theme} className={accountStyles}>
       <header className={"eye-header " + EyeHeaderStyles}>
-        <a href="/" className={EyeBrandStyles} aria-label="GazeCore home">
+        <a href="https://gaze-core.vercel.app/" className={EyeBrandStyles} aria-label="GazeCore home">
           <span className="eye-logo grid size-8 place-items-center">
             <Eye size={20} aria-hidden="true" />
           </span>
