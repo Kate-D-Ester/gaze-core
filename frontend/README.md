@@ -66,7 +66,7 @@ storage, camera requirements or accuracy interpretation change.
 - `/trial/scene-camera-eye-tracking`
 - `/auth`, `/verify-email`
 
-The dashboard and tracker routes check the Better Auth session on the server and in the browser. Serve the web and auth endpoints on the same hostname so both receive the session cookie. Different localhost ports work. In production, route the API through the website hostname and set the backend URL and Google callback accordingly. The session check fails closed if the backend is unavailable.
+The dashboard and tracker routes verify the user session on the server and in the browser. On a shared hostname, the website can check the Better Auth cookie directly. With separate website and API hosts on the same site, the login cookie stays on the API host. The website receives a separate 15-minute, HttpOnly page cookie. Every protected request checks the underlying session with the API. The page cookie grants no API access. The API keeps up to 4,096 passes in memory on a single instance. After expiry or a restart, the browser can renew access through the sign-in page using its existing API session. If the API is unavailable, private pages stay closed.
 
 Tracking routes load browser-only workspaces dynamically; camera and worker code
 does not execute while Next renders on the server. Old `/v2`, `/trial`, and

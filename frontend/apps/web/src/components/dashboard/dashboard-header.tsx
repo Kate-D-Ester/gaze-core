@@ -1,4 +1,5 @@
-import { LogOut, Moon, Sun } from "lucide-react"
+import { ThemeToggle } from "@/features/account/account-frame"
+import { LogOut } from "lucide-react"
 import { TrialMenu } from "@/features/tracking-ui/trial-menu"
 import { EyeHeaderStyles } from "@/features/tracking-ui/head-tracking-styles"
 import type { DashboardHeaderProps } from "./dashboard-header.types"
@@ -22,16 +23,7 @@ export function DashboardHeader({
         <span className="max-w-[30vw] truncate text-[var(--dim)] max-md:hidden">
           {session?.user.email}
         </span>
-        <button
-          type="button"
-          className="grid size-10 place-items-center rounded-xl hover:bg-[var(--secondary)]"
-          onClick={toggleTheme}
-          aria-label={
-            theme === "dark" ? "Switch to Latte" : "Switch to Espresso"
-          }
-        >
-          {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
-        </button>
+        <ThemeToggle theme={theme} toggleTheme={toggleTheme} />
         <button
           type="button"
           className="flex min-h-10 items-center gap-2 rounded-xl border border-[var(--line)] px-3 hover:bg-[var(--secondary)]"

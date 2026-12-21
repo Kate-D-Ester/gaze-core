@@ -1,7 +1,18 @@
 import { configuredBackend } from "../../lib/configured-backend"
 export const dynamic = "force-dynamic"
 
-/** Only this public service URL may cross the server-to-browser boundary. */
+// The old Vite HTML was cached without an expiry. Its external config script
+// still loads on every navigation, even when the HTML never hits this server.
+const upgradeLegacyPage = `
+if (document.getElementById("root") && document.querySelector('script[type="module"][src="/runtime-config.js"]')) {
+  const target = new URL(location.href);
+  if (!target.searchParams.has("__gc_upgrade")) {
+    target.searchParams.set("__gc_upgrade", "1");
+    location.replace(target.href);
+  }
+}
+`
+
 export function GET() {
   const backendBaseUrl = configuredBackend()
   if (!backendBaseUrl) {
@@ -10,7 +21,7 @@ export function GET() {
     })
   }
   const configuration = { backendBaseUrl }
-  const script = `window.__GAZECORE_CONFIG__ = ${JSON.stringify(configuration)};`
+  const script = `window.__GAZECORE_CONFIG__ = ${JSON.stringify(configuration)};\n${upgradeLegacyPage}`
   return new Response(script, {
     headers: {
       "Content-Type": "application/javascript; charset=utf-8",

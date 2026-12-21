@@ -1,3 +1,4 @@
+import { preparePageAccess } from "@/lib/page-access"
 import { afterSignIn } from "@/lib/sign-in-destination"
 import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
@@ -54,8 +55,19 @@ export function useAccountController(view: AccountView) {
     }
 
     if (isAuthenticated && view === "auth") {
-      router.replace(afterSignIn())
-      return
+      const controller = new AbortController()
+      void preparePageAccess(controller.signal)
+        .then(() => {
+          if (!controller.signal.aborted) {
+            window.location.replace(afterSignIn())
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setError("Could not open your dashboard. Refresh to try again.")
+          }
+        })
+      return () => controller.abort()
     }
 
     if (!isAuthenticated && !isPublicPath) {

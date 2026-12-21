@@ -1,3 +1,5 @@
+import { pageCookie } from "./lib/page-access"
+import { verifyPagePass } from "./lib/verify-page-pass"
 import { NextResponse, type NextRequest } from "next/server"
 import { signInPath } from "./lib/sign-in-destination"
 import { configuredBackend } from "./lib/configured-backend"
@@ -5,6 +7,10 @@ import { configuredBackend } from "./lib/configured-backend"
 export const config = { matcher: ["/dashboard/:path*", "/trial/:path*"] }
 
 async function verifiedSession(request: NextRequest) {
+  const pass = request.cookies.get(pageCookie)?.value
+  if (pass && (await verifyPagePass(pass))) {
+    return true
+  }
   const token =
     request.cookies.get("__Secure-better-auth.session_token") ??
     request.cookies.get("better-auth.session_token")

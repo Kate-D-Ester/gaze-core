@@ -1,3 +1,4 @@
+import { AccountFrame } from "@/features/account/account-frame"
 import { useEffect, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Button } from "@workspace/ui/components/button"
@@ -82,28 +83,26 @@ export function VerifyEmailPage() {
   }, [token, router])
 
   return (
-    <main className="grid min-h-svh place-items-center bg-background p-6">
-      <section className="w-full max-w-md rounded-xl border bg-card p-6">
-        <h1 className="text-xl font-semibold">Verify your email</h1>
-        {status === "loading" && (
-          <div className="mt-6 space-y-4" role="status">
-            <div className="h-2 w-full animate-pulse rounded bg-muted" />
-            <p className="text-sm text-muted-foreground">
-              Verifying your email…
-            </p>
-          </div>
-        )}
-        {status !== "loading" && (
-          <div className="mt-6 space-y-4">
-            <p className="text-sm" role="status">
-              {message}
-            </p>
-            <Button onClick={() => router.replace("/auth")} className="w-full">
-              Go to sign in
-            </Button>
-          </div>
-        )}
-      </section>
-    </main>
+    <AccountFrame>
+      <h1 className="font-serif text-4xl tracking-tight">
+        Verify your <em className="text-[var(--primary)]">email</em>
+      </h1>
+      {status === "loading" && (
+        <div className="mt-6 space-y-4" role="status">
+          <div className="h-2 w-full animate-pulse rounded bg-muted" />
+          <p className="text-sm text-muted-foreground">Verifying your email…</p>
+        </div>
+      )}
+      {status !== "loading" && (
+        <div className="mt-6 space-y-4">
+          <p className="text-sm" role="status">
+            {message}
+          </p>
+          <Button onClick={() => router.replace("/auth")} className="w-full">
+            Go to sign in
+          </Button>
+        </div>
+      )}
+    </AccountFrame>
   )
 }

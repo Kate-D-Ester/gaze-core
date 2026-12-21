@@ -2,8 +2,7 @@ import { ApiKeysPanel } from "@/components/dashboard/api-keys-panel"
 import { DashboardHeader } from "@/components/dashboard/dashboard-header"
 import { TrackerSetup } from "@/components/dashboard/tracker-setup"
 import { LocalData } from "@/features/remote-eye-tracking/local-data"
-import { EyeAppStyles } from "@/features/tracking-ui/layout-styles"
-import { RemoteAppStyles } from "@/features/tracking-ui/remote-styles"
+import { accountStyles } from "@/features/account/account-frame"
 import { useRemoteTheme } from "@/features/tracking-ui/use-remote-theme"
 import type { DashboardPageProps } from "./dashboard-page.types"
 export function DashboardPage({
@@ -24,10 +23,7 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const { theme, toggleTheme } = useRemoteTheme()
   return (
-    <main
-      data-theme={theme}
-      className={"eye-app remote-app " + EyeAppStyles + RemoteAppStyles}
-    >
+    <main data-theme={theme} className={accountStyles}>
       <DashboardHeader
         session={session}
         busy={busy}

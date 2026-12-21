@@ -3,6 +3,7 @@ import path from "node:path"
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  experimental: { cpus: 1, webpackMemoryOptimizations: true },
   agentRules: false,
   allowedDevOrigins: [
     "localhost",

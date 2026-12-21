@@ -1,5 +1,6 @@
 "use client"
 
+import { SessionLoading } from "./account-frame"
 import { AuthPage } from "@/screens/auth-page"
 import { DashboardPage } from "@/screens/dashboard-page"
 import { VerifyEmailPage } from "@/screens/verify-email-page"
@@ -19,11 +20,7 @@ export function AccountPage({ view }: AccountPageProps) {
     handleSignOut,
   } = useAccountController(view)
   if (loadingSession || (view === "dashboard" && !isAuthenticated)) {
-    return (
-      <main className="flex min-h-svh items-center justify-center p-6">
-        <p className="text-sm text-muted-foreground">Loading session…</p>
-      </main>
-    )
+    return <SessionLoading />
   }
   if (view === "verify-email") {
     return <VerifyEmailPage />

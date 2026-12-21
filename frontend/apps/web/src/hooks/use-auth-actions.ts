@@ -3,7 +3,6 @@ import { getAuthClient } from "@/lib/auth-client"
 import { getBackendAuthMessage, parseAuthError } from "@/lib/auth-error"
 import type { AuthMode } from "@/lib/auth.types"
 import { extractSessionUser } from "@/lib/session-user"
-import { useRouter } from "next/navigation"
 import { useState } from "react"
 import type { UseAuthActionsParams } from "./use-auth-actions.types"
 export function useAuthActions({
@@ -13,7 +12,6 @@ export function useAuthActions({
   setSession,
   loadSession,
 }: UseAuthActionsParams) {
-  const router = useRouter()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
@@ -105,8 +103,7 @@ export function useAuthActions({
       }
       setSession(signedInSession)
       setMessage("")
-      router.replace(afterSignIn())
-      void loadSession()
+      await loadSession()
     } catch (err) {
       setError(getBackendAuthMessage(parseAuthError(err)))
     } finally {

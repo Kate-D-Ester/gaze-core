@@ -92,3 +92,25 @@ test("auth and API keys read the runtime URL after module loading", () => {
     "https://runtime.example.test/api/auth/api-key/list",
   ])
 })
+
+test("cached Vite documents upgrade once, preserving destinations and fragments", async () => {
+  process.env.GAZECORE_BACKEND_URL = "https://api.example.test"
+  const script = await GET().text()
+  const run = new Function("window", "document", "location", script)
+  const href = "https://web.example.test/auth?next=%2Fdashboard#camera"
+  const replacements: string[] = []
+  const location = { href, replace: (url: string) => replacements.push(url) }
+  const legacy = {
+    getElementById: (name: string) => name === "root",
+    querySelector: (selector: string) =>
+      selector === 'script[type="module"][src="/runtime-config.js"]',
+  }
+  run({}, legacy, location)
+  expect(replacements).toEqual([
+    "https://web.example.test/auth?next=%2Fdashboard&__gc_upgrade=1#camera",
+  ])
+  run({}, legacy, { ...location, href: replacements[0] })
+  run({}, { ...legacy, getElementById: () => null }, location)
+  run({}, { ...legacy, querySelector: () => null }, location)
+  expect(replacements).toHaveLength(1)
+})

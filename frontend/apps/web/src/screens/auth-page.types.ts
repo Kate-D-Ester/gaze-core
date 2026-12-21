@@ -1,9 +1,10 @@
 import type { AuthMode } from "@/lib/auth.types"
 
-export type VisibilityToggleProps = {
-  checked: boolean
-  label: string
-  onToggle: () => void
+export type PasswordFieldProps = {
+  confirm?: boolean
+  creating: boolean
+  value: string
+  onChange: (value: string) => void
 }
 
 export type AuthPageProps = {
