@@ -91,12 +91,15 @@ for (const [path, title] of [
   ["/trial/screen-eye-tracking", "Screen eye tracking"],
   ["/trial/scene-camera-eye-tracking", "Scene camera eye tracking"],
 ]) {
-  test(`${title} opens publicly and its brand returns to the dashboard`, async () => {
+  test(`${title} offers dashboard navigation through the workspace menu`, async () => {
     await render(path)
     expect(host.querySelector("h1")?.textContent).toBe(title)
-    expect(host.querySelector("a.eye-brand")?.getAttribute("href")).toBe(
-      "/dashboard"
-    )
+    expect(
+      host.querySelector('button[popovertarget="scene-trials"]')
+    ).toBeTruthy()
+    expect(
+      host.querySelector('#scene-trials a[href="/dashboard"]')?.textContent
+    ).toBe("Dashboard")
     expect(host.textContent).not.toContain("Loading session...")
   })
 }

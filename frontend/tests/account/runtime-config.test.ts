@@ -100,12 +100,14 @@ test("cached Vite documents upgrade once, preserving destinations and fragments"
   const href = "https://web.example.test/auth?next=%2Fdashboard#camera"
   const replacements: string[] = []
   const location = { href, replace: (url: string) => replacements.push(url) }
+  const root = { hidden: false }
   const legacy = {
-    getElementById: (name: string) => name === "root",
+    getElementById: (name: string) => name === "root" ? root : null,
     querySelector: (selector: string) =>
       selector === 'script[type="module"][src="/runtime-config.js"]',
   }
   run({}, legacy, location)
+  expect(root.hidden).toBe(true)
   expect(replacements).toEqual([
     "https://web.example.test/auth?next=%2Fdashboard&__gc_upgrade=1#camera",
   ])

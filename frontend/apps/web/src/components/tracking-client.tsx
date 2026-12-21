@@ -9,15 +9,10 @@ import {
 import { getBackendBaseUrl } from "@/lib/backend-base-url"
 import dynamic from "next/dynamic"
 import type { TrackingClientProps } from "./tracking-client.types"
+import { WorkspaceLoading } from "./workspace-loading"
+
 function LoadingTracker() {
-  return (
-    <main
-      className="grid min-h-svh place-items-center bg-[#090b09] text-sm text-[#a8d8c6]"
-      role="status"
-    >
-      Loading tracker…
-    </main>
-  )
+  return <WorkspaceLoading>Loading tracker…</WorkspaceLoading>
 }
 const EyeTrackingWorkspace = dynamic(
   () =>

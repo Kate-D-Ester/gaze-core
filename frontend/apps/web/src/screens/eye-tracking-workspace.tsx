@@ -23,7 +23,11 @@ import type {
   CalibrationContext,
   CalibrationPayload,
 } from "@/features/tracking-calibration/calibration-profiles.types"
-import { TrackingBrand } from "@/features/tracking-ui/tracking-brand"
+import { TrialMenu } from "@/features/tracking-ui/trial-menu"
+import { CoffeeBreak } from "@/features/tracking-ui/coffee-break"
+import { useRemoteTheme } from "@/features/tracking-ui/use-remote-theme"
+import { ThemeToggle } from "@/features/account/account-frame"
+import "@/features/tracking-ui/wearable.css"
 import {
   evaluateScreenValidation,
   screenValidationReadings,
@@ -74,7 +78,6 @@ import {
   type SceneStatus,
 } from "@/features/scene-eye-tracking/scene-workspace"
 import { ArrowLeft, ArrowRight, Eye, ScanEye } from "lucide-react"
-import Link from "next/link"
 import {
   Fragment,
   useCallback,
@@ -111,7 +114,6 @@ import {
   EyeModelLockStatusStyles,
   EyePipelineDetailsStyles,
 } from "../features/tracking-ui/camera-styles"
-import { RemoteTrialLinkStyles } from "../features/tracking-ui/remote-styles"
 import type {
   EyeTrackingWorkspaceProps,
   SetupStepName,
@@ -282,6 +284,7 @@ export function EyeTrackingWorkspace({
   const [dual, setDual] = useState(false)
   const tracker = useTracker()
   const secondary = useTracker(dual, "second-eye")
+  const appearance = useRemoteTheme()
   const secondTracker = dual ? secondary : undefined
   const { settings, configure, source, frame } = tracker
   const head = useHeadTracking(
@@ -295,6 +298,10 @@ export function EyeTrackingWorkspace({
     activeOrientation = SAMPLE_GAZE_ORIENTATION
   }
   const [step, setStep] = useState(0)
+  const cameraGuide = sceneMode
+    ? "Choose your eye camera first. We’ll set up the scene camera next."
+    : "Choose your camera to preview your eye."
+  const standby = step === 0 && !source && !secondTracker?.source
   const previewWorkspace = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const workspace = previewWorkspace.current
@@ -884,82 +891,81 @@ export function EyeTrackingWorkspace({
   }
   return (
     <main
+      data-theme={appearance.theme}
+      data-step={step}
       className={
         sceneMode
           ? `eye-app ${EyeAppStyles} scene-mode`
-          : `eye-app ${EyeAppStyles}`
+          : `eye-app ${EyeAppStyles} screen-mode`
       }
     >
       <EyeTooltipLayer />
       <header className={`eye-header ${EyeHeaderStyles}`}>
-        <TrackingBrand version={sceneMode ? "SCENE" : "SCREEN"} />
+        <TrialMenu current={sceneMode ? "scene" : "screen"} />
         <div className={`eye-header-right ${EyeHeaderRightStyles}`}>
-          <Link
-            href="/trial/remote-eye-tracking"
-            className={`remote-trial-link ${RemoteTrialLinkStyles}`}
-          >
-            Remote eye tracking
-          </Link>
+          <ThemeToggle {...appearance} />
           <span className={`eye-local ${EyeLocalStyles}`}>
             <span className={`status-light ${StatusLightStyles} on`} />
             On-device processing
           </span>
         </div>
       </header>
-      <div className={`eye-title-row ${EyeTitleRowStyles}`}>
-        <div>
-          <h1>
-            {sceneMode ? "Scene camera eye tracking" : "Screen eye tracking"}
-          </h1>
+      <div className="studio-navigation">
+        <div className={`eye-title-row ${EyeTitleRowStyles}`}>
+          <div className="sr-only">
+            <h1>
+              {sceneMode ? "Scene camera eye tracking" : "Screen eye tracking"}
+            </h1>
+          </div>
+          <div
+            className={`eye-formats ${EyeFormatsStyles}`}
+            aria-label="Tracker format"
+          >
+            {(["classic", "spatial"] as const).map((format, i) => (
+              <button
+                key={format}
+                aria-label={`Eye Tracker ${i + 1}: ${i === 0 ? "Manual" : "Auto"} tracking`}
+                title={i === 0 ? "Manual eye model" : "Automatic eye model"}
+                aria-pressed={settings.format === format}
+                onClick={() => {
+                  if (format === settings.format) {
+                    return
+                  }
+                  firstSetup.update({ format })
+                  secondary.configure({ format })
+                  setStep(0)
+                  setRegionStepComplete(false)
+                  eyeSetups.forEach((setup) => setup.resetCorners())
+                }}
+              >
+                {i === 0 ? (
+                  <Eye size={16} aria-hidden="true" />
+                ) : (
+                  <ScanEye size={16} aria-hidden="true" />
+                )}
+                <span>{i === 0 ? "Manual" : "Auto"}</span>
+              </button>
+            ))}
+          </div>
         </div>
-        <div
-          className={`eye-formats ${EyeFormatsStyles}`}
-          aria-label="Tracker format"
-        >
-          {(["classic", "spatial"] as const).map((format, i) => (
-            <button
-              key={format}
-              aria-label={`Eye Tracker ${i + 1}: ${i === 0 ? "Manual" : "Auto"} tracking`}
-              title={i === 0 ? "Manual eye model" : "Automatic eye model"}
-              aria-pressed={settings.format === format}
-              onClick={() => {
-                if (format === settings.format) {
-                  return
-                }
-                firstSetup.update({ format })
-                secondary.configure({ format })
-                setStep(0)
-                setRegionStepComplete(false)
-                eyeSetups.forEach((setup) => setup.resetCorners())
-              }}
-            >
-              {i === 0 ? (
-                <Eye size={16} aria-hidden="true" />
-              ) : (
-                <ScanEye size={16} aria-hidden="true" />
-              )}
-              <span>{i === 0 ? "Manual" : "Auto"}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-      <SetupStepNavigation
-        steps={steps}
-        activeStep={step}
-        completedSteps={
-          new Set(
-            allowed.flatMap((canSelect, index) =>
-              canSelect && index < step ? [index] : []
+        <SetupStepNavigation
+          steps={steps}
+          activeStep={step}
+          completedSteps={
+            new Set(
+              allowed.flatMap((canSelect, index) =>
+                canSelect && index < step ? [index] : []
+              )
             )
-          )
-        }
-        availableSteps={
-          new Set(
-            allowed.flatMap((canSelect, index) => (canSelect ? [index] : []))
-          )
-        }
-        onSelectStep={go}
-      />
+          }
+          availableSteps={
+            new Set(
+              allowed.flatMap((canSelect, index) => (canSelect ? [index] : []))
+            )
+          }
+          onSelectStep={go}
+        />
+      </div>
       {sceneMode && (
         <SceneWorkspace
           tracker={tracker}
@@ -987,7 +993,19 @@ export function EyeTrackingWorkspace({
         <section
           className={`eye-preview-column ${dual ? DualEyePreviewColumnStyles : EyePreviewColumnStyles}`}
           aria-label="Eye preview and tuning"
+          data-standby={standby || undefined}
         >
+          {standby && (
+            <div className="camera-standby">
+              <CoffeeBreak />
+              <h2>
+                Connect your <em>{sceneMode ? "glasses" : "eye camera"}</em>
+              </h2>
+              <span className="camera-guide">
+                {dual ? "Choose a camera for each eye." : cameraGuide}
+              </span>
+            </div>
+          )}
           {eyeSetups.map((setup, index) => {
             const eye = setup.tracker
             const threshold = (!dual || eye.source) && (

@@ -20,6 +20,22 @@ export function SetupStepNavigation({
       className={`eye-step-nav ${EyeStepNavStyles}`}
       aria-label="Setup steps"
     >
+      <select
+        className="step-picker"
+        aria-label="Go to setup step"
+        value={activeStep}
+        onChange={(event) => onSelectStep(Number(event.target.value))}
+      >
+        {steps.map((name, index) => (
+          <option
+            key={name}
+            value={index}
+            disabled={!availableSteps.has(index)}
+          >
+            {index + 1} of {steps.length} · {name}
+          </option>
+        ))}
+      </select>
       <ol className={`eye-breadcrumbs ${EyeBreadcrumbsStyles}`}>
         {steps.map((name, index) => {
           const isActive = index === activeStep

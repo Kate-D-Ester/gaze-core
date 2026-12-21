@@ -1,0 +1,947 @@
+.eye-app:is(.scene-mode, .screen-mode) {
+  --eye-pupil: #ffbf86;
+  --eye-preview: #131110;
+  --eye-preview-line: #453c36;
+  --eye-preview-muted: #c4b6a9;
+  --rail: clamp(310px, 27vw, 380px);
+  --panel-radius: 20px;
+  --panel-gap: 16px;
+  --background: #171412;
+  --foreground: #f7efe6;
+  --card: #221e1b;
+  --popover: var(--card);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --primary: #ebc29d;
+  --primary-foreground: #281a11;
+  --muted: #302a26;
+  --muted-foreground: #c4b6a9;
+  --border: #433a33;
+  --input: #655549;
+  --roast: #211b18;
+  --horizon: #7c4540;
+  --warning: #f2c188;
+  --error: #ffb099;
+  --accent: var(--primary);
+  --accent-foreground: var(--primary-foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --tint: color-mix(in srgb, var(--primary) 10%, var(--card));
+  --eye-accent: var(--primary);
+  --ring: var(--primary);
+  --gutter: clamp(16px, 4vw, 68px);
+  --panel-space: clamp(16px, 2vw, 30px);
+  color-scheme: dark;
+  &[data-theme="light"] {
+    color-scheme: light;
+    --background: #f6f1ea;
+    --foreground: #30251f;
+    --card: #fffcf8;
+    --muted: #eee6dc;
+    --muted-foreground: #705f53;
+    --border: #ddd1c5;
+    --input: #b7a695;
+    --primary: #794523;
+    --primary-foreground: #fffcf8;
+    --roast: #f1e4d4;
+    --horizon: #edb590;
+    --warning: #885021;
+    --error: #913e26;
+  }
+  --window-light: #ffb27830;
+  --reflected-light: #fa8d6230;
+  --shade: #08050685;
+  --falloff: #100e0d;
+  --rim: #ffdfbd26;
+  --light-x: 80%;
+  --light-y: 26%;
+  &[data-theme="light"] {
+    --window-light: #fffdf3;
+    --reflected-light: #f1ab754d;
+    --shade: #78543824;
+    --falloff: #ebdfd2;
+    --rim: #fffefa;
+  }
+  --surface-light:
+    linear-gradient(
+      155deg,
+      color-mix(in srgb, var(--rim) 32%, transparent),
+      transparent 62%
+    ),
+    var(--card);
+  --surface-shadow:
+    inset 0 1px 0 var(--rim), 0 2px 4px -1px var(--shade),
+    0 14px 32px -12px var(--shade), 0 34px 70px -26px var(--shade);
+  background:
+    radial-gradient(
+      ellipse 54% 63% at var(--light-x) var(--light-y),
+      var(--reflected-light),
+      transparent 88%
+    ),
+    radial-gradient(
+      ellipse 65% 85% at 14% -18%,
+      var(--window-light),
+      transparent
+    ),
+    linear-gradient(
+      125deg,
+      transparent 7%,
+      color-mix(in srgb, var(--window-light) 38%, transparent) 17%,
+      transparent 27% 29%,
+      color-mix(in srgb, var(--window-light) 22%, transparent) 34%,
+      transparent 43%
+    ),
+    linear-gradient(165deg, var(--background) 30%, var(--falloff));
+  height: 100dvh;
+  accent-color: var(--primary);
+  &:has(.eye-workspace:not([hidden]) [data-standby]) {
+    --light-x: 51%;
+    --light-y: 43%;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    & :is(button, select, summary) {
+      transition:
+        background-color 160ms,
+        color 160ms,
+        border-color 160ms,
+        box-shadow 160ms;
+    }
+    & .eye-button.primary:enabled:active {
+      transform: translateY(1px);
+    }
+  }
+
+  & .eye-brand {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    font-size: 19px;
+    font-weight: 650;
+  }
+  & #scene-trials > * {
+    gap: 10px;
+  }
+  & #scene-trials [aria-current] {
+    color: var(--primary);
+    background: var(--tint);
+  }
+  & .eye-header {
+    border-bottom: 0;
+    background: transparent;
+    flex-basis: 68px;
+    padding-inline: max(
+      var(--gutter),
+      calc((100% - 1550px) / 2 + var(--gutter))
+    );
+  }
+  & .eye-logo {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border: 0;
+    border-radius: 50%;
+  }
+
+  & #scene-trials {
+    position: fixed;
+    inset: 54px auto auto
+      max(var(--gutter), calc((100% - 1550px) / 2 + var(--gutter)));
+    margin: 0;
+    width: 224px;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: 0 12px 38px #100a062e;
+    & > * {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
+      padding-inline: 12px;
+      border-radius: 8px;
+    }
+    & a:hover {
+      background: var(--muted);
+    }
+    & span {
+      color: var(--dim);
+    }
+  }
+  & .eye-local {
+    order: -1;
+  }
+  & .status-light.on {
+    background: var(--primary);
+    box-shadow: 0 0 0 3px var(--tint);
+  }
+  & .eye-header-right {
+    gap: 14px;
+  }
+  &
+    :is(
+      .eye-title-row,
+      .eye-step-nav,
+      .eye-workspace,
+      .scene-workspace,
+      .eye-bottom-bar
+    ) {
+    padding-inline: var(--gutter);
+  }
+  & .eye-title-row {
+    padding-block: clamp(14px, 3vh, 34px) 12px;
+  }
+  & .eye-title-row h1 {
+    font:
+      400 clamp(29px, 3vw, 44px)/1.15 Georgia,
+      serif;
+    letter-spacing: -0.04em;
+  }
+  & :is(.eye-formats, [aria-label="Eye camera count"]) {
+    background: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 4px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    & button {
+      background: transparent;
+      color: var(--dim);
+      border: 1px solid transparent;
+      border-radius: 9px;
+      min-width: 0;
+      padding: 8px 14px;
+    }
+    & button[aria-pressed="true"] {
+      background: var(--card);
+      color: var(--primary);
+      box-shadow: 0 1px 4px #180c061a;
+    }
+    & button:hover {
+      color: var(--primary);
+      background: var(--card);
+    }
+  }
+  & .step-picker {
+    display: none;
+  }
+  & .eye-step-nav {
+    padding-block: 0 clamp(14px, 2.5vh, 28px);
+  }
+  & .eye-breadcrumbs {
+    width: 100%;
+    gap: 6px;
+    & li {
+      flex: 1;
+    }
+    & li button {
+      width: 100%;
+      border-bottom: 2px solid var(--border);
+      padding-block: 10px;
+    }
+    & li button:is(.active, .done) {
+      border-color: var(--primary);
+    }
+    & li button:enabled:hover {
+      background: var(--muted);
+    }
+  }
+  & .eye-step-chevron {
+    display: none;
+  }
+  & .eye-step {
+    font-size: 13px;
+    opacity: 1;
+    min-height: 40px;
+    padding: 4px 0;
+  }
+  & .eye-step-number {
+    width: 24px;
+    height: 24px;
+    flex-basis: 24px;
+    font-size: 12px;
+    border: none;
+    background: transparent;
+    color: inherit;
+  }
+  & .eye-step.active {
+    color: var(--primary);
+  }
+  & .eye-step.done .eye-step-number {
+    background: var(--tint);
+    color: var(--primary);
+  }
+  & .eye-bottom-bar[hidden] {
+    display: none;
+  }
+  & .eye-workspace {
+    grid-template-columns: minmax(0, 1fr) clamp(312px, 30vw, 420px);
+  }
+  & .eye-preview-column:has(> .eye-preview-card) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    & > .eye-preview-card {
+      grid-area: 1 / 1;
+    }
+  }
+  &[data-step="0"] .eye-preview-column:has(> .eye-preview-card) {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  & .eye-sphere {
+    margin-top: 16px;
+    padding: 14px;
+    border-radius: 12px;
+    background: var(--muted);
+  }
+  & .eye-sphere canvas {
+    --line: var(--dim);
+    max-width: min(240px, 30dvh);
+    margin-inline: auto;
+  }
+  & .eye-sphere .eye-section-label {
+    font-size: 12px;
+    color: var(--dim);
+  }
+  & .eye-sphere-metrics small {
+    font-size: 11px;
+  }
+  & .eye-threshold-modes {
+    background: var(--muted);
+  }
+  & .eye-threshold-modes button[aria-pressed="true"] {
+    color: var(--primary-foreground);
+    background: var(--primary);
+    box-shadow: none;
+  }
+  & .eye-threshold-value {
+    color: var(--ink);
+    background: var(--card);
+    border-color: var(--input);
+  }
+  & .eye-threshold-slider {
+    --eye-pupil: var(--primary);
+  }
+  & .camera-guide {
+    color: var(--dim);
+    line-height: 1.55;
+    margin-bottom: 16px;
+  }
+  &[data-step="1"] .eye-controls .eye-action-icon {
+    width: auto;
+    flex: 0 1 auto;
+    padding: 10px 14px;
+  }
+  & :is(.eye-action-icon, .eye-button) > svg {
+    flex-shrink: 0;
+  }
+  & :is(.eye-field, .eye-muted, .eye-model-lock-status) {
+    font-size: 12px;
+  }
+  &
+    :is(
+      .scene-delay-settings,
+      .scene-projection-controls,
+      .scene-checkbox,
+      .scene-heatmap figcaption,
+      .eye-controls small,
+      .eye-controls .text-neutral-400
+    ) {
+    color: var(--dim);
+  }
+  & .scene-instruction {
+    color: var(--ink);
+  }
+  & .scene-capture-count strong {
+    color: var(--primary);
+  }
+  &
+    :is(
+      .scene-estimated-label,
+      .eye-controls .scene-preview-warning,
+      .scene-hold-status.waiting
+    ) {
+    color: var(--warning);
+  }
+  & .scene-profile-row :is(input, select) {
+    background: var(--card);
+    border-color: var(--input);
+  }
+  & :is(.scene-recording, .scene-profile-controls) {
+    border-color: var(--line);
+  }
+  & .scene-calibration-methods button[aria-checked="true"] {
+    background: var(--tint);
+    border-color: var(--primary);
+  }
+  & [aria-label="Saved glasses"] {
+    padding: 16px;
+    background: var(--tint);
+    border-radius: 14px;
+  }
+  & .scene-workspace:not(.with-screen-marker) .eye-controls-body {
+    padding: 16px;
+  }
+  & .scene-workspace .eye-controls-body progress {
+    accent-color: var(--primary);
+  }
+  & .scene-workspace .eye-controls-body [role="alert"] {
+    color: var(--error);
+  }
+  & .eye-preview-column[data-standby] {
+    display: grid;
+    grid-template: 1fr / 1fr;
+    place-items: center;
+    background: var(--roast);
+    border: 1px solid var(--border);
+    container-type: size;
+    border-radius: 20px;
+    overflow: hidden;
+    & > :not(.camera-standby) {
+      display: none;
+    }
+  }
+  & .camera-standby {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    font-size: 14px;
+    color: var(--dim);
+  }
+  & .coffee-break {
+    color: var(--primary);
+    width: min(70%, 104cqh, 420px);
+  }
+  & .eye-preview-heading {
+    flex-wrap: wrap;
+  }
+  & .eye-preview-heading > span > .sr-only {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    clip: auto;
+    margin: 0;
+  }
+  &[data-step="0"] {
+    & .eye-workspace {
+      padding-bottom: clamp(14px, 3vh, 38px);
+      gap: clamp(14px, 2vw, 32px);
+    }
+    & .eye-controls-heading {
+      padding: var(--panel-space) var(--panel-space) 0;
+      border: none;
+    }
+    & .eye-controls-heading h2 {
+      font-size: 24px;
+      font-weight: 550;
+      letter-spacing: -0.04em;
+    }
+    & .eye-controls-body {
+      padding: 10px var(--panel-space) var(--panel-space);
+    }
+    & .eye-controls-body legend,
+    & .source-label {
+      font-size: 14px;
+      font-weight: 550;
+    }
+    & .camera-source-form {
+      gap: 13px;
+    }
+    & .source-label {
+      margin-top: 14px;
+    }
+    & .eye-source-actions button {
+      min-height: 48px;
+      font-size: 14px;
+    }
+    & .eye-source-actions {
+      margin-top: 6px;
+    }
+    & .eye-source-type button[aria-pressed="true"] {
+      background: var(--tint);
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+    & .eye-field :is(select, input) {
+      height: 46px;
+      font-size: 14px;
+    }
+  }
+  & :is(.eye-controls, .scene-main-preview, .eye-preview-card) {
+    border-radius: 18px;
+  }
+  & .eye-controls {
+    box-shadow: 0 4px 14px #37362b06;
+  }
+  & .eye-controls:not(.has-stage) .eye-controls-heading h2 {
+    font-weight: 550;
+  }
+  &:not([data-step="0"])
+    .eye-controls:not(.has-stage)
+    .eye-controls-heading
+    h2 {
+    font-size: 17px;
+  }
+  & .eye-button {
+    font-size: 13px;
+    border-radius: 10px;
+  }
+  & .eye-button.primary:enabled:not([aria-pressed]):hover {
+    background: color-mix(in srgb, var(--primary) 86%, var(--foreground));
+    color: var(--primary-foreground);
+  }
+  & .eye-controls-body [aria-label="Eye camera count"] button {
+    padding-inline: 5px;
+  }
+  & .eye-field :is(select, input:not([type="range"])) {
+    border-radius: 10px;
+    border-color: var(--input);
+    font-size: 13px;
+  }
+  & .eye-message {
+    overflow-wrap: anywhere;
+    margin: 4px 0 14px;
+    font-size: 13px;
+  }
+  & .eye-message.error {
+    color: var(--error);
+    background: color-mix(in srgb, var(--error) 7%, var(--card));
+    border-color: color-mix(in srgb, var(--error) 36%, var(--border));
+  }
+  & .eye-bottom-bar {
+    padding-block: 6px 16px;
+  }
+  & :is(button, summary, input, select, a):focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+  & :is(.eye-preview-card, .scene-main-preview, .scene-eye-preview) {
+    color-scheme: dark;
+    --foreground: #f7f7f3;
+    --muted-foreground: #c4b6a9;
+    --ink: var(--foreground);
+    --dim: var(--muted-foreground);
+    --background: #111;
+    --card: #221e1b;
+    --muted: #302a26;
+    --primary: #ebc29d;
+    --primary-foreground: #281a11;
+    --border: #433a33;
+    --line: var(--border);
+    color: var(--foreground);
+  }
+  & .scene-status-strip .scene-indicator.ready {
+    color: var(--primary);
+  }
+  @media (max-width: 960px) {
+    --gutter: 18px;
+    & .eye-breadcrumbs {
+      display: none;
+    }
+    & .step-picker {
+      display: block;
+      width: 100%;
+      height: 42px;
+      padding-inline: 10px;
+      font-size: 14px;
+      background: var(--card);
+      color: var(--primary);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    & .eye-local {
+      display: none;
+    }
+  }
+  @media (max-height: 760px) {
+    & .eye-header {
+      flex-basis: 52px;
+    }
+    & .eye-title-row {
+      padding-block: 6px;
+    }
+    & .eye-title-row h1 {
+      font-size: 29px;
+    }
+    & .eye-step-nav {
+      padding-block: 0 9px;
+    }
+  }
+  @media (max-width: 700px) {
+    --gutter: 14px;
+    & .eye-header {
+      flex-basis: 56px;
+    }
+    & .eye-header-right {
+      gap: 0;
+    }
+    & .eye-brand {
+      gap: 6px;
+      font-size: 16px;
+    }
+    & .eye-logo {
+      width: 28px;
+      height: 28px;
+    }
+    & .eye-formats svg {
+      display: none;
+    }
+    & .eye-title-row {
+      padding-block: 12px 4px;
+      gap: 8px;
+    }
+    & .eye-title-row h1 {
+      font-size: 24px;
+      text-wrap: balance;
+    }
+    & .eye-formats button {
+      padding: 7px;
+    }
+    & .eye-formats span {
+      font-size: 12px;
+    }
+    & .eye-step-nav {
+      padding-block: 4px 10px;
+    }
+    &[data-step="0"] .eye-preview-column:not([data-standby]):has(.is-empty) {
+      grid-template-rows: auto;
+      & > div:has(.eye-preview-card.is-empty) {
+        display: none;
+      }
+    }
+    & .eye-workspace:not([hidden]) {
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+    }
+    & .eye-workspace > .eye-preview-column {
+      flex: none;
+      min-height: 300px;
+    }
+    & .eye-workspace > .eye-preview-column:has(> .eye-preview-card.has-source) {
+      height: min(calc(75vw + 165px), 60dvh);
+    }
+    &[data-step="0"]
+      .eye-workspace
+      > .eye-preview-column:has(> .eye-preview-card.has-source) {
+      height: min(calc(75vw + 60px), 50dvh);
+    }
+    & .eye-workspace > .eye-preview-column[data-standby] {
+      min-height: 0;
+      height: clamp(170px, 58vw, 28dvh);
+    }
+    &[data-step="0"] .source-label {
+      margin-top: 4px;
+    }
+    &[data-step="0"] .camera-source-form {
+      gap: 10px;
+    }
+    & .eye-model-lock-status {
+      white-space: normal;
+    }
+    & .eye-bottom-bar.has-model-status > div {
+      flex-wrap: wrap;
+      justify-content: space-between;
+    }
+    & .eye-bottom-bar.has-model-status .eye-model-lock-status {
+      order: -1;
+      flex-basis: 100%;
+    }
+    & .camera-standby {
+      gap: 4px;
+      font-size: 12px;
+    }
+    & .eye-workspace > .eye-controls {
+      height: auto;
+      flex: none;
+    }
+    & .eye-workspace .eye-controls-body {
+      overflow: visible;
+    }
+    &[data-step="0"] .eye-field :is(select, input) {
+      font-size: 16px;
+    }
+  }
+  @media (max-height: 500px) and (orientation: landscape) {
+    & .eye-title-row {
+      min-height: 0;
+      padding-block: 2px;
+    }
+    & .eye-title-row h1 {
+      font-size: 22px;
+    }
+    & .eye-step-nav {
+      padding-bottom: 2px;
+    }
+    & .eye-workspace {
+      overflow-y: auto;
+      grid-template-rows: minmax(320px, 1fr);
+    }
+  }
+  & .studio-navigation {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: min(100%, 1550px);
+    margin-inline: auto;
+    padding: 12px var(--gutter);
+    & .eye-title-row,
+    & .eye-step-nav {
+      width: auto;
+      min-height: 0;
+      padding: 0;
+      margin: 0;
+      flex: none;
+    }
+    & .eye-breadcrumbs {
+      display: none;
+    }
+    & .eye-step-nav {
+      order: -1;
+      min-width: 0;
+      flex-shrink: 1;
+    }
+    & .step-picker {
+      display: block;
+      min-width: 0;
+      max-width: 100%;
+      height: 42px;
+      font-size: 14px;
+      color: var(--dim);
+      background: transparent;
+      border: 0;
+      padding-inline: 0 5px;
+    }
+    & .eye-formats {
+      border: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+      background: color-mix(in srgb, var(--muted) 45%, transparent);
+      padding: 3px;
+      border-radius: 32px;
+    }
+    & .eye-formats button {
+      padding: 8px 12px;
+      border-radius: 28px;
+      &[aria-pressed="true"] {
+        background: var(--tint);
+        box-shadow: inset 0 0 0 1px
+          color-mix(in srgb, var(--primary) 18%, transparent);
+      }
+    }
+    @media (max-width: 500px) {
+      padding-block: 4px;
+      & .eye-formats button {
+        padding-inline: 6px;
+      }
+      & .step-picker {
+        font-size: 12px;
+      }
+    }
+  }
+  &[data-step="0"] .eye-workspace:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    overflow-y: auto;
+    gap: 16px;
+    & > .eye-preview-column:not([data-standby]) {
+      width: 100%;
+      flex: 1 0 300px;
+      min-height: 300px;
+    }
+    & > .eye-controls {
+      width: min(100%, 760px);
+      height: auto;
+      flex: none;
+      overflow: visible;
+    }
+    & .eye-controls-body {
+      padding: 14px 18px;
+      overflow: visible;
+    }
+    & [aria-label="Eye camera count"] {
+      max-width: 342px;
+      margin-inline: auto;
+    }
+    & .camera-guide {
+      text-align: center;
+      margin: 0 0 12px;
+    }
+
+    & .camera-source-form {
+      display: grid;
+      align-items: start;
+      grid-template-columns: minmax(120px, 1fr) minmax(0, 1.4fr) auto;
+      @media (min-width: 761px) {
+        & .eye-source-actions {
+          grid-area: 1 / 3;
+        }
+      }
+      gap: 10px;
+      & .eye-source-actions,
+      & .eye-field {
+        margin: 0;
+        min-width: 0;
+      }
+      & .eye-source-type button,
+      & .eye-source-actions button {
+        min-height: 46px;
+      }
+      & .eye-source-actions button.primary {
+        min-width: 136px;
+      }
+      & > :not(.eye-source-type, .eye-field, .eye-source-actions) {
+        grid-column: 1/-1;
+      }
+    }
+    &:has([data-standby]) {
+      padding-block: 8px 3vh;
+      gap: 20px;
+      & > .eye-preview-column[data-standby] {
+        margin-top: auto;
+        width: 100%;
+        height: auto;
+        min-height: 0;
+        flex: none;
+        container-type: normal;
+        border: none;
+        background: transparent;
+        overflow: visible;
+      }
+      & .camera-standby {
+        gap: 10px;
+        text-align: center;
+        text-wrap: balance;
+        line-height: 1.5;
+      }
+      & .coffee-break {
+        width: min(100%, 53svh, 540px);
+        margin-bottom: -12px;
+      }
+      & .camera-guide {
+        margin: 0;
+      }
+      & .camera-standby h2 {
+        font:
+          400 clamp(31px, 4.2vw, 56px)/1.1 Georgia,
+          serif;
+        letter-spacing: -0.045em;
+        color: var(--ink);
+        margin: 6px 0 0;
+        & em {
+          color: var(--primary);
+        }
+      }
+      & > .eye-controls {
+        width: min(100%, 660px);
+        margin-bottom: auto;
+        border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+        background: var(--surface-light);
+        border-radius: 26px;
+        box-shadow: var(--surface-shadow);
+      }
+      & .eye-controls-heading {
+        padding: 12px 18px 0;
+        & h2 {
+          font-size: 17px;
+        }
+      }
+      & .eye-controls-body {
+        padding: 8px 16px 16px;
+        & > div > button.underline {
+          color: var(--dim);
+          font-size: 13px;
+          margin-bottom: 6px;
+        }
+      }
+      & [aria-label="Eye camera count"] {
+        max-width: none;
+        display: flex;
+        justify-content: center;
+        border: 0;
+        border-bottom: 1px solid var(--line);
+        background: transparent;
+        padding: 0;
+        border-radius: 0;
+        gap: 20px;
+        & button {
+          border: 0;
+          border-radius: 0;
+          background: transparent;
+          padding: 0 4px 8px;
+          width: auto;
+          min-height: 42px;
+          color: var(--dim);
+          font-weight: 500;
+          box-shadow: none;
+          &:hover {
+            color: var(--ink);
+          }
+          &[aria-pressed="true"] {
+            color: var(--primary);
+            box-shadow: 0 2px var(--primary);
+          }
+        }
+      }
+      & .camera-source-form {
+        & .eye-source-type {
+          background: var(--background);
+          border-radius: 14px;
+          padding: 3px;
+          gap: 2px;
+        }
+        & .eye-source-type button {
+          min-height: 40px;
+          color: var(--dim);
+          background: transparent;
+        }
+        & .eye-source-type button[aria-pressed="true"] {
+          background: var(--muted);
+          color: var(--ink);
+        }
+        & .eye-field :is(select, input) {
+          background: var(--background);
+          border: 1px solid transparent;
+          border-radius: 14px;
+          padding-inline: 13px;
+          min-width: 0;
+          width: 100%;
+        }
+        & .eye-field :is(select, input):hover {
+          border-color: var(--input);
+        }
+        & .eye-source-actions button.primary {
+          border-radius: 14px;
+        }
+      }
+      & .eye-source-type button {
+        border-color: transparent;
+      }
+      @media (max-width: 760px) {
+        & > .eye-controls {
+          width: min(100%, 410px);
+        }
+        & [aria-label="Eye camera count"] {
+          gap: 10px;
+        }
+        & .camera-guide {
+          font-size: 14px;
+        }
+      }
+    }
+    @media (max-width: 760px) {
+      & .camera-source-form {
+        grid-template-columns: minmax(0, 1fr);
+        & .eye-source-actions button.primary {
+          flex: 1;
+        }
+      }
+      & > .eye-controls {
+        width: min(100%, 420px);
+      }
+    }
+  }
+}

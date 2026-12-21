@@ -1,14 +1,14 @@
 /** Static Tailwind primitives for layout presentation. */
 
 export const EyeAppStyles = `
-  [--background:#090909] [--foreground:#f4f4f2] [--card:#141514] [--card-foreground:#f4f4f2]
-  [--popover:#171817] [--popover-foreground:#f4f4f2] [--primary:#a7d7c5] [--primary-foreground:#102019]
-  [--secondary:#202220] [--secondary-foreground:#f4f4f2] [--muted:#202220] [--muted-foreground:#a3a6a3]
-  [--accent:#a7d7c5] [--accent-foreground:#102019] [--border:#303330] [--input:#343835]
-  [--ring:#a7d7c5] [--ink:var(--foreground)] [--dim:var(--muted-foreground)] [--line:var(--border)]
-  [--eye-action:var(--primary)] [--eye-pupil:#a7d7c5] [--eye-sphere:#b8cafa] [--eye-ray:#edd7a4]
+  [--background:#171412] [--foreground:#f7efe6] [--card:#221e1b] [--card-foreground:#f7efe6]
+  [--popover:#171817] [--popover-foreground:#f7efe6] [--primary:#ebc29d] [--primary-foreground:#281a11]
+  [--secondary:#302a26] [--secondary-foreground:#f7efe6] [--muted:#302a26] [--muted-foreground:#c4b6a9]
+  [--accent:#ebc29d] [--accent-foreground:#281a11] [--border:#433a33] [--input:#343835]
+  [--ring:#ebc29d] [--ink:var(--foreground)] [--dim:var(--muted-foreground)] [--line:var(--border)]
+  [--eye-action:var(--primary)] [--eye-pupil:#ebc29d] [--eye-sphere:#b8cafa] [--eye-ray:#edd7a4]
   [--eye-preview:#111111] [--eye-preview-line:#353535] [--eye-preview-text:#fafafa] [--eye-preview-muted:#a3a3a3]
-  bg-[#090909] [color:var(--ink)] [height:100svh] min-h-0
+  bg-[#171412] [color:var(--ink)] [height:100svh] min-h-0
   flex flex-col overflow-hidden [font-family:"Geist_Variable",_sans-serif]
   [font-size:14px] [line-height:1.5] [color-scheme:dark] [&_*]:[box-sizing:border-box]
   [&_button]:[-webkit-tap-highlight-color:transparent] [&_a]:[-webkit-tap-highlight-color:transparent] [&_button]:cursor-pointer [&_button:disabled]:cursor-not-allowed
@@ -20,16 +20,6 @@ export const EyeAppStyles = `
 export const EyeBrandStyles = `
   flex items-center [gap:11px] [font-size:20px]
   [font-weight:650] [letter-spacing:-0.6px] [text-decoration:none] max-[650px]:[font-size:18px]
-`
-
-export const EyeLogoStyles = `
-  grid place-items-center [width:34px] [height:34px]
-  [border:1px_solid_var(--border)] [border-radius:10px]
-`
-
-export const EyeVersionStyles = `
-  [font-size:10px] [letter-spacing:0.4px] [color:var(--muted-foreground)] [border:1px_solid_var(--line)]
-  [border-radius:5px] [padding:2px_5px] [margin-left:2px]
 `
 
 export const EyeLocalStyles = `

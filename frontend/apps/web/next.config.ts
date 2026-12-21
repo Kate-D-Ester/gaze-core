@@ -48,7 +48,47 @@ const nextConfig: NextConfig = {
       },
     ]
   },
-  webpack(config) {
+  webpack(config, { isServer, webpack }) {
+    if (!isServer) {
+      // Webpack inlines the build machine's file URL for ONNX import.meta.url.
+      // Keep the file URL semantics and the app's explicit WASM asset path.
+      config.plugins.push({
+        apply(
+          compiler: import("next/dist/compiled/webpack/webpack").webpack.Compiler
+        ) {
+          compiler.hooks.compilation.tap("PrivateBuildPaths", (compilation) => {
+            compilation.hooks.processAssets.tap(
+              {
+                name: "PrivateBuildPaths",
+                stage:
+                  webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
+              },
+              (assets) => {
+                for (const name of Object.keys(assets)) {
+                  if (!name.endsWith(".js")) {
+                    continue
+                  }
+                  const source = assets[name].source().toString()
+                  if (!source.includes("file:///")) {
+                    continue
+                  }
+                  const clean = source.replace(
+                    /file:\/\/\/[^"'`\s]+\/onnxruntime-web\/dist\/ort\.wasm\.bundle\.min\.mjs/g,
+                    "file:///onnxruntime-web/dist/ort.wasm.bundle.min.mjs"
+                  )
+                  if (clean !== source) {
+                    compilation.updateAsset(
+                      name,
+                      new webpack.sources.RawSource(clean)
+                    )
+                  }
+                }
+              }
+            )
+          })
+        },
+      })
+    }
     config.resolve.fallback = {
       ...config.resolve.fallback,
       fs: false,

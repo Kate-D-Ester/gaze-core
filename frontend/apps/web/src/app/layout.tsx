@@ -19,6 +19,14 @@ export default function RootLayout({ children }: RootLayoutProps) {
       className={`dark ${RootThemeStyles}`}
       suppressHydrationWarning
     >
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              'try{document.documentElement.dataset.workspaceTheme=localStorage.getItem("gazecore.theme")==="light"?"light":"dark"}catch{}',
+          }}
+        />
+      </head>
       <body className="min-h-svh bg-background font-sans text-foreground antialiased">
         <Script src="/runtime-config.js" strategy="beforeInteractive" />
         <ThemeProvider forcedTheme="dark">

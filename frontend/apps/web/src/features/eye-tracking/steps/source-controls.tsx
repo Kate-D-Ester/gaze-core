@@ -79,7 +79,7 @@ export function SourceControls({
     }
   }
   return (
-    <>
+    <div className="camera-source-form">
       <CameraSourceType
         value={kind}
         onChange={setKind}
@@ -171,6 +171,6 @@ export function SourceControls({
           </button>
         )}
       </div>
-    </>
+    </div>
   )
 }

@@ -12,6 +12,9 @@ function readRemoteTheme() {
 export function useRemoteTheme() {
   const [theme, setTheme] = useState(readRemoteTheme)
   useEffect(() => {
+    document.documentElement.dataset.workspaceTheme = theme
+  }, [theme])
+  useEffect(() => {
     function syncTheme(event: StorageEvent) {
       if (!event.key || event.key === THEME_KEY) {
         setTheme(readRemoteTheme())

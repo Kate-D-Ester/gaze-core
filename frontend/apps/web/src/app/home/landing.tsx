@@ -399,7 +399,7 @@ export function SiteShell({ children }: PropsWithChildren) {
             >
               {dark ? <Sun size={19} /> : <Moon size={19} />}
             </button>
-            <a href="/dashboard">
+            <a href="/dashboard?__gc_upgrade=1">
               Dashboard <ArrowUpRight size={15} />
             </a>
             <button

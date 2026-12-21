@@ -1,10 +1,5 @@
 /** Static Tailwind primitives for remote presentation. */
 
-export const RemoteTrialLinkStyles = `
-  [color:var(--primary)] [font-size:12px] [text-decoration:none] [min-height:44px]
-  inline-flex items-center
-`
-
 export const RemoteAppStyles = `
   [&.remote-app]:h-auto [&.remote-app]:min-h-svh [&.remote-app]:overflow-visible
   data-[theme=dark]:[--foreground:#f7efe6] data-[theme=dark]:[--muted-foreground:#c4b6a9]

@@ -135,7 +135,7 @@ test("the fixed app theme ignores a previously saved light preference", async ()
   expect(document.documentElement.classList.contains("dark")).toBe(true)
 })
 
-test("V2 keeps its dark camera workspace surface and native controls", async () => {
+test("screen tracker uses the saved GazeCore theme and can switch back", async () => {
   ;(globalThis as any).Worker = class {
     postMessage() {}
     terminate() {}
@@ -159,8 +159,16 @@ test("V2 keeps its dark camera workspace surface and native controls", async () 
   })
   const app = host.querySelector<HTMLElement>(".eye-app")!
   expect(document.documentElement.classList.contains("light")).toBe(true)
-  expect(app.classList.contains("[color-scheme:dark]")).toBe(true)
-  expect(app.classList.contains("bg-[#090909]")).toBe(true)
+  const initial = app.dataset.theme
+  const toggle = app.querySelector<HTMLButtonElement>(
+    'button[aria-label^="Switch to "]'
+  )!
+  await act(async () => toggle.click())
+  expect(app.dataset.theme).toBe(initial === "dark" ? "light" : "dark")
+  expect(localStorage.getItem("gazecore.theme")).toBe(app.dataset.theme)
+  await act(async () => toggle.click())
+  expect(app.dataset.theme).toBe(initial)
+  localStorage.removeItem("gazecore.theme")
 })
 
 test("threshold and preview render as separate sibling cards", async () => {

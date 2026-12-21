@@ -1,6 +1,6 @@
 "use client"
 
-import { SessionLoading } from "./account-frame"
+import { WorkspaceLoading } from "@/components/workspace-loading"
 import { AuthPage } from "@/screens/auth-page"
 import { DashboardPage } from "@/screens/dashboard-page"
 import { VerifyEmailPage } from "@/screens/verify-email-page"
@@ -19,8 +19,12 @@ export function AccountPage({ view }: AccountPageProps) {
     apiKeyActions,
     handleSignOut,
   } = useAccountController(view)
-  if (loadingSession || (view === "dashboard" && !isAuthenticated)) {
-    return <SessionLoading />
+  if (
+    loadingSession ||
+    (view === "dashboard" && !isAuthenticated) ||
+    (view === "auth" && isAuthenticated && !error)
+  ) {
+    return <WorkspaceLoading>Checking your session…</WorkspaceLoading>
   }
   if (view === "verify-email") {
     return <VerifyEmailPage />

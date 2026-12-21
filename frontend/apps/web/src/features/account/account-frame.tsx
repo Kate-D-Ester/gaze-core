@@ -57,17 +57,3 @@ export function AccountFrame({ children }: PropsWithChildren) {
     </main>
   )
 }
-
-export function SessionLoading() {
-  return (
-    <main className={accountStyles} data-theme="dark">
-      <p
-        role="status"
-        className="m-auto flex items-center gap-3 text-[var(--dim)]"
-      >
-        <Eye size={20} className="text-[var(--primary)]" /> Checking your
-        session…
-      </p>
-    </main>
-  )
-}

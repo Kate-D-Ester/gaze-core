@@ -1,0 +1,14 @@
+.workspace-loading {
+  min-height: 100svh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-size: 14px;
+  background: #171412;
+  color: #ebc29d;
+}
+html[data-workspace-theme="light"] .workspace-loading {
+  background: #f6f1ea;
+  color: #794523;
+}

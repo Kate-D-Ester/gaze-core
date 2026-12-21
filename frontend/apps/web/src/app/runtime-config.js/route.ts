@@ -5,6 +5,7 @@ export const dynamic = "force-dynamic"
 // still loads on every navigation, even when the HTML never hits this server.
 const upgradeLegacyPage = `
 if (document.getElementById("root") && document.querySelector('script[type="module"][src="/runtime-config.js"]')) {
+  document.getElementById("root").hidden = true;
   const target = new URL(location.href);
   if (!target.searchParams.has("__gc_upgrade")) {
     target.searchParams.set("__gc_upgrade", "1");

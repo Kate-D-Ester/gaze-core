@@ -59,7 +59,12 @@ export function useAccountController(view: AccountView) {
       void preparePageAccess(controller.signal)
         .then(() => {
           if (!controller.signal.aborted) {
-            window.location.replace(afterSignIn())
+            const destination = afterSignIn()
+            window.location.replace(
+              destination === "/dashboard"
+                ? "/dashboard?__gc_upgrade=1"
+                : destination
+            )
           }
         })
         .catch(() => {
