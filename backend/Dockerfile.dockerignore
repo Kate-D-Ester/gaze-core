@@ -4,4 +4,5 @@
 !backend/tsconfig.json
 !backend/drizzle.config.ts
 !backend/src/**
+!frontend/apps/web/tsconfig.json
 !frontend/apps/web/src/**
