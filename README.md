@@ -55,3 +55,14 @@ See [frontend structure and commands](frontend/README.md) and the
 [v3 audit report](docs/v3-codebase-audit.md) for migration decisions, shared code,
 security fixes and verification. The separate `vision_assistant` Python work is
 not imported, bundled, deleted or changed by this application migration.
+
+## Production deployment
+
+Pushes to `main` notify Coolify through one signed GitHub push webhook. Both production applications use `main` at `HEAD` with **Deploy on push** enabled. Keep the GitHub webhook secret and both Coolify GitHub webhook secrets in sync. The separate `v3` preview uses its own GitHub App integration.
+
+| Application | Base directory | Dockerfile location | Container port |
+| --- | --- | --- | --- |
+| Frontend | `/frontend` | `/Dockerfile` | 4001 |
+| Backend | `/` | `/backend/Dockerfile` | 4000 |
+
+The backend needs the repository root to include the shared tracking source and the web TypeScript configuration. To diagnose a missed deploy, check the push in GitHub's **Recent Deliveries**, then look for the same commit under **Deployment Logs** in both Coolify apps. Verify the API's `/health` response and the site's `/runtime-config.js` after deployment.
