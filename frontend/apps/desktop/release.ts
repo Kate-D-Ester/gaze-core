@@ -1,4 +1,4 @@
-import { mkdir, copyFile } from "node:fs/promises"
+import { mkdir, copyFile, readdir } from "node:fs/promises"
 import { join } from "node:path"
 const {
   VERSION: version,
@@ -74,14 +74,24 @@ switch (process.argv[2]) {
     const [label, platform, ext] = platforms[target as keyof typeof platforms]
     const path = join("src-tauri/target", target, "release/bundle")
     async function collect(extension: string) {
-      const files = [
-        ...new Bun.Glob("**/*." + extension).scanSync({
-          cwd: path,
-          onlyFiles: true,
-        }),
-      ]
-      if (files.length !== 1) throw Error("Expected one " + extension)
-      const source = join(path, files[0])
+      const folder =
+        extension === "app.tar.gz"
+          ? "macos"
+          : extension === "exe"
+            ? "nsis"
+            : extension.toLowerCase()
+      const directory = join(path, folder)
+      const files = (await readdir(directory, { withFileTypes: true })).filter(
+        (file) =>
+          file.isFile() &&
+          file.name.startsWith("GazeCore") &&
+          file.name.endsWith("." + extension)
+      )
+      if (files.length !== 1)
+        throw Error(
+          `Expected one GazeCore ${extension} in ${folder}, found ${files.length}`
+        )
+      const source = join(directory, files[0].name)
       const name = "GazeCore-" + version + "-" + label + "." + extension
       await copyFile(source, join(out, name))
       return { source, name }
