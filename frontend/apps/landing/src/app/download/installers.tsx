@@ -10,9 +10,7 @@ import {
   ShieldCheck,
 } from "lucide-react"
 import { Landscape } from "../home/landscape"
-import { builds, suggest, type Build } from "./platform"
-
-const releases = "https://github.com/Kate-D-Ester/gaze-core-releases/releases"
+import { builds, installer, releases, suggest, type Build } from "./platform"
 
 export function Installers() {
   const [choice, setChoice] = useState<Build | "">("")
@@ -62,10 +60,7 @@ export function Installers() {
   const selected = choice || (suggestion === "mac" ? "" : suggestion)
   const build = selected && builds[selected]
   const version = catalog?.version
-  const href =
-    build &&
-    version &&
-    `${releases}/download/v${version}/GazeCore-${version}-${build[1]}`
+  const href = build && version && installer(version, build[1])
   const mac =
     selected === "arm" ||
     selected === "intel" ||

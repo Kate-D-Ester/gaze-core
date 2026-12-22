@@ -29,3 +29,10 @@ export function suggest(
   if (/Linux/.test(ua)) return "linux"
   return ""
 }
+
+export const releases =
+  "https://github.com/Kate-D-Ester/gaze-core-releases/releases"
+
+export function installer(version: string, filename: string) {
+  return `${releases}/download/v${version}/GazeCore-${version}-${filename}`
+}
