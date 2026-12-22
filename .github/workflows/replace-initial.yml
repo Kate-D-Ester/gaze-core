@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency: gazecore-desktop-release
 env:
   VERSION: "0.1.0"
@@ -25,8 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: aarch64-apple-darwin, format: "app,dmg" }
-          - { os: macos-15, target: x86_64-apple-darwin, format: "app,dmg" }
+          - { os: macos-15-intel, target: aarch64-apple-darwin, format: "app,dmg" }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -84,6 +84,12 @@ jobs:
           pattern: desktop-*
           path: artifacts
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51098015944
+          name: desktop-x86_64-apple-darwin
+          path: artifacts
       - name: Preserve original Linux and Windows releases
         env:
           GH_TOKEN: ${{ secrets.GAZECORE_RELEASE_TOKEN }}
