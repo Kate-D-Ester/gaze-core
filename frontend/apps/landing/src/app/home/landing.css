@@ -856,8 +856,9 @@
     mask: url("/canopy.svg") left top / contain no-repeat;
   }
   &[data-theme="dark"]::after {
-    inset: var(--gc-header) 0 0;
-    opacity: 0.64;
+    inset: var(--gc-header) -24px -24px;
+    filter: blur(clamp(6px, 0.75vw, 13px));
+    opacity: 0.49;
     background: url("/night-ridge.svg") center / 100% 100% no-repeat;
     mask-image: linear-gradient(transparent, black 7%, black 83%, transparent);
   }
@@ -871,7 +872,7 @@
   .gc-home[data-theme="dark"]::after {
     background-size: 175% 100%;
     background-position: 84% center;
-    opacity: 0.52;
+    opacity: 0.4;
   }
 }
 @media (max-aspect-ratio: 3/4) {
