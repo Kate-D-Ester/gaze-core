@@ -104,9 +104,16 @@ export function browserEnvironment(
     },
   }
 }
+function denied(error: unknown) {
+  return (
+    error instanceof DOMException &&
+    ["NotAllowedError", "SecurityError"].includes(error.name)
+  )
+}
+
 function cameraError(error: unknown): string {
   if (error instanceof DOMException) {
-    if (error.name === "NotAllowedError") {
+    if (denied(error)) {
       if (preview()?.desktop) {
         return "Camera access is off. Enable GazeCore in your system camera settings and try again."
       }
@@ -416,6 +423,7 @@ export class RemoteSession {
       cameraTrack: undefined,
       resumePreview: undefined,
       sourceName: "",
+      cameraDenial: undefined,
       cameraAccess:
         this.state.cameraAccess === "requesting"
           ? "idle"
@@ -617,7 +625,10 @@ export class RemoteSession {
       await this.playCamera(generation)
     } catch (error) {
       if (generation === this.generation) {
+        const blocked = !this.stream && denied(error)
         this.fail(cameraError(error))
+        if (blocked)
+          this.update({ cameraDenial: generation, cameraAccess: "error" })
       }
     }
   }

@@ -334,6 +334,7 @@ function latestAreaSamples(samples: CalibrationSample[]) {
 }
 export function RemoteEyeTrackingPage({
   controls,
+  cameraHelp,
   permission,
 }: RemoteEyeTrackingPageProps = {}) {
   const native = preview()?.desktop === true
@@ -2313,6 +2314,9 @@ export function RemoteEyeTrackingPage({
                 Camera access granted. Choose Play preview to continue.
               </p>
             )}
+            {tracker.cameraDenial !== undefined && cameraHelp && (
+              <div key={tracker.cameraDenial}>{cameraHelp(start)}</div>
+            )}
             {tracker.error && (
               <div
                 className={`remote-alert ${RemoteAlertStyles} error`}
@@ -2321,7 +2325,7 @@ export function RemoteEyeTrackingPage({
                 {tracker.error}
               </div>
             )}
-            {notice && (
+            {notice && !tracker.error && (
               <div
                 className={`remote-alert ${RemoteAlertStyles}`}
                 role="status"

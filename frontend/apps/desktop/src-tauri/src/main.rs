@@ -6,6 +6,24 @@ use display::DisplayGeometry;
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
+fn open_camera_settings(window: WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Access denied".into());
+    }
+    let url = if cfg!(target_os = "macos") {
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+    } else if cfg!(target_os = "windows") {
+        "ms-settings:privacy-webcam"
+    } else {
+        return Err("Open camera settings manually".into());
+    };
+    window
+        .opener()
+        .open_url(url, None::<&str>)
+        .map_err(|_| "Could not open camera settings".to_string())
+}
+
+#[tauri::command]
 fn open_dashboard(window: WebviewWindow) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Access denied".into());
@@ -205,6 +223,7 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            open_camera_settings,
             open_dashboard,
             open_device,
             tracking_activity,

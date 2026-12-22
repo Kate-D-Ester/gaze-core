@@ -101,5 +101,6 @@ export type RemoteCaptureKind =
 
 export type RemoteEyeTrackingPageProps = {
   controls?: (settings: React.ReactNode) => React.ReactNode
+  cameraHelp?: (retry: () => void) => React.ReactNode
   permission?: React.ReactNode
 }

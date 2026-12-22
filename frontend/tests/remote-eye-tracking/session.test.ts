@@ -1256,3 +1256,37 @@ test("web and desktop keep the newest presentation while inference is busy", asy
     f.session.dispose()
   }
 })
+
+test("each denied start prompts again and a successful retry clears the prompt", async () => {
+  let attempts = 0
+  const f = fixture({
+    getStream: async (): Promise<MediaStream> => {
+      attempts++
+      if (attempts < 3) throw new DOMException("Denied", "NotAllowedError")
+      return f.stream
+    },
+  })
+  await f.session.start("webcam")
+  const first = f.states.at(-1)?.cameraDenial
+  expect(first).toBeDefined()
+  await f.session.start("webcam")
+  expect(f.states.at(-1)?.cameraDenial).toBeDefined()
+  expect(f.states.at(-1)?.cameraDenial).not.toBe(first)
+  await f.session.start("webcam")
+  expect(attempts).toBe(3)
+  expect(f.states.at(-1)?.cameraDenial).toBeUndefined()
+  expect(f.video.srcObject).toBe(f.stream)
+  f.session.dispose()
+})
+
+test("a busy webcam does not trigger permission recovery", async () => {
+  const f = fixture({
+    getStream: async () => {
+      throw new DOMException("Busy", "NotReadableError")
+    },
+  })
+  await f.session.start("webcam")
+  expect(f.states.at(-1)?.cameraDenial).toBeUndefined()
+  expect(f.states.at(-1)?.error).toContain("busy")
+  f.session.dispose()
+})

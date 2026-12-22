@@ -15,6 +15,7 @@ export type SessionState = {
   /** Increments after sustained webcam face loss or an ambiguous face detection. */
   webcamPresenceEpoch: number
   devices: MediaDeviceInfo[]
+  cameraDenial?: number
   cameraAccess: "idle" | "requesting" | "granted" | "error"
   cameraError: string
   fps: number

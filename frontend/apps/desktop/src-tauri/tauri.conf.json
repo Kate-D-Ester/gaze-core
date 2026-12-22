@@ -52,6 +52,7 @@
     }
   },
   "bundle": {
+    "macOS": { "entitlements": "Entitlements.plist" },
     "active": true,
     "targets": [
       "app",

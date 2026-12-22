@@ -2,6 +2,7 @@ import { androidClock, phone, mobileEvent, openDevice, output } from "./native"
 import { SlidersHorizontal, Eye, LogOut, VideoOff } from "lucide-react"
 import { StudioLandscape } from "@/features/remote-eye-tracking/components/remote-mode-picker"
 import { SdkControls } from "./SdkControls"
+import { CameraHelp } from "./CameraHelp"
 import { Controls } from "./Controls"
 import { Sharing, type Grant } from "./share"
 import { googleSignIn } from "./device"
@@ -270,6 +271,9 @@ function App() {
       {stage === "tracker" ? (
         <RemoteEyeTrackingPage
           key={generation}
+          cameraHelp={
+            phone ? undefined : (retry) => <CameraHelp retry={retry} />
+          }
           permission={
             phone === "android" &&
             !busy && (
@@ -299,6 +303,7 @@ function App() {
               </button>
               {sdk && (
                 <Controls close={() => showSdk(false)}>
+                  {!phone && <p>GazeCore {import.meta.env.VITE_APP_VERSION}</p>}
                   <div className="account-label">
                     Signed in as <strong>{preview()?.account?.label}</strong>
                   </div>

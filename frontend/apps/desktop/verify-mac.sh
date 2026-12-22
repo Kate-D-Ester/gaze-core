@@ -6,6 +6,9 @@ hdiutil attach -readonly -nobrowse -mountpoint "$dir/image" artifacts/*.dmg
 tar -xzf artifacts/*.app.tar.gz -C "$dir"
 for app in "$dir/image/GazeCore.app" "$dir/GazeCore.app"; do
   codesign --verify --deep --strict --verbose=2 "$app"
+  codesign -d --entitlements - "$app" > "$dir/rights.plist"
+  [[ $(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.camera' "$dir/rights.plist") == true ]]
+  [[ -n $(plutil -extract NSCameraUsageDescription raw "$app/Contents/Info.plist") ]]
   codesign -d --extract-certificates="$dir/cert" "$app"
   cmp "$dir/cert0" "$RUNNER_TEMP/gazecore.der"
   [[ $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") == app.gazecore.desktop ]]
