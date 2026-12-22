@@ -90,7 +90,10 @@ function App() {
         window.removeEventListener("gaze-overlay-denied", disabled)
       }
     }
-    if (import.meta.env.VITE_NATIVE_TEST !== "1") startUpdates(report)
+    const stopUpdates =
+      import.meta.env.VITE_NATIVE_TEST !== "1"
+        ? startUpdates(report)
+        : undefined
     void listen<boolean>("bubble-state", (event) => setOverlay(event.payload))
     void listen("pause-camera", () => stopCamera())
     void listen("manage-sdk", () => {
@@ -103,6 +106,7 @@ function App() {
     void listen("overlay-error", () =>
       report("Overlay unavailable on this desktop")
     )
+    return stopUpdates
   }, [])
   async function toggleBubble() {
     const generation = authGeneration.current

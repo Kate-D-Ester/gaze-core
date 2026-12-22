@@ -1,3 +1,4 @@
+import { releaseRoutes } from "./releases"
 import { pageAccessRoutes } from "./lib/page-access"
 import { trackingRoutes } from "./tracking/routes"
 import { openapi } from "@elysia/openapi"
@@ -73,6 +74,7 @@ export function createApp() {
 
       console.log(`[REQ] ${request.method} ${url.pathname} -> ${status}`)
     })
+    .use(releaseRoutes())
     .use(createAuthPlugin())
     .use(pageAccessRoutes())
     .use(trackingRoutes())

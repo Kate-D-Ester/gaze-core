@@ -16,6 +16,7 @@ export function startUpdates(report: (message: string) => void) {
       if (!update) return
       const channel = import.meta.env.VITE_CHANNEL || "preview"
       if (update.rawJson.channel !== channel) throw Error("Wrong channel")
+      report("Update available · downloading " + update.version)
       let bytes = 0
       await update.download((event) => {
         if (event.event === "Progress") {
@@ -45,5 +46,6 @@ export function startUpdates(report: (message: string) => void) {
     }
   }
   void run()
-  setInterval(run, 5 * 60 * 1000)
+  const timer = setInterval(run, 15 * 60 * 1000)
+  return () => clearInterval(timer)
 }
