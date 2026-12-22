@@ -8,7 +8,6 @@ import {
   useSyncExternalStore,
 } from "react"
 import {
-  ArrowDown,
   ArrowUp,
   ArrowUpRight,
   Aperture,
@@ -19,6 +18,7 @@ import {
   Sun,
   X,
 } from "lucide-react"
+import { StorageNotice } from "./storage-notice"
 import { Landscape } from "./landscape"
 import { Studio, Illustration } from "./studio"
 import { setups } from "./setups"
@@ -302,6 +302,7 @@ function SessionExample() {
 }
 
 function readSection() {
+  if (window.location.pathname === "/download") return "download"
   if (window.location.pathname.startsWith("/blog/")) {
     return "journal"
   }
@@ -334,7 +335,7 @@ function useNavigation() {
     if (!open) {
       return
     }
-    const mobile = window.matchMedia("(max-width: 850px)")
+    const mobile = window.matchMedia("(max-width: 940px)")
     function close() {
       setOpen(false)
     }
@@ -399,7 +400,14 @@ export function SiteShell({ children }: PropsWithChildren) {
             >
               {dark ? <Sun size={19} /> : <Moon size={19} />}
             </button>
-            <a href="/dashboard?__gc_upgrade=1">
+            <a
+              className="gc-get"
+              href="/download"
+              aria-current={current === "download" ? "page" : undefined}
+            >
+              <Download size={16} /> Download
+            </a>
+            <a className="gc-dashboard" href="/dashboard?__gc_upgrade=1">
               Dashboard <ArrowUpRight size={15} />
             </a>
             <button
@@ -430,13 +438,17 @@ export function SiteShell({ children }: PropsWithChildren) {
                 {label}
               </a>
             ))}
+            <a className="gc-mobile-dashboard" href="/dashboard?__gc_upgrade=1">
+              Dashboard
+            </a>
           </nav>
         </div>
       </header>
       {children}
       <footer className="gc-wrap">
         <Brand />
-        <a href="/#overview" className="gc-link">
+        <StorageNotice />
+        <a href="#overview" className="gc-link">
           Back to top <ArrowUp size={16} />
         </a>
       </footer>
@@ -451,7 +463,7 @@ export function Landing() {
       <main className="gc-wrap">
         <section className="gc-hero">
           <div className="gc-copy">
-            <p className="gc-kicker">Browser-based eye tracking</p>
+            <p className="gc-kicker">Webcam & glasses eye tracking</p>
             <h1>
               Track gaze
               <br />
@@ -462,14 +474,11 @@ export function Landing() {
               PC. Start with a webcam or connect your eye-tracking glasses.
             </p>
             <div className="gc-actions">
-              <a href={setups[0].route} className="gc-action">
-                Try with webcam <ArrowUpRight size={18} />
+              <a href="/download" className="gc-action">
+                Download app <Download size={18} />
               </a>
-              <a href="#trackers" className="gc-link">
-                All setups <ArrowDown size={16} />
-              </a>
-              <a href="/download" className="gc-link">
-                Desktop <Download size={16} />
+              <a href={setups[0].route} className="gc-link">
+                Try in browser <ArrowUpRight size={16} />
               </a>
             </div>
           </div>
@@ -528,7 +537,7 @@ export function Landing() {
             See for <em>yourself.</em>
           </h2>
           <a className="gc-action" href={setups[0].route}>
-            Try with webcam <ArrowUpRight size={18} />
+            Try in browser <ArrowUpRight size={18} />
           </a>
           <p>On-device processing · Sign in to get started</p>
         </section>
