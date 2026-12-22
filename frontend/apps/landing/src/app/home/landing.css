@@ -838,3 +838,32 @@
     padding-inline: 9px;
   }
 }
+
+/* A soft canopy frames the page, leaving the center open for reading. */
+.gc-home {
+  position: relative;
+  &::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    top: calc(var(--gc-header) - 3vw);
+    left: -1.8vw;
+    width: min(36vw, 610px);
+    aspect-ratio: 6 / 7;
+    background: #f1a365;
+    opacity: .19;
+    mask: url("/canopy.svg") left top / contain no-repeat;
+  }
+  &[data-theme="light"]::after {
+    background: #76360f;
+    opacity: .17;
+  }
+}
+@media (max-width: 720px) {
+  .gc-home::after {
+    width: min(57vw, 290px);
+    left: -5vw;
+    top: calc(var(--gc-header) - 8vw);
+  }
+}
