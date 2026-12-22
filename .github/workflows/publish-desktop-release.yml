@@ -68,11 +68,22 @@ jobs:
       - run: bun run --cwd ../web prepare:vision
       - run: bun release.ts configure
       - run: bun run typecheck && bun test motion.test.ts device.test.ts share.test.ts updates.test.ts
+      - if: runner.os == 'macOS'
+        name: Import GazeCore development identity
+        env:
+          MAC_CERTIFICATE: ${{ secrets.GAZECORE_MAC_CERTIFICATE }}
+          MAC_PASSWORD: ${{ secrets.GAZECORE_MAC_PASSWORD }}
+        run: bash mac-signing.sh
       - run: bun run tauri build --target ${{ matrix.target }} --bundles ${{ matrix.format }}
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.GAZECORE_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.GAZECORE_SIGNING_PRIVATE_KEY_PASSWORD }}
       - run: bun release.ts collect
+      - if: runner.os == 'macOS'
+        name: Verify app in installer and updater archive
+        run: bash verify-mac.sh
+      - if: always() && runner.os == 'macOS'
+        run: security delete-keychain "$RUNNER_TEMP/gazecore.keychain-db" || true
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}
