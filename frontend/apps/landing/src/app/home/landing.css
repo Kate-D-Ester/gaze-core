@@ -839,31 +839,100 @@
   }
 }
 
-/* A soft canopy frames the page, leaving the center open for reading. */
 .gc-home {
-  position: relative;
   &::after {
     content: "";
-    position: absolute;
+    position: fixed;
     z-index: -1;
     pointer-events: none;
+  }
+  &[data-theme="light"]::after {
     top: calc(var(--gc-header) - 3vw);
     left: -1.8vw;
     width: min(36vw, 610px);
     aspect-ratio: 6 / 7;
-    background: #f1a365;
-    opacity: .19;
+    background: #76360f;
+    opacity: 0.14;
     mask: url("/canopy.svg") left top / contain no-repeat;
   }
-  &[data-theme="light"]::after {
-    background: #76360f;
-    opacity: .17;
+  &[data-theme="dark"]::after {
+    inset: var(--gc-header) 0 0;
+    opacity: 0.64;
+    background: url("/night-ridge.svg") center / 100% 100% no-repeat;
+    mask-image: linear-gradient(transparent, black 7%, black 83%, transparent);
   }
 }
 @media (max-width: 720px) {
-  .gc-home::after {
+  .gc-home[data-theme="light"]::after {
     width: min(57vw, 290px);
     left: -5vw;
     top: calc(var(--gc-header) - 8vw);
+  }
+  .gc-home[data-theme="dark"]::after {
+    background-size: 175% 100%;
+    background-position: 84% center;
+    opacity: 0.52;
+  }
+}
+@media (max-aspect-ratio: 3/4) {
+  .gc-home[data-theme="dark"]::after {
+    background-size: 205% 100%;
+    background-position: 90% center;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .gc-home
+      :is(
+        .gc-primer > div,
+        .gc-block > h2,
+        .gc-block > article,
+        .gc-results,
+        .gc-faq > div,
+        .gc-ending,
+        .gc-guide > h2,
+        .gc-guide li,
+        .gc-safety,
+        .gc-prose > section,
+        .gc-next
+      ) {
+      animation: gc-rise linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover min(19vh, 155px);
+    }
+    .gc-home :is(.gc-primer > div, .gc-guide li):nth-child(2) {
+      animation-range-end: cover min(22vh, 180px);
+    }
+    .gc-home :is(.gc-primer > div, .gc-guide li):nth-child(3) {
+      animation-range-end: cover min(25vh, 200px);
+    }
+    .gc-header::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 -1px;
+      height: 2px;
+      transform-origin: left;
+      background: linear-gradient(90deg, transparent, var(--gc-accent));
+      animation: gc-reading linear both;
+      animation-timeline: scroll(root);
+    }
+  }
+}
+@keyframes gc-rise {
+  from {
+    opacity: 0.3;
+    translate: 0 26px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+@keyframes gc-reading {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
   }
 }
