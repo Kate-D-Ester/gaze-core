@@ -1,7 +1,9 @@
+import { ensureDeviceCodeTable } from "./db/ensure-device-code"
 import { createApp } from "./app"
 
 const parsedPort = Number.parseInt(process.env.PORT ?? "4000", 10)
 const port = Number.isNaN(parsedPort) ? 4000 : parsedPort
+await ensureDeviceCodeTable()
 const app = createApp()
 
 app.listen({ port, hostname: process.env.HOST || "127.0.0.1" })
