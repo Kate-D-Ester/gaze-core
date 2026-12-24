@@ -1,4 +1,5 @@
 "use client"
+import { bulbExperience } from "@/features/bulb/bulb-preview"
 import { signInPath } from "@/lib/sign-in-destination"
 import { useEffect } from "react"
 import { useAuthSession } from "@/hooks/use-auth-session"
@@ -56,5 +57,5 @@ export function TrackingClient({ mode }: TrackingClientProps) {
     account,
     ...(server && { endpoint, ticket: () => trackingTicket(endpoint) }),
   })
-  return <RemoteEyeTracking key={user.id} />
+  return <RemoteEyeTracking key={user.id} experience={bulbExperience} />
 }

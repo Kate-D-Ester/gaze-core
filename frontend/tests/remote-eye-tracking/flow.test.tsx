@@ -32,6 +32,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const { act, createElement } = await import("../../apps/web/node_modules/react")
 const { createRoot } =
   await import("../../apps/web/node_modules/react-dom/client")
+const { bulbExperience } =
+  await import("../../apps/web/src/features/bulb/bulb-preview")
 const { RemoteEyeTrackingPage } =
   await import("../../apps/web/src/screens/remote-eye-tracking-page")
 
@@ -559,7 +561,11 @@ test.each([
         await Promise.resolve()
       }
       const tick = () => act(advanceFrame)
-      await act(async () => root.render(createElement(RemoteEyeTrackingPage)))
+      await act(async () =>
+        root.render(
+          createElement(RemoteEyeTrackingPage, { experience: bulbExperience })
+        )
+      )
       await click(modeTitle as string)
       await click("Start camera")
       await tick()
@@ -747,6 +753,38 @@ test.each([
       expect(validationPromptShown).toBe(true)
       expect(Boolean(host.querySelector(".remote-calibration"))).toBe(false)
       targetBounds?.mockRestore()
+      if (cameraId === "fixture-webcam") {
+        const video = host.querySelector("video")
+        expect(video).not.toBeNull()
+        const chooseResult = async (name: string) =>
+          act(async () => {
+            const tab = buttons().find(
+              (b) =>
+                b.closest('[aria-label="Results view"]') &&
+                b.textContent === name
+            )
+            expect(tab).toBeDefined()
+            tab!.click()
+          })
+        const gazeWasVisible = buttons().some(
+          (b) => b.textContent === "Hide gaze dot"
+        )
+        await chooseResult("Live")
+        await click("3D Bulb")
+        expect(
+          host
+            .querySelector('dialog[aria-label="3D Bulb"]')
+            ?.hasAttribute("open")
+        ).toBe(true)
+        expect(host.querySelector(".remote-calibration")).toBeNull()
+        expect(host.querySelector("video")).toBe(video)
+        await click("Back to results")
+        expect(host.querySelector('dialog[aria-label="3D Bulb"]')).toBeNull()
+        expect(host.querySelector("video")).toBe(video)
+        if (!gazeWasVisible) await click("Hide gaze dot")
+        await chooseResult("Check")
+      } else if (mobile || !fiveDotSetup)
+        expect(host.textContent).not.toContain("3D Bulb")
       expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
         "Results"
       )

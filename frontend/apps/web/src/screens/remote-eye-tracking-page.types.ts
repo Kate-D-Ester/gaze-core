@@ -16,6 +16,7 @@ import type {
   CalibrationSample,
   Point,
   RemoteCalibration,
+  RemoteObservation,
   WebcamHeadAngles,
   ViewportProjection,
   ValidationResult,
@@ -99,7 +100,15 @@ export type RemoteCaptureKind =
   | "free-motion"
   | "gaze-shifts"
 
+export type LiveExperienceProps = {
+  sample: RemoteObservation | null
+  point: Point | null
+  maxAge: number
+  onClose: () => void
+}
+
 export type RemoteEyeTrackingPageProps = {
+  experience?: { label: string; View: React.ComponentType<LiveExperienceProps> }
   controls?: (settings: React.ReactNode) => React.ReactNode
   cameraHelp?: (retry: () => void) => React.ReactNode
   permission?: React.ReactNode

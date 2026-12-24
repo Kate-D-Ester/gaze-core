@@ -334,6 +334,7 @@ function latestAreaSamples(samples: CalibrationSample[]) {
 }
 export function RemoteEyeTrackingPage({
   controls,
+  experience,
   cameraHelp,
   permission,
 }: RemoteEyeTrackingPageProps = {}) {
@@ -403,6 +404,7 @@ export function RemoteEyeTrackingPage({
     useState<CheckBiasAdjustment | null>(null)
   const [validationPresenceEpoch, setValidationPresenceEpoch] = useState(0)
   const [validation, setValidation] = useState<ValidationResult | null>(null)
+  const [experienceOpen, setExperienceOpen] = useState(false)
   const [resultView, setResultView] = useState(native ? "Live" : "Check")
   const [validationSize, setValidationSize] =
     useState<RemotePreviewDimensions | null>(null)
@@ -1002,6 +1004,7 @@ export function RemoteEyeTrackingPage({
     setLastFeatureVersion("")
     stopTracker()
     clearCalibration()
+    setResultView(native ? "Live" : "Check")
     setMode(next)
     setStep(1)
     setRoi(FULL_ROI)
@@ -1922,6 +1925,16 @@ export function RemoteEyeTrackingPage({
   }
   const previousStepLabel =
     step === 1 ? "Back to camera choices" : "Previous step"
+  const liveExperience =
+    !native && mode === "webcam" && step === 5 && !pendingVerification
+      ? experience
+      : undefined
+  const hasLiveView = native || !!liveExperience
+  const showExperience =
+    experienceOpen && liveExperience && !!activeCalibration && !capture
+  if (experienceOpen && !showExperience) {
+    setExperienceOpen(false)
+  }
   const adaptiveCapture = capture === "calibrate" || capture === "head"
   let headCalibration: AdaptiveHeadCalibration | undefined
   if (capture === "head" && calibration) {
@@ -2845,10 +2858,10 @@ export function RemoteEyeTrackingPage({
                 <div
                   role="group"
                   aria-label="Results view"
-                  className={`mb-4 grid ${native ? "grid-cols-4" : "grid-cols-3"} rounded-[14px] bg-[var(--background)] p-1 text-sm`}
+                  className={`mb-4 grid ${hasLiveView ? "grid-cols-4" : "grid-cols-3"} rounded-[14px] bg-[var(--background)] p-1 text-sm`}
                 >
                   {[
-                    ...(native ? ["Live"] : []),
+                    ...(hasLiveView ? ["Live"] : []),
                     "Check",
                     "Adjust",
                     "Tools",
@@ -2953,6 +2966,16 @@ export function RemoteEyeTrackingPage({
                       Live preview shows your gaze on the screen. Open Check to
                       review your accuracy or Tools to save a profile.
                     </p>
+                    {liveExperience && (
+                      <button
+                        type="button"
+                        className={`eye-button primary mb-4 w-full ${EyeButtonStyles}`}
+                        disabled={!activeCalibration || !!capture}
+                        onClick={() => setExperienceOpen(true)}
+                      >
+                        {liveExperience.label}
+                      </button>
+                    )}
                     {gazeButton}
                   </>
                 )}
@@ -3329,7 +3352,20 @@ export function RemoteEyeTrackingPage({
           }}
         />
       )}
-      {showGaze && !capture && (
+      {showExperience && (
+        <liveExperience.View
+          key={tracker.webcamTrackingEpoch}
+          sample={liveSample}
+          point={point}
+          maxAge={
+            useService
+              ? livePreviewLifetime(liveSample?.timing?.endToEndMs)
+              : GAZE_BUBBLE_MAX_AGE_MS
+          }
+          onClose={() => setExperienceOpen(false)}
+        />
+      )}
+      {showGaze && !capture && !showExperience && (
         <GazeBubbleOverlay
           snapshotRef={gazeSnapshot}
           correction={

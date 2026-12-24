@@ -627,8 +627,9 @@ export class RemoteSession {
       if (generation === this.generation) {
         const blocked = !this.stream && denied(error)
         this.fail(cameraError(error))
-        if (blocked)
+        if (blocked) {
           this.update({ cameraDenial: generation, cameraAccess: "error" })
+        }
       }
     }
   }

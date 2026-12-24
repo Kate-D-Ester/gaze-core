@@ -121,8 +121,18 @@ test("changing the camera concept replaces its instructions and motion reference
     "Center the lens above or below the display"
   )
 })
-test("legacy tracker aliases permanently redirect to canonical Next routes", async () => {
+test("public pages stay on the landing site and tracker aliases use canonical routes", async () => {
   expect(await nextConfig.redirects?.()).toEqual([
+    {
+      source: "/blog/:path*",
+      destination: "https://gaze-core.vercel.app/blog/:path*",
+      permanent: false,
+    },
+    {
+      source: "/download",
+      destination: "https://gaze-core.vercel.app/download",
+      permanent: false,
+    },
     {
       source: "/v2",
       destination: "/trial/screen-eye-tracking",
