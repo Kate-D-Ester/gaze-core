@@ -241,3 +241,26 @@ test.each(cameraChoices)(
     ).not.toBeNull()
   }
 )
+
+test("screen and scene use the local camera workspace before remote service setup", async () => {
+  const source = (name: string) =>
+    Bun.file(new URL("../../apps/web/src/" + name, import.meta.url)).text()
+  const client = await source("components/tracking-client.tsx")
+  const local = client.indexOf('if (mode !== "remote")')
+  const setup = client.indexOf("configurePreview(")
+  expect(local).toBeGreaterThan(0)
+  expect(setup).toBeGreaterThan(local)
+  expect(client.slice(local, setup)).toMatch(
+    /return\s*\(\s*<EyeTrackingWorkspace[^>]*sceneMode=\{mode === "scene"\}/
+  )
+  const workspace = await source("screens/eye-tracking-workspace.tsx")
+  expect(workspace).toContain("useTracker()")
+  for (const path of [
+    "screens/eye-tracking-workspace.tsx",
+    "features/eye-tracking/use-tracker.ts",
+  ]) {
+    expect(await source(path)).not.toMatch(
+      /useServerPoint|serverCalibration|trackingTicket|\/api\/tracking\//
+    )
+  }
+})

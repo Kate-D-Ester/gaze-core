@@ -22,7 +22,7 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const { theme, toggleTheme } = useRemoteTheme()
   return (
-    <main data-theme={theme} className={accountStyles}>
+    <main data-theme={theme} className={accountStyles + " [--radius:0.625rem]"}>
       <DashboardHeader
         session={session}
         busy={busy}
@@ -35,25 +35,28 @@ export function DashboardPage({
           {session?.user.email}
         </p>
         <TrackerSetup />
-        <div className="mt-6 divide-y divide-[var(--line)] border-y border-[var(--line)] [&>details>summary]:py-5 [&>details>summary]:text-base [&>details>summary]:font-medium">
-          <details>
-            <summary className="cursor-pointer">API keys</summary>
-            <ApiKeysPanel
-              loadingKeys={loadingKeys}
-              busy={busy}
-              apiKeys={apiKeys}
-              newKeyName={newKeyName}
-              createdApiKey={createdApiKey}
-              onNewKeyNameChange={onNewKeyNameChange}
-              onCreateKey={onCreateKey}
-              onCopyCreatedKey={onCopyCreatedKey}
-              onRegenerateKey={onRegenerateKey}
-              onDeleteKey={onDeleteKey}
-            />
-          </details>
-        </div>
-        {error ? <p className="text-sm text-red-600">{error}</p> : null}
-        {message ? <p className="text-sm text-emerald-600">{message}</p> : null}
+        <ApiKeysPanel
+          loadingKeys={loadingKeys}
+          busy={busy}
+          apiKeys={apiKeys}
+          newKeyName={newKeyName}
+          createdApiKey={createdApiKey}
+          onNewKeyNameChange={onNewKeyNameChange}
+          onCreateKey={onCreateKey}
+          onCopyCreatedKey={onCopyCreatedKey}
+          onRegenerateKey={onRegenerateKey}
+          onDeleteKey={onDeleteKey}
+        />
+        {error ? (
+          <p role="alert" className="mt-3 text-sm text-red-500">
+            {error}
+          </p>
+        ) : null}
+        {message ? (
+          <p role="status" className="mt-3 text-sm text-[var(--primary)]">
+            {message}
+          </p>
+        ) : null}
       </section>
     </main>
   )

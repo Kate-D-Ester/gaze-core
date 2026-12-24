@@ -326,4 +326,62 @@ test("dashboard uses one setup card and a workspace menu", async () => {
     ].map((a) => a.getAttribute("href"))
   ).toEqual(paths)
   expect(host.textContent).toContain("API keys")
+  expect(host.querySelector("#keys-heading")?.closest("details")).toBeNull()
+  expect(
+    host.querySelector('section[aria-labelledby="keys-heading"] form button')
+      ?.textContent
+  ).toContain("Create API key")
+})
+
+test("API keys show masked records and reveal a new secret only on request", async () => {
+  const { ApiKeysPanel } =
+    await import("../../apps/web/src/components/dashboard/api-keys-panel")
+  document.body.append(host)
+  let copied = false
+  await act(async () => {
+    root = createRoot(host)
+    root.render(
+      createElement(ApiKeysPanel, {
+        busy: false,
+        loadingKeys: false,
+        apiKeys: [
+          {
+            id: "private-id",
+            name: "Studio",
+            start: "gaze_test",
+            enabled: true,
+          },
+        ],
+        newKeyName: "Studio",
+        createdApiKey: "one-time-fixture",
+        onNewKeyNameChange() {},
+        onCreateKey() {},
+        onCopyCreatedKey() {
+          copied = true
+        },
+        onRegenerateKey() {},
+        onDeleteKey() {},
+      })
+    )
+  })
+  expect(host.textContent).toContain("1 active")
+  expect(host.textContent).toContain("Studio")
+  expect(host.textContent).not.toContain("private-id")
+  expect(host.textContent).not.toContain("one-time-fixture")
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="Show new key"]')!
+      .click()
+  )
+  expect(host.textContent).toContain("one-time-fixture")
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="Hide new key"]')!
+      .click()
+  )
+  expect(host.textContent).not.toContain("one-time-fixture")
+  host.querySelectorAll("button").forEach((b) => {
+    if (b.textContent === "Copy key") b.click()
+  })
+  expect(copied).toBe(true)
 })

@@ -82,6 +82,7 @@ export function useApiKeyActions({
   }
   async function handleDeleteApiKey(key: ApiKeyRecord) {
     setBusy(true)
+    setCreatedApiKey("")
     setError("")
     setMessage("")
     try {
