@@ -14,7 +14,7 @@ const descriptions = {
 export function TrackerSetup() {
   return (
     <section aria-labelledby="setup-heading">
-      <div className="grid items-center overflow-hidden rounded-3xl border border-[var(--line)] bg-[var(--card)] sm:grid-cols-[1fr_42%]">
+      <div className="grid items-center overflow-hidden rounded-[34px] border border-[var(--line)] bg-[var(--card)] sm:grid-cols-[1fr_42%]">
         <div className="p-6 lg:p-9">
           <h1
             id="setup-heading"
@@ -35,7 +35,7 @@ export function TrackerSetup() {
           <a
             key={id}
             href={path}
-            className="group rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5 transition-colors hover:border-[var(--primary)] focus-visible:outline-2 focus-visible:outline-[var(--primary)] lg:p-6"
+            className="group rounded-[28px] border border-[var(--line)] bg-[var(--card)] p-5 transition-colors hover:border-[var(--primary)] focus-visible:outline-2 focus-visible:outline-[var(--primary)] lg:p-6"
           >
             <div className="flex items-center justify-between text-[var(--primary)]">
               <Icon size={25} aria-hidden="true" />

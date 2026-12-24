@@ -12,7 +12,7 @@ import { useState } from "react"
 import type { ApiKeysPanelProps } from "./api-keys-panel.types"
 
 const action =
-  "inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-[var(--line)] px-3 text-sm transition-colors hover:bg-[var(--secondary)] disabled:opacity-50"
+  "inline-flex min-h-10 items-center justify-center gap-2 rounded-full border border-[var(--line)] px-3 text-sm transition-colors hover:bg-[var(--secondary)] disabled:opacity-50"
 
 export function ApiKeysPanel({
   loadingKeys,
@@ -30,7 +30,7 @@ export function ApiKeysPanel({
   return (
     <section
       aria-labelledby="keys-heading"
-      className="mt-5 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5 lg:p-6"
+      className="mt-5 rounded-[28px] border border-[var(--line)] bg-[var(--card)] p-5 lg:p-6"
     >
       <div className="grid items-center gap-5 lg:grid-cols-2">
         <div>
@@ -65,14 +65,14 @@ export function ApiKeysPanel({
             required
             disabled={busy}
             onChange={(event) => onNewKeyNameChange(event.target.value)}
-            className="min-h-11 min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-[var(--background)] px-3 text-sm focus-visible:outline-[var(--primary)]"
+            className="min-h-11 min-w-0 flex-1 rounded-full border border-[var(--line)] bg-[var(--background)] px-4 text-sm focus-visible:outline-[var(--primary)]"
             aria-label="API key name"
             placeholder="App name"
           />
           <button
             type="submit"
             disabled={busy || !newKeyName.trim()}
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[var(--primary)] px-4 text-sm font-semibold text-[var(--primary-foreground)] disabled:opacity-50"
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[var(--primary)] px-4 text-sm font-semibold text-[var(--primary-foreground)] disabled:opacity-50"
           >
             <Plus size={17} aria-hidden />
             Create API key
@@ -80,7 +80,7 @@ export function ApiKeysPanel({
         </form>
       </div>
       {createdApiKey && (
-        <div className="mt-5 rounded-xl border border-[var(--primary)] p-4">
+        <div className="mt-5 rounded-[20px] border border-[var(--primary)] p-4">
           <p className="flex items-center gap-2 text-sm">
             <ShieldCheck size={18} aria-hidden />
             Copy your new key before leaving this page.

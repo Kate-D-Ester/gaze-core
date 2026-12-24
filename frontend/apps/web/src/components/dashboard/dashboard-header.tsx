@@ -26,7 +26,7 @@ export function DashboardHeader({
         <ThemeToggle theme={theme} toggleTheme={toggleTheme} />
         <button
           type="button"
-          className="flex min-h-10 items-center gap-2 rounded-xl border border-[var(--line)] px-3 hover:bg-[var(--secondary)]"
+          className="flex min-h-10 items-center gap-2 rounded-full border border-[var(--line)] px-3 hover:bg-[var(--secondary)]"
           disabled={busy}
           onClick={onSignOut}
           aria-label="Sign out"
