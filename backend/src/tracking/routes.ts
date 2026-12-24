@@ -224,7 +224,8 @@ export function trackingRoutes(
             data &&
             typeof data === "object" &&
             "type" in data &&
-            data.type !== "frame"
+            data.type !== "frame" &&
+            data.type !== "sweep"
           ) {
             if (now - connection.lastFit < 1000) throw Error();
             connection.lastFit = now;

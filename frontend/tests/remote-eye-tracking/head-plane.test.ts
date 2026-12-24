@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import * as perspective from "../../apps/web/src/features/remote-eye-tracking/face-perspective"
+import * as perspective from "../../../backend/src/tracking/algorithm/face-perspective"
 
 test("head-plane normalization removes yaw/pitch shear from projected ocular offsets", () => {
   expect(typeof perspective.normalizeHeadPlaneEyeOffsets).toBe("function")

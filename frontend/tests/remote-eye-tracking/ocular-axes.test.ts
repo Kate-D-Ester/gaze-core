@@ -2,7 +2,7 @@ import {
   CALIBRATION_TARGETS,
   fitRemoteCalibration,
   predictRemoteGaze,
-} from "../../apps/web/src/features/remote-eye-tracking/calibration"
+} from "../../../backend/src/tracking/algorithm/calibration"
 import type {
   CalibrationSample,
   RemoteObservation,

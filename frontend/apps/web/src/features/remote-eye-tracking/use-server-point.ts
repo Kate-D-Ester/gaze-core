@@ -2,10 +2,15 @@ import { useEffect, useRef, useState } from "react"
 import type {
   RemoteCalibration,
   RemoteObservation,
-  CalibrationSample,
+  Point,
 } from "./remote-eye-tracking.types"
-import type { ServerReading, ServerFrame } from "./preview.types"
-import { AuthorizationError, preview, measurement, training } from "./preview"
+import type {
+  ServerSample,
+  DisplayCorrection,
+  ServerReading,
+  ServerFrame,
+} from "./preview.types"
+import { AuthorizationError, preview, measurement } from "./preview"
 
 // Give a slow detector time to replace its last point, bounded by source age.
 // This allowance only affects display. It never changes the measurement time.
@@ -15,11 +20,15 @@ export function livePreviewLifetime(endToEndMs?: number) {
     : 350
 }
 
+export function serverPoint(sample: RemoteObservation | null): Point | null {
+  return (sample as ServerSample | null)?.servicePoint ?? null
+}
+
 export function useServerPoint(
   model: RemoteCalibration | null,
-  samples: CalibrationSample[],
   observation: RemoteObservation | null,
-  epoch: number
+  epoch: number,
+  display?: DisplayCorrection
 ) {
   const [reading, setReading] = useState<ServerReading | null>(null)
   const [status, setStatus] = useState("Connecting")
@@ -84,6 +93,7 @@ export function useServerPoint(
           type: "frame",
           sequence: ++sequence,
           epoch: value.epoch,
+          display: value.display,
           observation: measurement(value.observation),
         })
       )
@@ -118,26 +128,7 @@ export function useServerPoint(
             return
           }
           if (response.type === "authorized") {
-            const fit =
-              samples.length >= 90 &&
-              samples.length <= 600 &&
-              model?.targetCount === 5 &&
-              !model.headCorrection &&
-              !model.motionFit &&
-              !model.webcamDrift &&
-              model.webcamTurnGain === undefined
-            ws.send(
-              JSON.stringify(
-                fit
-                  ? {
-                      type: "fit",
-                      mode: model.mode,
-                      samples: training(samples),
-                      viewport: { width: innerWidth, height: innerHeight },
-                    }
-                  : { type: "restore", model }
-              )
-            )
+            ws.send(JSON.stringify({ type: "restore", model }))
             return
           }
           if (response.type === "ready") {
@@ -161,17 +152,35 @@ export function useServerPoint(
           ) {
             return
           }
-          const { observation: sample, epoch: sampleEpoch } = pending
+          const { observation: sample, epoch: sampleEpoch, display } = pending
           pending = null
           clearTimeout(watchdog)
           clearTimeout(expiry)
           const remaining =
             livePreviewLifetime(sample.timing?.endToEndMs) -
             (performance.now() - sample.timestamp)
+          const validPoint = (point: unknown) =>
+            point === null ||
+            (Array.isArray(point) &&
+              point.length === 2 &&
+              point.every(Number.isFinite))
+          if (
+            !validPoint(response.point) ||
+            (display && !validPoint(response.calibrated))
+          ) {
+            disconnect()
+            return
+          }
           if (remaining > 0) {
             setReading({
               model: model!,
-              observation: sample,
+              observation: Object.assign(
+                { ...sample },
+                { servicePoint: response.point }
+              ),
+              display,
+              calibrated: display ? response.calibrated : response.point,
+              before: response.before,
               point: response.point,
               epoch: sampleEpoch,
             })
@@ -206,13 +215,14 @@ export function useServerPoint(
       clearTimeout(watchdog)
       socket?.close()
     }
-  }, [model, samples])
+  }, [model])
   useEffect(() => {
-    send.current?.(observation ? { observation, epoch } : null)
-  }, [model, samples, observation, epoch])
+    send.current?.(observation ? { observation, epoch, display } : null)
+  }, [model, observation, epoch, display])
   const current =
     reading?.model === model &&
     reading?.epoch === epoch &&
+    reading?.display === display &&
     observation &&
     !observation.reason
       ? reading

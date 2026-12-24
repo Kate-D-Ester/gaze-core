@@ -1,7 +1,6 @@
 import { ApiKeysPanel } from "@/components/dashboard/api-keys-panel"
 import { DashboardHeader } from "@/components/dashboard/dashboard-header"
 import { TrackerSetup } from "@/components/dashboard/tracker-setup"
-import { LocalData } from "@/features/remote-eye-tracking/local-data"
 import { accountStyles } from "@/features/account/account-frame"
 import { useRemoteTheme } from "@/features/tracking-ui/use-remote-theme"
 import type { DashboardPageProps } from "./dashboard-page.types"
@@ -31,15 +30,12 @@ export function DashboardPage({
         theme={theme}
         toggleTheme={toggleTheme}
       />
-      <section className="mx-auto w-full max-w-[1050px] px-[var(--gutter)] py-[clamp(24px,8svh,104px)]">
+      <section className="mx-auto w-full max-w-[1050px] px-[var(--gutter)] py-[clamp(24px,5svh,64px)]">
         <p className="mb-5 text-sm wrap-anywhere text-[var(--dim)] md:hidden">
           {session?.user.email}
         </p>
         <TrackerSetup />
         <div className="mt-6 divide-y divide-[var(--line)] border-y border-[var(--line)] [&>details>summary]:py-5 [&>details>summary]:text-base [&>details>summary]:font-medium">
-          {session && (
-            <LocalData key={session.user.id} accountId={session.user.id} />
-          )}
           <details>
             <summary className="cursor-pointer">API keys</summary>
             <ApiKeysPanel

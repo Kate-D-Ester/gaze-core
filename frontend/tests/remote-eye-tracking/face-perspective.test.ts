@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { buildFacePerspectiveFeatures } from "../../apps/web/src/features/remote-eye-tracking/face-perspective"
+import { buildFacePerspectiveFeatures } from "../../../backend/src/tracking/algorithm/face-perspective"
 import type { FacePerspectiveInput } from "../../apps/web/src/features/remote-eye-tracking/face-perspective.types"
 
 const input: FacePerspectiveInput = {

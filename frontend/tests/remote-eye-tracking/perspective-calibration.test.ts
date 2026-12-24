@@ -3,7 +3,7 @@ import {
   fitRemoteCalibration,
   predictRemoteGaze,
   poseSupported,
-} from "../../apps/web/src/features/remote-eye-tracking/calibration"
+} from "../../../backend/src/tracking/algorithm/calibration"
 import { buildIrFaceFeatures } from "../../apps/web/src/features/remote-eye-tracking/ir-face-features"
 import type {
   CalibrationSample,

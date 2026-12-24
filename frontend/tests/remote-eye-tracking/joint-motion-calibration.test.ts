@@ -4,13 +4,13 @@ import {
   createHeadCalibration,
   finishAdaptiveCapture,
   PERSONAL_TARGETS,
-} from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
+} from "../../../backend/src/tracking/algorithm/adaptive-calibration"
 import {
   fitPersonalizedCalibration,
   predictRemoteGaze,
-} from "../../apps/web/src/features/remote-eye-tracking/calibration"
-import { fitJointRemoteMotion } from "../../apps/web/src/features/remote-eye-tracking/joint-motion-calibration"
-import { REMOTE_HEAD_TARGETS } from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
+} from "../../../backend/src/tracking/algorithm/calibration"
+import { fitJointRemoteMotion } from "../../../backend/src/tracking/algorithm/joint-motion-calibration"
+import { REMOTE_HEAD_TARGETS } from "../../../backend/src/tracking/algorithm/head-motion-calibration"
 import { TargetCollector } from "../../apps/web/src/features/remote-eye-tracking/sample-collector"
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
 import {

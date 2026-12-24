@@ -10,13 +10,13 @@ import {
 import Link from "next/link"
 import type { TrialMenuProps } from "./trial-menu.types"
 
-const trials = [
-  {
-    id: "dashboard",
-    label: "Dashboard",
-    icon: LayoutDashboard,
-    path: "/dashboard",
-  },
+const dashboard = {
+  id: "dashboard",
+  label: "Dashboard",
+  icon: LayoutDashboard,
+  path: "/dashboard",
+} as const
+export const trackers = [
   {
     id: "remote",
     label: "Remote eye tracking",
@@ -37,6 +37,7 @@ const trials = [
   },
 ] as const
 
+const trials = [dashboard, ...trackers]
 export function TrialMenu({ current, openDashboard }: TrialMenuProps) {
   return (
     <>

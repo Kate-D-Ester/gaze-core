@@ -28,6 +28,8 @@ export function measurement(input: RemoteObservation) {
     webcamDirection,
     lidAdjustment,
     vectors,
+    cameraOcularOffsets,
+    binocularGeometry,
   } = input
   return {
     timestamp,
@@ -43,6 +45,8 @@ export function measurement(input: RemoteObservation) {
     webcamDirection,
     lidAdjustment,
     vectors,
+    cameraOcularOffsets,
+    binocularGeometry,
     unavailable: Boolean(input.reason),
   }
 }

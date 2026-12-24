@@ -34,10 +34,23 @@ export type PreviewRuntime = (
   publish?: (output: PreviewOutput) => void
   busy?: (active: boolean) => void
 }
+export type DisplayCorrection = {
+  alignment:
+    | import("../tracking-calibration/session-alignment.types").SessionAlignment
+    | null
+  offset: Point
+}
+export type ServerSample = RemoteObservation & { servicePoint: Point | null }
 export type ServerReading = {
+  calibrated: Point | null
+  display?: DisplayCorrection
+  before?: Point | null
   model: RemoteCalibration
   observation: RemoteObservation
   point: Point | null
   epoch: number
 }
-export type ServerFrame = Pick<ServerReading, "observation" | "epoch">
+export type ServerFrame = Pick<
+  ServerReading,
+  "observation" | "epoch" | "display"
+>

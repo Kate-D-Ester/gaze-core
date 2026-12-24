@@ -114,6 +114,7 @@ export function createApp() {
       "/health",
       () => ({
         status: "healthy",
+        trackingProtocol: 2,
         timestamp: new Date().toISOString(),
       }),
       {

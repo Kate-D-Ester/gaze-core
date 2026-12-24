@@ -1,53 +1,57 @@
-import { ArrowRight } from "lucide-react"
-import { useState } from "react"
+import { ArrowUpRight } from "lucide-react"
 import { StudioLandscape } from "@/features/remote-eye-tracking/components/remote-mode-picker"
+import { trackers } from "@/features/tracking-ui/trial-menu"
+
+const descriptions = {
+  remote:
+    "Use a webcam to calibrate your gaze, check accuracy and explore 3D Bulb.",
+  screen:
+    "Connect your eye-tracking glasses to see where you look on a display.",
+  scene:
+    "Follow your gaze through the scene camera on your eye-tracking glasses.",
+}
 
 export function TrackerSetup() {
-  const [server, setServer] = useState(false)
   return (
-    <section
-      aria-labelledby="setup-heading"
-      className="grid overflow-hidden rounded-[24px] border border-[var(--line)] bg-[var(--card)] md:grid-cols-[1.1fr_1fr]"
-    >
-      <div className="grid justify-items-start gap-5 p-6 sm:p-10 lg:p-12">
-        <div>
-          <h2
+    <section aria-labelledby="setup-heading">
+      <div className="grid items-center overflow-hidden rounded-3xl border border-[var(--line)] bg-[var(--card)] sm:grid-cols-[1fr_42%]">
+        <div className="p-6 lg:p-9">
+          <h1
             id="setup-heading"
-            className="font-serif text-[clamp(36px,4.2vw,56px)] leading-[1.05] tracking-[-0.05em]"
+            className="font-serif text-[clamp(36px,4vw,56px)] leading-[1.05] tracking-[-0.05em]"
           >
-            Set up <em className="text-[var(--primary)]">tracking</em>
-          </h2>
-          <p className="mt-4 max-w-sm text-base leading-relaxed text-[var(--dim)]">
-            Choose a camera, follow five dots, then check your gaze accuracy.
+            Choose a <em className="text-[var(--primary)]">tracker</em>
+          </h1>
+          <p className="mt-3 text-[var(--dim)]">
+            Start with your webcam or connect your glasses.
           </p>
         </div>
-        <div className="grid gap-1">
-          <label className="flex cursor-pointer items-center gap-2 py-1">
-            <input
-              className="size-4"
-              type="checkbox"
-              checked={server}
-              onChange={(event) => setServer(event.target.checked)}
-            />{" "}
-            Use server processing
-          </label>
-          <p className="max-w-sm text-sm text-[var(--dim)]" aria-live="polite">
-            {server
-              ? "Only eye and head measurements are sent to GazeCore."
-              : "Your camera video and gaze processing stay on this device."}
-          </p>
+        <div className="hidden h-44 sm:block">
+          <StudioLandscape />
         </div>
-        <a
-          href={
-            "/trial/remote-eye-tracking" + (server ? "?processing=server" : "")
-          }
-          className="inline-flex min-h-12 items-center gap-4 rounded-xl bg-[var(--primary)] px-5 font-semibold text-[var(--primary-foreground)] hover:brightness-105"
-        >
-          Open remote tracking <ArrowRight size={17} />
-        </a>
       </div>
-      <div className="max-md:row-start-1 max-md:aspect-[2.05]">
-        <StudioLandscape />
+      <div className="mt-5 grid gap-4 md:grid-cols-3">
+        {trackers.map(({ id, label, path, icon: Icon }) => (
+          <a
+            key={id}
+            href={path}
+            className="group rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5 transition-colors hover:border-[var(--primary)] focus-visible:outline-2 focus-visible:outline-[var(--primary)] lg:p-6"
+          >
+            <div className="flex items-center justify-between text-[var(--primary)]">
+              <Icon size={25} aria-hidden="true" />
+              <ArrowUpRight size={20} aria-hidden="true" />
+            </div>
+            <h2 className="mt-5 text-lg font-semibold">{label}</h2>
+            <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+              {descriptions[id]}
+            </p>
+            {id !== "remote" && (
+              <span className="mt-4 inline-block text-xs font-medium text-[var(--primary)]">
+                In development
+              </span>
+            )}
+          </a>
+        ))}
       </div>
     </section>
   )

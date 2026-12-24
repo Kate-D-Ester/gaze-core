@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
-import { webcamDepthTravel } from "../../apps/web/src/features/remote-eye-tracking/face-perspective"
+import { webcamDepthTravel } from "../../../backend/src/tracking/algorithm/face-perspective"
 import {
   createHeadCalibration,
   finishAdaptiveCapture,
-} from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
+} from "../../../backend/src/tracking/algorithm/adaptive-calibration"
 import {
   poseSupported,
   withinWebcamTrackingRange,
@@ -14,7 +14,7 @@ import {
   remoteTrackingPoint,
   predictRemoteGaze,
   predictRemoteGazeWithoutHeadCorrection,
-} from "../../apps/web/src/features/remote-eye-tracking/calibration"
+} from "../../../backend/src/tracking/algorithm/calibration"
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
 import {
   applyRemoteHeadCorrection,
@@ -22,7 +22,7 @@ import {
   fitRemoteHeadCorrection,
   hasRemoteHeadMotionCoverage,
   REMOTE_HEAD_TARGETS,
-} from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
+} from "../../../backend/src/tracking/algorithm/head-motion-calibration"
 import { RGB_BASE_MODEL_VERSION } from "../../apps/web/src/features/remote-eye-tracking/rgb-model-version"
 import type {
   CalibrationSample,
@@ -32,7 +32,7 @@ import type {
   RemoteObservation,
 } from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
 
-import * as motionCheck from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
+import * as motionCheck from "../../../backend/src/tracking/algorithm/head-motion-calibration"
 
 test("ordinary combined movements remain usable without verifying the new pose", () => {
   for (const mode of ["webcam", "mobile"] as const) {

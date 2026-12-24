@@ -5,7 +5,7 @@ import {
   predictRemoteGaze,
   projectRemoteMapping,
   trainRemoteMapping,
-} from "../../apps/web/src/features/remote-eye-tracking/calibration"
+} from "../../../backend/src/tracking/algorithm/calibration"
 import type {
   CalibrationSample,
   Point,

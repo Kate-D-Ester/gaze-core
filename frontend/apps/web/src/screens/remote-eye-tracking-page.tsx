@@ -7,6 +7,7 @@ import { accountStorage } from "@/features/remote-eye-tracking/account-storage"
 import {
   livePreviewLifetime,
   useServerPoint,
+  serverPoint,
 } from "@/features/remote-eye-tracking/use-server-point"
 import { HeatmapHistory } from "@/features/gaze-recording/heatmap-history"
 import { useRemoteTheme } from "@/features/tracking-ui/use-remote-theme"
@@ -59,18 +60,15 @@ import type {
 import { useBubbleSettings } from "@/features/gaze-bubble/bubble-settings"
 import { GazeBubbleOverlay } from "@/features/gaze-bubble/gaze-bubble-overlay"
 import type { GazeBubbleOverlaySnapshot } from "@/features/gaze-bubble/gaze-bubble-overlay.types"
-import { GAZE_BUBBLE_MAX_AGE_MS } from "@/features/gaze-bubble/gaze-bubble"
 import { hasRemoteHeadCompensation } from "@/features/remote-eye-tracking/joint-motion-calibration"
 import {
   HEAD_CHECK_TARGETS,
   scoreFreeMotion,
   gazeShiftTargets,
   scoreGazeShifts,
-  fitWebcamTurn,
   HEAD_CHECK_PHASES,
   webcamHeadCenter,
   HEAD_CHECK_MOVEMENTS,
-  scoreHeadMovementCheck,
 } from "@/features/remote-eye-tracking/head-motion-calibration"
 import type { HeadCheckAxis } from "@/features/remote-eye-tracking/head-motion-calibration.types"
 import {
@@ -104,18 +102,15 @@ import {
 import { useGazeAdjustment } from "@/features/eye-tracking/use-gaze-adjustment"
 import {
   createRemotePoseSupport,
-  evaluateRemoteValidation,
+  evaluateCapturedPoints,
   suggestCheckOffset,
   projectViewport,
   poseSupported,
   withinWebcamTrackingRange,
-  predictRemoteGaze,
   remoteScreenPoint,
   remoteTrackingPoint,
-  predictRemoteGazeWithoutHeadCorrection,
   remoteFeatureVersion,
   validObservation,
-  WebcamPrediction,
   webcamMotion,
 } from "@/features/remote-eye-tracking/calibration"
 import { RemoteCalibrationOverlay } from "@/features/remote-eye-tracking/calibration-overlay"
@@ -185,6 +180,7 @@ import {
   Moon,
   Sun,
 } from "lucide-react"
+import { serverCalibration } from "@/features/remote-eye-tracking/server-calibration"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   EyeAppStyles,
@@ -729,7 +725,7 @@ export function RemoteEyeTrackingPage({
       return null
     }
     const measured = validationSamples.filter(
-      (sample) => predictRemoteGaze(calibration, sample.observation) !== null
+      (sample) => serverPoint(sample.observation) !== null
     )
     return {
       ...calibration,
@@ -743,46 +739,30 @@ export function RemoteEyeTrackingPage({
   const withinCheckedPose =
     checkedPoseSupport !== null &&
     poseSupported(checkedPoseSupport, observation?.pose ?? null, "validation")
-  const useService =
-    Boolean(preview()?.desktop) ||
-    (mode === "webcam" && Boolean(preview()?.ticket))
+  const [offsetX, offsetY] = offset
+  const displayCorrection = useMemo(
+    () => ({ alignment, offset: [offsetX, offsetY] as Point }),
+    [alignment, offsetX, offsetY]
+  )
   const server = useServerPoint(
-    useService ? activeCalibration : null,
-    samples,
+    activeCalibration,
     observation,
-    tracker.webcamTrackingEpoch
+    tracker.webcamTrackingEpoch,
+    displayCorrection
   )
   const serviceLabel = activeCalibration ? server.status : "Video stays local"
-  const liveSample = useService
-    ? (server.reading?.observation ?? null)
-    : observation
-  const livePrediction = useMemo(
-    () =>
-      !useService && activeCalibration
-        ? new WebcamPrediction(activeCalibration)
-        : null,
-    [activeCalibration, useService]
-  )
+  const liveSample = server.reading?.observation ?? null
+  const latestReading = useRef<RemoteObservation | null>(null)
+  useEffect(() => {
+    latestReading.current = liveSample
+  }, [liveSample])
   const cursorMotion = useMemo(
     () =>
       mode === "webcam" && liveSample ? webcamMotion(liveSample) : undefined,
     [mode, liveSample]
   )
-  const localMappedPoint = useMemo(
-    () =>
-      livePrediction?.predict(observation, tracker.webcamTrackingEpoch) ?? null,
-    [livePrediction, observation, tracker.webcamTrackingEpoch]
-  )
-  const mappedPoint = useService
-    ? (server.reading?.point ?? null)
-    : localMappedPoint
-  const calibratedPoint = remoteTrackingPoint(
-    mappedPoint,
-    alignment,
-    offset,
-    activeCalibration,
-    liveSample
-  )
+  const mappedPoint = server.reading?.point ?? null
+  const calibratedPoint = server.reading?.calibrated ?? null
   const projectedPoint = projectViewport(calibratedPoint, projection)
   const point =
     projection?.changed &&
@@ -797,10 +777,20 @@ export function RemoteEyeTrackingPage({
     [projection, offset]
   )
   useEffect(() => {
-    if (observation && recording.status === "recording") {
-      recordObservation(observation, point)
+    if (
+      recording.status === "recording" &&
+      (activeCalibration ? liveSample : observation)
+    ) {
+      recordObservation((activeCalibration ? liveSample : observation)!, point)
     }
-  }, [observation, point, recordObservation, recording.status])
+  }, [
+    activeCalibration,
+    liveSample,
+    observation,
+    point,
+    recordObservation,
+    recording.status,
+  ])
   function originalOffset(value: Point): Point {
     return projection
       ? [value[0] / projection.scale[0], value[1] / projection.scale[1]]
@@ -813,7 +803,7 @@ export function RemoteEyeTrackingPage({
       timestamp: observation.timestamp,
       point: projectViewport(
         remoteScreenPoint(
-          calibration && predictRemoteGaze(calibration, observation),
+          calibration && serverPoint(observation),
           alignment,
           offset,
           !!projection?.changed
@@ -872,14 +862,7 @@ export function RemoteEyeTrackingPage({
     mappedPoint,
     screenPoint: point,
   })
-  const beforeHeadCorrection =
-    activeCalibration &&
-    (!activeCalibration.motionFit ||
-      activeCalibration.motionFit.movingReadout ||
-      activeCalibration.headCorrection) &&
-    observation
-      ? predictRemoteGazeWithoutHeadCorrection(activeCalibration, observation)
-      : null
+  const beforeHeadCorrection = server.reading?.before ?? null
   const adjustedSinceValidation =
     validation !== null &&
     (viewChanged ||
@@ -1210,6 +1193,38 @@ export function RemoteEyeTrackingPage({
       setCapture("validate")
     }
   }
+  const movementRequest = useRef<AbortController | null>(null)
+  useEffect(() => {
+    if (capture) {
+      movementRequest.current?.abort()
+    }
+  }, [capture])
+  useEffect(() => () => movementRequest.current?.abort(), [activeCalibration])
+  function requestMovement<T>(
+    run: (signal: AbortSignal) => Promise<T>,
+    apply: (value: T) => void
+  ) {
+    movementRequest.current?.abort()
+    const controller = new AbortController()
+    movementRequest.current = controller
+    setNotice("Checking movement with GazeCore…")
+    void run(controller.signal).then(
+      (result) => {
+        if (controller.signal.aborted) {
+          return
+        }
+        apply(result)
+        setNotice("")
+      },
+      () => {
+        if (!controller.signal.aborted) {
+          setNotice(
+            "Movement service unavailable. Repeat the check when connected."
+          )
+        }
+      }
+    )
+  }
   function finishCapture(
     collected: CalibrationSample[],
     dimensions: RemotePreviewDimensions,
@@ -1222,10 +1237,9 @@ export function RemoteEyeTrackingPage({
       return
     }
     if (motionTest && calibration) {
-      const predictor = new WebcamPrediction(calibration)
       const project = (sample: RemoteObservation | null) =>
         remoteTrackingPoint(
-          predictor.predict(sample),
+          serverPoint(sample),
           alignment,
           offset,
           calibration,
@@ -1257,7 +1271,7 @@ export function RemoteEyeTrackingPage({
         project,
         webcam
       )
-      const turnGain =
+      const canFitTurn =
         calibration.mode === "webcam" &&
         calibration.inputKind === "base-point" &&
         calibration.targetCount === 5 &&
@@ -1266,18 +1280,33 @@ export function RemoteEyeTrackingPage({
         !alignment &&
         !projection?.changed &&
         captureStart.presenceEpoch === presenceEpoch
-          ? fitWebcamTurn(report, calibration.poseBounds)
-          : null
-      setBenchmark({
-        ...report,
-        alignment,
-        offset,
-        projection,
-        calibration,
-        turnGain,
-        presenceEpoch,
-      })
-      setNotice("")
+
+      const showReport = (turnGain: number | null) =>
+        setBenchmark({
+          ...report,
+          alignment,
+          offset,
+          projection,
+          calibration,
+          turnGain,
+          presenceEpoch,
+        })
+      showReport(null)
+      if (canFitTurn) {
+        requestMovement(
+          (signal) =>
+            serverCalibration.movement(
+              calibration.poseBounds,
+              attempts ?? [],
+              dimensions,
+              project,
+              signal
+            ),
+          showReport
+        )
+      } else {
+        setNotice("")
+      }
       return
     }
     if (
@@ -1303,32 +1332,37 @@ export function RemoteEyeTrackingPage({
     }
     if (capture === "movement-check" && calibration) {
       const readings = attempts ?? []
-      const result = scoreHeadMovementCheck(
-        movementAxis,
-        readings,
-        dimensions,
-        (obs) =>
-          remoteTrackingPoint(
-            predictRemoteGaze(calibration, obs),
-            alignment,
-            offset,
-            calibration,
-            obs,
-            projection
-          )
+      requestMovement(
+        (signal) =>
+          serverCalibration.movement(
+            movementAxis,
+            readings,
+            dimensions,
+            (obs) =>
+              remoteTrackingPoint(
+                serverPoint(obs),
+                alignment,
+                offset,
+                calibration,
+                obs,
+                projection
+              ),
+            signal
+          ),
+        (result) => {
+          setLastMovementCheck({
+            model: calibration,
+            presenceEpoch: captureStart.presenceEpoch,
+            report: {
+              ...result,
+              attempts: readings,
+              phaseOrder: HEAD_CHECK_PHASES.map((phase) => phase.name),
+              offset,
+              alignment,
+            },
+          })
+        }
       )
-      setLastMovementCheck({
-        model: calibration,
-        presenceEpoch: captureStart.presenceEpoch,
-        report: {
-          ...result,
-          attempts: readings,
-          phaseOrder: HEAD_CHECK_PHASES.map((phase) => phase.name),
-          offset,
-          alignment,
-        },
-      })
-      setNotice("")
       return
     }
     if ((capture === "area" || capture === "recenter") && calibration) {
@@ -1440,7 +1474,7 @@ export function RemoteEyeTrackingPage({
         timestamp: sample.observation.timestamp,
         targetId: sample.targetId,
         target: sample.target,
-        point: predictRemoteGaze(calibration, sample.observation),
+        point: serverPoint(sample.observation),
         reason: sample.observation.reason,
       }))
       const repaired = evaluatePersonalResidual(
@@ -1463,7 +1497,7 @@ export function RemoteEyeTrackingPage({
         targetId: sample.targetId,
         target: sample.target,
         point: remoteScreenPoint(
-          predictRemoteGaze(calibration, sample.observation),
+          serverPoint(sample.observation),
           alignment,
           offset
         ),
@@ -1478,13 +1512,15 @@ export function RemoteEyeTrackingPage({
         checked.metrics.jitterPixels === null
       ) {
         setValidation(
-          evaluateRemoteValidation(
+          evaluateCapturedPoints(
             calibration,
             attempts ?? collected,
             dimensions.width,
             dimensions.height,
             offset,
-            alignment
+            alignment,
+            undefined,
+            (sample) => serverPoint(sample.observation)
           )
         )
         setValidationOffset([...offset])
@@ -1524,14 +1560,15 @@ export function RemoteEyeTrackingPage({
       )
     } else if (calibration) {
       const readings = attempts ?? collected
-      const result = evaluateRemoteValidation(
+      const result = evaluateCapturedPoints(
         calibration,
         readings,
         dimensions.width,
         dimensions.height,
         offset,
         alignment,
-        projection
+        projection,
+        (sample) => serverPoint(sample.observation)
       )
       const targetCount = CHECK_TARGETS[capture ?? "validate"]?.length ?? 5
       const attempt = areaHistory.at(-1)
@@ -1542,14 +1579,15 @@ export function RemoteEyeTrackingPage({
         attempt.after.alignment === alignment &&
         attempt.after.offset.every((v, i) => v === offset[i])
       ) {
-        const prior = evaluateRemoteValidation(
+        const prior = evaluateCapturedPoints(
           calibration,
           readings,
           dimensions.width,
           dimensions.height,
           attempt.before.offset,
           attempt.before.alignment,
-          projection
+          projection,
+          (sample) => serverPoint(sample.observation)
         )
         if (
           prior &&
@@ -1881,22 +1919,25 @@ export function RemoteEyeTrackingPage({
       {!native && bubbleSettings}
     </>
   )
+  const savedData = account && (
+    <LocalData
+      accountId={account.id}
+      onRemove={profiles.removeMany}
+      disabled={profiles.disabled || recording.status === "recording"}
+    />
+  )
   const resumeLabel =
     native && !pendingVerification ? "Live preview" : "Resume results"
-  const localMaxAge = mode === "ir" ? GAZE_BUBBLE_MAX_AGE_MS : undefined
-  let waiting = "Waiting for fresh eye tracking"
-  if (useService) {
-    waiting = server.reading
-      ? "No gaze estimate · face the camera"
-      : "Waiting for a live prediction"
-    if (!observation) {
-      waiting = "Waiting for a camera frame"
-    }
+  let waiting = server.reading
+    ? "No gaze estimate · face the camera"
+    : "Waiting for a live prediction"
+  if (!observation) {
+    waiting = "Waiting for a camera frame"
   }
   let pausedGazeLabel = fiveDotSetup
     ? (observationStatus(observation?.reason) ?? waiting)
     : "Paused"
-  if (useService && server.status !== "Connected") {
+  if (server.status !== "Connected") {
     pausedGazeLabel = server.status
   }
   const referenceTracking =
@@ -1966,17 +2007,11 @@ export function RemoteEyeTrackingPage({
         </div>
         <div className={`remote-header-tools ${RemoteHeaderToolsStyles}`}>
           <Hint
-            label={
-              useService
-                ? "Video stays local. Measurements go to the tracking service."
-                : "On-device processing"
-            }
+            label="Video stays local. Measurements go to the tracking service."
             className="max-sm:hidden!"
           >
             <ShieldCheck size={18} />
-            <span className="text-[13px] max-sm:hidden">
-              {useService ? serviceLabel : "On this device"}
-            </span>
+            <span className="text-[13px] max-sm:hidden">{serviceLabel}</span>
           </Hint>
           <IconButton
             label={theme === "dark" ? "Switch to Latte" : "Switch to Espresso"}
@@ -1986,15 +2021,7 @@ export function RemoteEyeTrackingPage({
           {controls?.(
             <>
               {bubbleSettings}
-              {account && (
-                <LocalData
-                  accountId={account.id}
-                  onRemove={profiles.removeMany}
-                  disabled={
-                    profiles.disabled || recording.status === "recording"
-                  }
-                />
-              )}
+              {savedData}
             </>
           )}
           <SetupHelp preparation={selected?.preparation} />
@@ -2086,6 +2113,7 @@ export function RemoteEyeTrackingPage({
                 fallbackWidth={screenGeometry.width || 640}
                 fallbackHeight={screenGeometry.height || 480}
               />
+              {!native && savedData}
             </div>
           </div>
         )}
@@ -3297,7 +3325,7 @@ export function RemoteEyeTrackingPage({
       {capture && !adaptiveCapture && ready && !replaying && (
         <RemoteCalibrationOverlay
           key={capture}
-          latest={latest}
+          latest={latestReading}
           captureViewport={fiveDotSetup ? undefined : viewport}
           targets={
             capture === "gaze-shifts" ? shiftTargets : CHECK_TARGETS[capture]
@@ -3357,11 +3385,7 @@ export function RemoteEyeTrackingPage({
           key={tracker.webcamTrackingEpoch}
           sample={liveSample}
           point={point}
-          maxAge={
-            useService
-              ? livePreviewLifetime(liveSample?.timing?.endToEndMs)
-              : GAZE_BUBBLE_MAX_AGE_MS
-          }
+          maxAge={livePreviewLifetime(liveSample?.timing?.endToEndMs)}
           onClose={() => setExperienceOpen(false)}
         />
       )}
@@ -3379,11 +3403,7 @@ export function RemoteEyeTrackingPage({
           stabilize={false}
           profile={fiveDotSetup ? "remote-webcam" : "remote-stable"}
           motion={recenterFixation ? undefined : cursorMotion}
-          maxAgeMs={
-            useService
-              ? livePreviewLifetime(liveSample?.timing?.endToEndMs)
-              : localMaxAge
-          }
+          maxAgeMs={livePreviewLifetime(liveSample?.timing?.endToEndMs)}
           point={recenterFixation?.point ?? point}
           timestamp={
             recenterFixation?.timestamp ?? liveSample?.timestamp ?? null

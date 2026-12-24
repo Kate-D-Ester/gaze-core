@@ -1,14 +1,14 @@
 import {
   createAdaptiveCalibration,
   finishAdaptiveCapture,
-} from "../../frontend/apps/web/src/features/remote-eye-tracking/adaptive-calibration";
+} from "../src/tracking/algorithm/adaptive-calibration";
 import { execFileSync } from "node:child_process";
 import { TrackingEngine } from "../src/tracking/engine";
 import {
   measurement,
   training,
 } from "../../frontend/apps/web/src/features/remote-eye-tracking/preview";
-import { WebcamPrediction } from "../../frontend/apps/web/src/features/remote-eye-tracking/calibration";
+import { WebcamPrediction } from "../src/tracking/algorithm/calibration";
 
 const total = {
   archives: 0,

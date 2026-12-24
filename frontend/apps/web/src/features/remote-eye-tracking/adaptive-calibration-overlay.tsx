@@ -5,7 +5,6 @@ import {
   adaptiveCalibrationTargets,
   createAdaptiveCalibration,
   createHeadCalibration,
-  finishAdaptiveCapture,
   retryAdaptiveCalibration,
   REMOTE_HEAD_HOLD,
 } from "./adaptive-calibration"
@@ -20,9 +19,8 @@ import {
 import type { AdaptiveCalibrationState } from "./adaptive-calibration.types"
 import type {
   AdaptiveCalibrationOverlayProps,
-  HeadFitOverlayProps,
-  HeadFitRequest,
-  HeadFitResponse,
+  CalibrationFitProps,
+  CalibrationRequest,
 } from "./adaptive-calibration-overlay.types"
 import type { TargetCollectorOptions } from "./sample-collector.types"
 import type { RemoteCalibrationOverlayProps } from "./calibration-overlay.types"
@@ -37,8 +35,12 @@ import {
   screenCalibrationIntroduction,
 } from "../tracking-calibration/screen-calibration-protocol"
 
-/** This worker owns only the fit. The camera worker continues to report presence. */
-function HeadFitOverlay({ request, onFinish, onCancel }: HeadFitOverlayProps) {
+import { serverCalibration } from "./server-calibration"
+function CalibrationFitOverlay({
+  request,
+  onFinish,
+  onCancel,
+}: CalibrationFitProps) {
   const [issue, setIssue] = useState("")
   const finish = useRef(onFinish)
   const stop = useRef<() => void>(() => {})
@@ -48,16 +50,12 @@ function HeadFitOverlay({ request, onFinish, onCancel }: HeadFitOverlayProps) {
   }, [onFinish])
   useLayoutEffect(() => {
     dialog.current?.querySelector("button")?.focus()
-    let worker: Worker | undefined
+    const controller = new AbortController()
     let active = true
     function close() {
       active = false
       window.removeEventListener("resize", checkViewport)
-      if (worker) {
-        worker.onmessage = worker.onerror = worker.onmessageerror = null
-        worker.terminate()
-        worker = undefined
-      }
+      controller.abort()
     }
     function fail(message: string) {
       if (!active) {
@@ -80,43 +78,19 @@ function HeadFitOverlay({ request, onFinish, onCancel }: HeadFitOverlayProps) {
       return close
     }
     window.addEventListener("resize", checkViewport)
-    const fittingFailed = () =>
-      fail("Head compensation could not be fitted. Cancel and retry.")
-    try {
-      worker = new Worker(new URL("./remote.worker.ts", import.meta.url), {
-        type: "module",
-        name: "gazecore-head-fit",
-      })
-      worker.onerror = worker.onmessageerror = fittingFailed
-      worker.onmessage = ({ data }: MessageEvent<HeadFitResponse>) => {
+    void serverCalibration.fit(request, controller.signal).then(
+      (next) => {
         if (!active || !checkViewport()) {
           return
         }
-        if (data.type !== "head-fit-result") {
-          fittingFailed()
-          return
-        }
-        const model = data.result.model ?? request.state.candidate
-        if (!model) {
-          fittingFailed()
-          return
-        }
         close()
-        finish.current({
-          ...request.state,
-          phase: "complete",
-          result: {
-            ...data.result,
-            model,
-            samples: request.state.training,
-            headSamples: request.attempts,
-          },
-        })
-      }
-      worker.postMessage(request)
-    } catch {
-      fittingFailed()
-    }
+        finish.current(next)
+      },
+      () =>
+        fail(
+          "Could not complete server calibration. Check your connection, cancel and retry."
+        )
+    )
     return close
   }, [request])
   function cancel() {
@@ -144,7 +118,10 @@ function HeadFitOverlay({ request, onFinish, onCancel }: HeadFitOverlayProps) {
         <IconButton label="Cancel capture" icon={X} onClick={cancel} />
       </div>
       <div className={EyeCalibrationWelcomeStyles} role="status">
-        {issue || "Fitting head compensation…"}
+        {issue ||
+          (request.state.phase === "head"
+            ? "Fitting head compensation…"
+            : "Calibrating with GazeCore…")}
       </div>
     </div>
   )
@@ -174,7 +151,7 @@ export function AdaptiveCalibrationOverlay({
   }
   const [state, setState] = useState(initialState)
   const [stageId, setStageId] = useState(0)
-  const [headFit, setHeadFit] = useState<HeadFitRequest | null>(null)
+  const [fitRequest, setFitRequest] = useState<CalibrationRequest | null>(null)
   const targets = useMemo(() => adaptiveCalibrationTargets(state), [state])
   const fixationGuide = useMemo(
     () => new RemoteFixationGuide(mode, state.training),
@@ -189,6 +166,7 @@ export function AdaptiveCalibrationOverlay({
     if (completed.current) {
       return
     }
+    setFitRequest(null)
     if (next.result) {
       completed.current = true
       onComplete(next.result)
@@ -203,19 +181,7 @@ export function AdaptiveCalibrationOverlay({
     attempts
   ) => {
     setCaptureViewport((current) => current ?? viewport)
-    if (state.phase === "head" && mode === "webcam" && samples.length) {
-      setHeadFit({
-        type: "fit-head",
-        state,
-        samples,
-        viewport,
-        attempts: attempts ?? samples,
-      })
-      return
-    }
-    applyCaptureResult(
-      finishAdaptiveCapture(state, samples, viewport, attempts)
-    )
+    setFitRequest({ state, samples, viewport, attempts: attempts ?? samples })
   }
   let label = "Setup"
   let instruction = ""
@@ -287,10 +253,10 @@ export function AdaptiveCalibrationOverlay({
     return SCREEN_FIXATION_HOLD
   }, [mode, state.phase])
   const capturePhase = state.phase === "head" ? "head" : "calibration"
-  if (headFit) {
+  if (fitRequest) {
     return (
-      <HeadFitOverlay
-        request={headFit}
+      <CalibrationFitOverlay
+        request={fitRequest}
         onFinish={applyCaptureResult}
         onCancel={onCancel}
       />

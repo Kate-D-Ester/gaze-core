@@ -3,14 +3,14 @@ import {
   createAdaptiveCalibration,
   finishAdaptiveCapture,
   PERSONAL_TARGETS,
-} from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
-import { predictRemoteGaze } from "../../apps/web/src/features/remote-eye-tracking/calibration"
+} from "../../../backend/src/tracking/algorithm/adaptive-calibration"
+import { predictRemoteGaze } from "../../../backend/src/tracking/algorithm/calibration"
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
 import {
   readCalibrationProfiles,
   saveCalibrationProfile,
 } from "../../apps/web/src/features/tracking-calibration/calibration-profiles"
-import { fitPersonalizedCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration"
+import { fitPersonalizedCalibration } from "../../../backend/src/tracking/algorithm/calibration"
 import type {
   CalibrationSample,
   Point,

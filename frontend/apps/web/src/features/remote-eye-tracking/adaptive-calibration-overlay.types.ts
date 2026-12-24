@@ -10,28 +10,17 @@ import type {
 } from "./calibration-overlay.types"
 import type {
   CalibrationSample,
-  RemoteCalibration,
   RemoteMode,
   RemoteObservation,
 } from "./remote-eye-tracking.types"
-export type HeadFitRequest = {
-  type: "fit-head"
+export type CalibrationRequest = {
   state: AdaptiveCalibrationState
   samples: CalibrationSample[]
   viewport: CaptureViewport
   attempts: CalibrationSample[]
 }
-export type HeadFitResponse =
-  | {
-      type: "head-fit-result"
-      result: Omit<
-        AdaptiveCalibrationResult,
-        "samples" | "headSamples" | "model"
-      > & { model: RemoteCalibration | null }
-    }
-  | { type: "head-fit-error" }
-export type HeadFitOverlayProps = {
-  request: HeadFitRequest
+export type CalibrationFitProps = {
+  request: CalibrationRequest
   onFinish: (state: AdaptiveCalibrationState) => void
   onCancel: () => void
 }

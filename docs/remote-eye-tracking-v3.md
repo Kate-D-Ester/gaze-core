@@ -20,6 +20,14 @@
 
 **Privacy:** Session video is opt-in, silent and local. Download before closing or reloading the tab. Background interruptions can leave gaps. Discarding the temporary copy does not delete downloaded files or saved profiles. Treat exports as sensitive.
 
+## Remote processing boundary
+
+The web and desktop clients capture video and extract numerical face, eye, iris, appearance and pose measurements locally. They send those measurements and calibration targets over an authenticated WebSocket at `/api/tracking/stream`. The tracking service fits the profile, computes movement corrections and predicts each live point. Saved profiles include fitted parameters and can be restored on a new connection. Video, pixel crops and recordings stay on the device.
+
+The display uses server points for the bubble, accuracy checks and the web-only **Results → Live → 3D Bulb** view. Local rendering handles viewport scaling, visual smoothing and head parallax. With no fresh server reading, the tracker clears live gaze and reconnects. There is no offline gaze predictor. Screen and scene tracking keep their existing on-device pipelines.
+
+For deployment, check that the API health response contains `trackingProtocol: 2` before testing the new clients. The server also accepts the earlier desktop fit request during rollout.
+
 ## Eye shifts while turned
 
 In Results, choose **Eye shifts while turned**. You can use the current calibration. Choose **Record video & start** for a local video or run without video. If a session is already recording, continue with it. Keep the tab visible and the window size fixed.

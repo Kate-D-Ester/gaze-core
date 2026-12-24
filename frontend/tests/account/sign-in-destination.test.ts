@@ -4,7 +4,7 @@ import {
   signInPath,
 } from "../../apps/web/src/lib/sign-in-destination"
 
-test("sign-in only preserves tracker paths and the server processing choice", () => {
+test("sign-in only preserves tracker paths and discards processing options", () => {
   for (const value of [
     "//invalid.example",
     "https://invalid.example",
@@ -18,7 +18,5 @@ test("sign-in only preserves tracker paths and the server processing choice", ()
       "https://example.test/trial/remote-eye-tracking?processing=server&token=private"
     )
   )
-  expect(decodeURIComponent(path)).toBe(
-    "/auth?next=/trial/remote-eye-tracking?processing=server"
-  )
+  expect(decodeURIComponent(path)).toBe("/auth?next=/trial/remote-eye-tracking")
 })

@@ -3,18 +3,18 @@ import {
   createAdaptiveCalibration,
   createHeadCalibration,
   finishAdaptiveCapture,
-} from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
+} from "../../../backend/src/tracking/algorithm/adaptive-calibration"
 import {
   CALIBRATION_TARGETS,
   fitPersonalizedCalibration,
   predictRemoteGaze,
-} from "../../apps/web/src/features/remote-eye-tracking/calibration"
+} from "../../../backend/src/tracking/algorithm/calibration"
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
 import {
   collectRemoteHeadHold,
   REMOTE_HEAD_TARGETS,
-} from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
-import { fitJointRemoteMotion } from "../../apps/web/src/features/remote-eye-tracking/joint-motion-calibration"
+} from "../../../backend/src/tracking/algorithm/head-motion-calibration"
+import { fitJointRemoteMotion } from "../../../backend/src/tracking/algorithm/joint-motion-calibration"
 import {
   IR_PERSPECTIVE_MIN_SCALES,
   irPerspectiveFeatures,
@@ -23,7 +23,7 @@ import {
   fitIrSphereModel,
   buildIrRigidFrame,
   projectIrEyeSpheres,
-} from "../../apps/web/src/features/remote-eye-tracking/ir-perspective"
+} from "../../../backend/src/tracking/algorithm/ir-perspective"
 import type {
   IrRigidFrame,
   IrSphereModel,

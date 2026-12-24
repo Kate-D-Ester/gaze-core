@@ -1,20 +1,20 @@
 import { expect, test } from "bun:test"
-import { webcamGeometryPoint } from "../../apps/web/src/features/remote-eye-tracking/face-perspective"
-import * as adaptiveFlow from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
-import { REMOTE_HEAD_TARGETS } from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
-import { fitBasePointCalibration } from "../../apps/web/src/features/remote-eye-tracking/base-point-calibration"
+import { webcamGeometryPoint } from "../../../backend/src/tracking/algorithm/face-perspective"
+import * as adaptiveFlow from "../../../backend/src/tracking/algorithm/adaptive-calibration"
+import { REMOTE_HEAD_TARGETS } from "../../../backend/src/tracking/algorithm/head-motion-calibration"
+import { fitBasePointCalibration } from "../../../backend/src/tracking/algorithm/base-point-calibration"
 import {
   adaptiveCalibrationTargets,
   createAdaptiveCalibration,
   createHeadCalibration,
   finishAdaptiveCapture,
-} from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
+} from "../../../backend/src/tracking/algorithm/adaptive-calibration"
 import {
   CALIBRATION_TARGETS,
   poseSupported,
   predictRemoteGaze,
   WebcamPrediction,
-} from "../../apps/web/src/features/remote-eye-tracking/calibration"
+} from "../../../backend/src/tracking/algorithm/calibration"
 import type {
   CalibrationSample,
   Point,

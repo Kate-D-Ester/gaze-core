@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
-import * as calibration from "../../apps/web/src/features/remote-eye-tracking/calibration-comparison"
+import * as calibration from "../../../backend/src/tracking/algorithm/calibration-comparison"
 import {
   CALIBRATION_TARGETS,
   VALIDATION_TARGETS,
   fitPersonalizedCalibration,
   predictRemoteGaze,
-} from "../../apps/web/src/features/remote-eye-tracking/calibration"
+} from "../../../backend/src/tracking/algorithm/calibration"
 import type {
   CalibrationSample,
   Point,

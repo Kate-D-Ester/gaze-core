@@ -11,9 +11,7 @@ test("dashboard and every tracking workspace require sign-in", async () => {
   expect(response.status).toBe(307)
   const target = new URL(response.headers.get("location")!)
   expect(target.pathname).toBe("/auth")
-  expect(target.searchParams.get("next")).toBe(
-    "/trial/remote-eye-tracking?processing=server"
-  )
+  expect(target.searchParams.get("next")).toBe("/trial/remote-eye-tracking")
   expect(response.headers.get("cache-control")).toContain("no-store")
 })
 

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { fitBasePointCalibration } from "../../apps/web/src/features/remote-eye-tracking/base-point-calibration"
-import { predictBasePointCandidate } from "../../apps/web/src/features/remote-eye-tracking/base-point-input"
+import { fitBasePointCalibration } from "../../../backend/src/tracking/algorithm/base-point-calibration"
+import { predictBasePointCandidate } from "../../../backend/src/tracking/algorithm/base-point-input"
 import type {
   CalibrationSample,
   Point,

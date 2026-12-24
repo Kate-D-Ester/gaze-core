@@ -1,10 +1,5 @@
-import { predictBasePointSpatial } from "./base-point-spatial"
 import { RGB_BASE_MODEL_VERSION } from "./rgb-model-version"
-import type {
-  Point,
-  RemoteCalibration,
-  RemoteObservation,
-} from "./remote-eye-tracking.types"
+import type { RemoteObservation } from "./remote-eye-tracking.types"
 
 export function hasRgbBasePoint(observation: RemoteObservation): boolean {
   const pose = observation.pose
@@ -25,22 +20,4 @@ export function hasRgbBasePoint(observation: RemoteObservation): boolean {
       (value) => typeof value === "number" && Number.isFinite(value)
     )
   )
-}
-
-/** Predict valid eye readings; measured pose coverage is reported separately from availability. */
-export function predictBasePointCandidate(
-  model: RemoteCalibration,
-  observation: RemoteObservation
-): Point | null {
-  const featureVersion =
-    observation.featureVersion ?? `legacy-${observation.feature?.length ?? 0}`
-  if (
-    model.inputKind !== "base-point" ||
-    model.featureVersion !== featureVersion ||
-    model.baseModelVersion !== observation.baseModelVersion ||
-    !hasRgbBasePoint(observation)
-  ) {
-    return null
-  }
-  return predictBasePointSpatial(model, observation.basePoint!)
 }

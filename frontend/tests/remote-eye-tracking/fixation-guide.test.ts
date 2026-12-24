@@ -4,11 +4,11 @@ import { TargetCollector } from "../../apps/web/src/features/remote-eye-tracking
 import {
   createAdaptiveCalibration,
   finishAdaptiveCapture,
-} from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
+} from "../../../backend/src/tracking/algorithm/adaptive-calibration"
 import {
   CALIBRATION_TARGETS,
   predictRemoteGaze,
-} from "../../apps/web/src/features/remote-eye-tracking/calibration"
+} from "../../../backend/src/tracking/algorithm/calibration"
 import type { EyeMovementVector } from "../../apps/web/src/features/remote-eye-tracking/tracking-vectors.types"
 import type {
   RemoteObservation,

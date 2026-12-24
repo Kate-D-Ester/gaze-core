@@ -6,7 +6,6 @@ import {
 } from "../../apps/web/src/features/remote-eye-tracking/preview"
 import { useServerPoint } from "../../apps/web/src/features/remote-eye-tracking/use-server-point"
 import type {
-  CalibrationSample,
   RemoteCalibration,
   RemoteObservation,
 } from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
@@ -22,7 +21,6 @@ test("desktop publishes only server responses and clears output on disconnect", 
   const original = globalThis.WebSocket
   const outputs: PreviewOutput[] = []
   const requests: string[] = []
-  const samples: CalibrationSample[] = []
   const model = { mode: "webcam" } as RemoteCalibration
   const root = createRoot(document.createElement("div"))
   let socket: Connection
@@ -52,7 +50,7 @@ test("desktop publishes only server responses and clears output on disconnect", 
     basePoint: [0.99, 0.99],
   } as RemoteObservation
   function Tracker({ epoch }: { epoch: number }) {
-    const { reading } = useServerPoint(model, samples, observation, epoch)
+    const { reading } = useServerPoint(model, observation, epoch)
     usePreviewOutput(
       !!reading,
       true,

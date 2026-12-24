@@ -11,6 +11,7 @@ test("auth session and health endpoints remain available", async () => {
 
   expect(healthResponse.status).toBe(200)
   expect(health.status).toBe("healthy")
+  expect(health.trackingProtocol).toBe(2)
 
   const authResponse = await app.handle(
     new Request("http://localhost/api/auth/get-session")

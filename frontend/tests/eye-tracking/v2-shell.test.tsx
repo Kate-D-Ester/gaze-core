@@ -318,6 +318,12 @@ test("dashboard uses one setup card and a workspace menu", async () => {
     "/trial/screen-eye-tracking",
     "/trial/scene-camera-eye-tracking",
   ])
-  expect(host.textContent).toContain("Local data")
+  expect(host.textContent).not.toContain("Local data")
+  expect(host.textContent).not.toContain("Use server processing")
+  expect(
+    [
+      ...host.querySelectorAll('section[aria-labelledby="setup-heading"] a'),
+    ].map((a) => a.getAttribute("href"))
+  ).toEqual(paths)
   expect(host.textContent).toContain("API keys")
 })

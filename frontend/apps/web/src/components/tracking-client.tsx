@@ -49,13 +49,12 @@ export function TrackingClient({ mode }: TrackingClientProps) {
     )
   }
   const account = { id: user.id, label: user.email }
-  const server =
-    new URLSearchParams(window.location.search).get("processing") === "server"
   const endpoint = getBackendBaseUrl()
   configurePreview({
     desktop: false,
     account,
-    ...(server && { endpoint, ticket: () => trackingTicket(endpoint) }),
+    endpoint,
+    ticket: () => trackingTicket(endpoint),
   })
   return <RemoteEyeTracking key={user.id} experience={bulbExperience} />
 }

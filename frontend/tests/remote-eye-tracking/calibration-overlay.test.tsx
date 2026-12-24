@@ -1,11 +1,12 @@
+import { serverCalibration } from "../../apps/web/src/features/remote-eye-tracking/server-calibration"
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "../../apps/web/node_modules/@happy-dom/global-registrator"
 import { act, createElement, Profiler } from "../../apps/web/node_modules/react"
 import { createRoot } from "../../apps/web/node_modules/react-dom/client"
 import { RemoteCalibrationOverlay } from "../../apps/web/src/features/remote-eye-tracking/calibration-overlay"
 import { AdaptiveCalibrationOverlay } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration-overlay"
-import { finishAdaptiveCapture } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
-import type { HeadFitRequest } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration-overlay.types"
+import { finishAdaptiveCapture } from "../../../backend/src/tracking/algorithm/adaptive-calibration"
+import type { CalibrationRequest } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration-overlay.types"
 import type { AdaptiveCalibrationOverlayProps } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration-overlay.types"
 import type { RemoteObservation } from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
 import type {
@@ -26,11 +27,11 @@ const host = document.createElement("div")
 let root: ReturnType<typeof createRoot>
 let restoreClock = () => {}
 let deliverFit: (reply: () => void) => void
-let lastFitRequest: HeadFitRequest | null = null
+let lastFitRequest: CalibrationRequest | null = null
 let declineFit = false
 let failFit: () => void
 const closeFit = mock(() => {})
-let restoreWorker: () => void
+let restoreService: () => void
 
 function recordTargets() {
   // Happy DOM has no layout engine. Give the actual rendered dot a measurable
@@ -50,43 +51,35 @@ function recordTargets() {
 }
 
 beforeEach(() => {
-  const originalWorker = globalThis.Worker
   lastFitRequest = null
   declineFit = false
   deliverFit = (reply) => queueMicrotask(reply)
   closeFit.mockClear()
-  globalThis.Worker = class {
-    onmessage: ((event: MessageEvent) => void) | null = null
-    terminate = closeFit
-    postMessage(request: HeadFitRequest) {
-      lastFitRequest = request
-      const listener = this.onmessage
-      failFit = () =>
-        listener?.({ data: { type: "head-fit-error" } } as MessageEvent)
-      const { state, samples, viewport, attempts } = structuredClone(request)
-      deliverFit(() => {
-        const next = finishAdaptiveCapture(
-          state,
-          declineFit ? [] : samples,
-          viewport,
-          attempts
+  const fitting = spyOn(serverCalibration, "fit").mockImplementation(
+    (request, signal) => {
+      const { state, samples, viewport, attempts } = request
+      if (state.phase !== "head" || state.mode !== "webcam")
+        return Promise.resolve(
+          finishAdaptiveCapture(state, samples, viewport, attempts)
         )
-        const result = next.result!
-        listener?.({
-          data: {
-            type: "head-fit-result",
-            result: {
-              ...result,
-              model: result.headCorrectionUpdated ? result.model : null,
-            },
-          },
-        } as MessageEvent)
+      lastFitRequest = request
+      signal.addEventListener("abort", () => closeFit(), { once: true })
+      return new Promise((resolve, reject) => {
+        failFit = () => reject(Error("Service unavailable"))
+        deliverFit(() =>
+          resolve(
+            finishAdaptiveCapture(
+              state,
+              declineFit ? [] : samples,
+              viewport,
+              attempts
+            )
+          )
+        )
       })
     }
-  } as unknown as typeof Worker
-  restoreWorker = () => {
-    globalThis.Worker = originalWorker
-  }
+  )
+  restoreService = () => fitting.mockRestore()
   now = 0
   frames.clear()
   latest.current = null
@@ -118,7 +111,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   restoreClock()
-  restoreWorker()
+  restoreService()
 })
 
 async function render(props: Partial<RemoteCalibrationOverlayProps> = {}) {
@@ -897,7 +890,7 @@ test.each([
   "cancel",
   "resize",
   "unmount",
-  "worker-error",
+  "service-error",
   "completed",
   "unchanged",
 ] as const)(
@@ -947,10 +940,10 @@ test.each([
         expect(host.textContent).toContain("Viewport changed")
       } else if (action === "unmount") {
         await act(() => root.render(null))
-      } else if (action === "worker-error") {
+      } else if (action === "service-error") {
         await act(() => failFit())
         expect(host.textContent).toContain(
-          "Head compensation could not be fitted"
+          "Could not complete server calibration"
         )
       } else {
         await renderUnified(nextAccepted, true)
@@ -1347,7 +1340,7 @@ test("screen and remote setup sample near the perimeter instead of leaving a lar
   const screen =
     await import("../../apps/web/src/features/eye-tracking/calibration")
   const remote =
-    await import("../../apps/web/src/features/remote-eye-tracking/calibration")
+    await import("../../../backend/src/tracking/algorithm/calibration")
   for (const targets of [
     screen.CALIBRATION_TARGETS,
     remote.CALIBRATION_TARGETS,

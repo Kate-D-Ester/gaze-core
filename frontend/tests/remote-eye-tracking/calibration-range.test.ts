@@ -2,15 +2,15 @@ import { expect, test } from "bun:test"
 import {
   createAdaptiveCalibration,
   finishAdaptiveCapture,
-} from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
+} from "../../../backend/src/tracking/algorithm/adaptive-calibration"
 import {
   CALIBRATION_TARGETS,
   fitRemoteCalibration,
   predictRemoteGaze,
-} from "../../apps/web/src/features/remote-eye-tracking/calibration"
-import { scoreCalibrationCandidate } from "../../apps/web/src/features/remote-eye-tracking/calibration-comparison"
+} from "../../../backend/src/tracking/algorithm/calibration"
+import { scoreCalibrationCandidate } from "../../../backend/src/tracking/algorithm/calibration-comparison"
 import { isRemoteCalibration } from "../../apps/web/src/features/remote-eye-tracking/calibration-profile-adapter"
-import { fitBasePointCalibration } from "../../apps/web/src/features/remote-eye-tracking/base-point-calibration"
+import { fitBasePointCalibration } from "../../../backend/src/tracking/algorithm/base-point-calibration"
 import { buildIrFaceFeatures } from "../../apps/web/src/features/remote-eye-tracking/ir-face-features"
 import {
   buildRgbFeatures,

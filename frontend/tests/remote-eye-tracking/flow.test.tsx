@@ -1,3 +1,10 @@
+import { serverCalibration } from "../../apps/web/src/features/remote-eye-tracking/server-calibration"
+import * as live from "../../apps/web/src/features/remote-eye-tracking/use-server-point"
+import {
+  remoteTrackingPoint,
+  WebcamPrediction,
+  predictRemoteGazeWithoutHeadCorrection,
+} from "../../../backend/src/tracking/algorithm/calibration"
 import { expect, spyOn, test } from "bun:test"
 import {
   buildRgbFeatures,
@@ -6,9 +13,13 @@ import {
 import {
   finishAdaptiveCapture,
   REMOTE_HEAD_HOLD,
-} from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration"
-import type { HeadFitRequest } from "../../apps/web/src/features/remote-eye-tracking/adaptive-calibration-overlay.types"
-import { REMOTE_HEAD_TARGETS } from "../../apps/web/src/features/remote-eye-tracking/head-motion-calibration"
+} from "../../../backend/src/tracking/algorithm/adaptive-calibration"
+import {
+  REMOTE_HEAD_TARGETS,
+  scoreHeadMovementCheck,
+  scoreFreeMotion,
+  fitWebcamTurn,
+} from "../../../backend/src/tracking/algorithm/head-motion-calibration"
 import {
   SCREEN_CAPTURE_SETTLE_MS,
   SCREEN_TARGET_POP_MS,
@@ -29,7 +40,8 @@ import type {
 } from "../../apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types"
 if (typeof document === "undefined") GlobalRegistrator.register()
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-const { act, createElement } = await import("../../apps/web/node_modules/react")
+const React = await import("../../apps/web/node_modules/react")
+const { act, createElement } = React
 const { createRoot } =
   await import("../../apps/web/node_modules/react-dom/client")
 const { bulbExperience } =
@@ -145,6 +157,63 @@ test.each([
           : cameraId === "fixture-webcam-recording"
             ? "webcam"
             : null
+    // Deterministic test double for the authenticated service. Production clients
+    // never import the reference predictor or fit a model.
+    const fit = spyOn(serverCalibration, "fit").mockImplementation(
+      async ({ state, samples, viewport, attempts }) =>
+        finishAdaptiveCapture(state, samples, viewport, attempts)
+    )
+    const movement = spyOn(serverCalibration, "movement").mockImplementation(
+      async (task, readings, viewport, project) =>
+        typeof task === "string"
+          ? scoreHeadMovementCheck(task, readings, viewport, project)
+          : fitWebcamTurn(
+              scoreFreeMotion(readings, viewport, (o) =>
+                o ? project(o) : null
+              ),
+              task
+            )
+    )
+    const connection = spyOn(live, "useServerPoint").mockImplementation(
+      (model, observation, epoch, display) => {
+        const predictor = React.useMemo(
+          () => model && new WebcamPrediction(model),
+          [model]
+        )
+        return React.useMemo(() => {
+          const point = predictor?.predict(observation, epoch) ?? null
+          return {
+            status: "Connected",
+            reading:
+              model && observation
+                ? {
+                    model,
+                    epoch,
+                    point,
+                    display,
+                    calibrated: display
+                      ? remoteTrackingPoint(
+                          point,
+                          display.alignment,
+                          display.offset,
+                          model,
+                          observation
+                        )
+                      : point,
+                    observation: Object.assign(
+                      { ...observation },
+                      { servicePoint: point }
+                    ),
+                    before: predictRemoteGazeWithoutHeadCorrection(
+                      model,
+                      observation
+                    ),
+                  }
+                : null,
+          }
+        }, [model, predictor, observation, epoch, display])
+      }
+    )
     const recorder = captureBoundary()
     const originalBounds = HTMLElement.prototype.getBoundingClientRect
     const targetBounds = recordingMode
@@ -517,28 +586,7 @@ test.each([
       class TestWorker {
         onmessage: ((event: MessageEvent) => void) | null = null
         onerror = null
-        postMessage(request: RemoteRequest | HeadFitRequest) {
-          if (request.type === "fit-head") {
-            const { state, samples, viewport, attempts } = request
-            queueMicrotask(() => {
-              const { result } = finishAdaptiveCapture(
-                state,
-                samples,
-                viewport,
-                attempts
-              )
-              this.onmessage?.({
-                data: {
-                  type: "head-fit-result",
-                  result: {
-                    ...result!,
-                    model: result!.headCorrectionUpdated ? result!.model : null,
-                  },
-                },
-              } as MessageEvent)
-            })
-            return
-          }
+        postMessage(request: RemoteRequest) {
           queueMicrotask(() =>
             this.onmessage?.({
               data:
@@ -2068,6 +2116,9 @@ test.each([
     } finally {
       await act(async () => root.unmount())
       targetBounds?.mockRestore()
+      movement.mockRestore()
+      fit.mockRestore()
+      connection.mockRestore()
       recorder.restore()
       host.remove()
       performance.now = originalNow

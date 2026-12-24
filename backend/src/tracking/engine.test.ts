@@ -4,8 +4,8 @@ import { trackingRoutes } from "./routes";
 import {
   createAdaptiveCalibration,
   finishAdaptiveCapture,
-} from "../../../frontend/apps/web/src/features/remote-eye-tracking/adaptive-calibration";
-import { WebcamPrediction } from "../../../frontend/apps/web/src/features/remote-eye-tracking/calibration";
+} from "./algorithm/adaptive-calibration";
+import { WebcamPrediction } from "./algorithm/calibration";
 import {
   measurement,
   training,
@@ -249,4 +249,108 @@ test("sharing authorization limits keys to the verified account and the current 
   } finally {
     await app.stop(true);
   }
+});
+
+test("new clients calibrate on a ticketed socket and receive server-adjusted coordinates", async () => {
+  const { configurePreview, trackingTicket } =
+    await import("../../../frontend/apps/web/src/features/remote-eye-tracking/preview");
+  const { serverCalibration } =
+    await import("../../../frontend/apps/web/src/features/remote-eye-tracking/server-calibration");
+  const app = trackingRoutes(async (headers) =>
+    headers.get("authorization") === "Bearer fixture"
+      ? { account: { id: "account-a", label: "A" }, check: async () => true }
+      : null,
+  ).listen({ hostname: "127.0.0.1", port: 0 });
+  const endpoint = "http://127.0.0.1:" + app.server!.port;
+  try {
+    configurePreview({
+      desktop: false,
+      endpoint,
+      ticket: () => trackingTicket(endpoint, "fixture"),
+    });
+    for (const mode of ["webcam", "mobile"] as const) {
+      const result = await serverCalibration.fit(
+        {
+          state: createAdaptiveCalibration(mode, false, true, true),
+          samples,
+          viewport,
+          attempts: samples,
+        },
+        new AbortController().signal,
+      );
+      expect(result.result?.samples[2]).toBe(samples[2]);
+      expect(result.result?.model.mode).toBe(mode);
+      const engine = new TrackingEngine();
+      engine.handle({ type: "restore", model: result.result!.model });
+      const answer = engine.handle({
+        ...frame,
+        display: { offset: [0.02, 0.03], alignment: null },
+      });
+      if (!("calibrated" in answer)) throw Error("No server coordinate");
+      expect(answer.calibrated![0]).toBeCloseTo(answer.point![0] + 0.02);
+      expect(answer.calibrated![1]).toBeCloseTo(answer.point![1] + 0.03);
+    }
+    const signal = new AbortController().signal;
+    const movement = await serverCalibration.movement(
+      "x",
+      samples,
+      viewport,
+      (o) => o.basePoint,
+      signal,
+    );
+    expect(movement.axis).toBe("x");
+    expect(movement.candidate).toBeNull();
+    expect(
+      await serverCalibration.movement(
+        local.poseBounds,
+        samples,
+        viewport,
+        (o) => o.basePoint,
+        signal,
+      ),
+    ).toBeNull();
+    configurePreview(undefined);
+    await expect(
+      serverCalibration.fit(
+        { state: initial, samples, viewport, attempts: samples },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Sign in");
+  } finally {
+    configurePreview(undefined);
+    await app.stop(true);
+  }
+});
+
+test("IR sweep batches accept numeric geometry only and stay bounded", () => {
+  const engine = new TrackingEngine();
+  const item = {
+    ...fit.samples[0]!,
+    observation: {
+      ...frame.observation,
+      binocularGeometry: {
+        version: "ir-rigid-head-v2",
+        headConfidence: 1,
+        frame: {
+          rotation: [
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+          ],
+          translation: [0, 0, -600],
+          intrinsics: { fx: 800, fy: 800, cx: 320, cy: 240 },
+        },
+        pupils: [{ center: [320, 240], confidence: 1 }, null],
+      },
+    },
+  };
+  expect(engine.handle({ type: "sweep", attempts: [item] }).type).toBe(
+    "received",
+  );
+  expect(() =>
+    engine.handle({ type: "sweep", attempts: [{ ...item, video: "pixels" }] }),
+  ).toThrow();
+  expect(() =>
+    engine.handle({ type: "sweep", attempts: Array(201).fill(item) }),
+  ).toThrow();
 });

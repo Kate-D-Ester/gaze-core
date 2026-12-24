@@ -1,7 +1,6 @@
 const destinations = new Set([
   "/dashboard",
   "/trial/remote-eye-tracking",
-  "/trial/remote-eye-tracking?processing=server",
   "/trial/screen-eye-tracking",
   "/trial/scene-camera-eye-tracking",
 ])
@@ -16,12 +15,6 @@ export function afterSignIn() {
   )
 }
 
-export function signInPath(url: Pick<URL, "pathname" | "searchParams">) {
-  const server =
-    url.pathname === "/trial/remote-eye-tracking" &&
-    url.searchParams.get("processing") === "server"
-  const next = signInDestination(
-    url.pathname + (server ? "?processing=server" : "")
-  )
-  return "/auth?next=" + encodeURIComponent(next)
+export function signInPath(url: Pick<URL, "pathname">) {
+  return "/auth?next=" + encodeURIComponent(signInDestination(url.pathname))
 }
