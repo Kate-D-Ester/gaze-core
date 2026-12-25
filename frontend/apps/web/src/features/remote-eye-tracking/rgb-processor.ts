@@ -208,7 +208,7 @@ export async function createRgbProcessor(
   let lastBlinkAt = -Infinity
   let physicalHistory: RgbGeometryHistory | null = null
   const eyelidHistory: RgbEyelidHistory = []
-  const lidReadout = new RgbLidReadoutGuard()
+  const lidReadout = new RgbLidReadoutGuard(mode)
   let previousSize = ""
   const method = `${RGB_METHODS[mode]} (${delegate}/${backend})${nativeModel ? " + gaze direction" : ""}`
   return {

@@ -7,6 +7,10 @@ import type {
 } from "./rgb-geometry-history.types"
 
 const MAX_GEOMETRY_GAP_MS = 1000
+const LID_THRESHOLDS = {
+  webcam: { refresh: 0.002, start: 0.002, span: 0.01 },
+  mobile: { refresh: 0.01, start: 0.02, span: 0.05 },
+}
 const IRIS_NOISE_FRACTION = 0.005
 const IRIS_RELEASE_FRACTION = 0.016
 
@@ -14,6 +18,12 @@ const IRIS_RELEASE_FRACTION = 0.016
 export class RgbLidReadoutGuard {
   private reference: RgbLidReference | null = null
   private lastTimestamp = -Infinity
+
+  private readonly thresholds
+
+  constructor(mode: "mobile" | "webcam" = "webcam") {
+    this.thresholds = LID_THRESHOLDS[mode]
+  }
 
   reset() {
     this.reference = null
@@ -97,7 +107,12 @@ export class RgbLidReadoutGuard {
     }
     const rightChange = right - ref.aperture[0]
     const leftChange = left - ref.aperture[1]
-    if (Math.max(Math.abs(rightChange), Math.abs(leftChange)) < 0.01) {
+    // Compare against the original opening. Following a slow lid movement
+    // here would bake its appearance error into the fixation.
+    if (
+      Math.max(Math.abs(rightChange), Math.abs(leftChange)) <
+      this.thresholds.refresh
+    ) {
       ref.point = point
       ref.direction = direction
     }
@@ -111,7 +126,13 @@ export class RgbLidReadoutGuard {
         (IRIS_RELEASE_FRACTION - IRIS_NOISE_FRACTION)
     )
     const weight =
-      Math.min(1, Math.max(0, (commonChange - 0.02) / 0.05)) * stillness
+      Math.min(
+        1,
+        Math.max(
+          0,
+          (commonChange - this.thresholds.start) / this.thresholds.span
+        )
+      ) * stillness
     if (!weight) {
       return fresh
     }

@@ -150,6 +150,7 @@ export class GazeBubbleProcessor {
   private profile: GazeBubbleProfile | undefined
   private adaptive = new AdaptiveGazeFilter()
   private remoteStable = new StableGazeFilter()
+  private serviceStabilized = false
   private recoveryUntil = -Infinity
 
   reset() {
@@ -223,8 +224,20 @@ export class GazeBubbleProcessor {
       // 7.5-FPS camera must not reset a fixation that is still fresh.
       this.reset()
     }
+    // A compensated webcam point has already passed the turn filter.
+    // Never carry a legacy fixation into that stream (or back out of it).
+    const motion = sample.motion
+    const stabilized =
+      options.profile === "remote-webcam" &&
+      !!motion &&
+      "stabilized" in motion &&
+      motion.stabilized === true
+    if (this.serviceStabilized !== stabilized) {
+      this.reset()
+      this.serviceStabilized = stabilized
+    }
     const current: PixelSample = {
-      motion: sample.motion,
+      motion: motion && "head" in motion ? motion : undefined,
       point: [
         sample.point[0] * options.width,
         sample.point[1] * options.height,
@@ -232,7 +245,11 @@ export class GazeBubbleProcessor {
       timestamp: sample.timestamp,
     }
     if (!this.previous || current.timestamp > this.previous.timestamp) {
-      this.advance(current, options)
+      if (stabilized) {
+        this.center = current.point
+      } else {
+        this.advance(current, options)
+      }
       this.previous = current
     }
     if (!this.center) {
@@ -251,6 +268,7 @@ export class GazeBubbleProcessor {
     const outside = outsideView(sample.point) || outsideView(center)
     return {
       center,
+      ...(stabilized && { serviceStabilized: true }),
       rawPoint: [...sample.point],
       radiusPx: Math.min(cap, requested),
       errorRadiusPx: measured || failed ? error : null,

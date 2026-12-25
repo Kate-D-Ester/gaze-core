@@ -663,3 +663,68 @@ test("a quarter correction cannot worsen a neighboring check dot projected acros
   expect(fitted?.improved).toEqual(["bottom-right"])
   expect(fitted?.decisions[0]?.reason).toBe("worse-other-area")
 })
+
+test("quarter checks score the same pose-weighted correction as the live cursor", () => {
+  const readings = areaTargets("top-left").flatMap((target, targetId) =>
+    Array.from({ length: 20 }, (_, frame) => ({
+      target,
+      targetId,
+      timestamp: targetId * 2000 + frame * 60,
+      point: [target[0] - 0.025, target[1]] as [number, number],
+      areaWeight: targetId < 3 ? 1 : 0.5,
+    }))
+  )
+  const fit = assessAreaCorrection("top-left", readings, viewport, {})
+  expect(fit.decision.reason).toBe("applied")
+  expect(fit.decision.beforePx).toBeCloseTo(25)
+  expect(fit.decision.afterPx).toBeCloseTo(12.5)
+  const unsupported = readings.map((r) => ({ ...r, areaWeight: 0 }))
+  expect(
+    assessAreaCorrection("top-left", unsupported, viewport, {}).decision.reason
+  ).toBe("no-gain")
+  const heldBack = readings.map((r) => ({
+    ...r,
+    point: [r.target[0] + (r.targetId >= 3 ? 0.025 : -0.025), r.target[1]] as [
+      number,
+      number,
+    ],
+  }))
+  expect(
+    assessAreaCorrection("top-left", heldBack, viewport, {}).shifts
+  ).toBeUndefined()
+})
+
+test("compensated corner residuals leave the last stretch of travel to the eyes", () => {
+  const areas = {
+    "top-left": Array.from(
+      { length: 3 },
+      () => [-0.05, -0.05] as [number, number]
+    ),
+  }
+  expect(applyAreaCorrections([0.04, 0.05], areas, 1)).toEqual([0.04, 0.05])
+  let last = -1
+  for (let i = 0; i <= 200; i++) {
+    const x = i / 500
+    const next = applyAreaCorrections([x, 0.15], areas, 1)![0]
+    expect(next).toBeGreaterThan(last)
+    last = next
+  }
+})
+
+test("partial head-turn support cannot hide an overshoot when returning to neutral", () => {
+  const samples = areaTargets("top-left").flatMap((target, targetId) =>
+    Array.from({ length: 20 }, (_, frame) => ({
+      target,
+      targetId,
+      timestamp: targetId * 2000 + frame * 60,
+      point: [target[0] - (targetId < 3 ? 0.04 : 0.012), target[1]] as [
+        number,
+        number,
+      ],
+      areaWeight: 0.3,
+    }))
+  )
+  expect(
+    assessAreaCorrection("top-left", samples, viewport, {}).decision.reason
+  ).toBe("worse-dot")
+})

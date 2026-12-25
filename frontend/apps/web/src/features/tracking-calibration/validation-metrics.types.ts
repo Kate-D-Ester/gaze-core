@@ -6,6 +6,7 @@ export type ValidationReading = {
   target: ValidationPoint
   point: ValidationPoint | null
   displayedPoint?: ValidationPoint | null
+  areaWeight?: number
   reason?: string | null
   conditionId?: string
 }

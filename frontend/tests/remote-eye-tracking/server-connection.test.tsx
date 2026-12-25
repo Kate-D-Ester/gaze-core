@@ -4,6 +4,7 @@ import {
   configurePreview,
   usePreviewOutput,
 } from "../../apps/web/src/features/remote-eye-tracking/preview"
+import { webcamMotion } from "../../apps/web/src/features/remote-eye-tracking/calibration"
 import { useServerPoint } from "../../apps/web/src/features/remote-eye-tracking/use-server-point"
 import type {
   RemoteCalibration,
@@ -49,13 +50,16 @@ test("desktop publishes only server responses and clears output on disconnect", 
     quality: 1,
     basePoint: [0.99, 0.99],
   } as RemoteObservation
+  let areaWeight: number | undefined
   function Tracker({ epoch }: { epoch: number }) {
     const { reading } = useServerPoint(model, observation, epoch)
+    areaWeight = reading?.observation.serviceAreaWeight
     usePreviewOutput(
       !!reading,
       true,
       reading?.observation ?? null,
-      reading?.point ?? null
+      reading?.point ?? null,
+      reading ? webcamMotion(reading.observation) : undefined
     )
     return null
   }
@@ -83,8 +87,16 @@ test("desktop publishes only server responses and clears output on disconnect", 
     })
     expect(tickets).toBe(1)
     await act(async () =>
-      socket.receive({ type: "point", sequence: 1, point: [0.12, 0.34] })
+      socket.receive({
+        type: "point",
+        sequence: 1,
+        point: [0.12, 0.34],
+        stabilized: true,
+        areaWeight: 0.35,
+      })
     )
+    expect(areaWeight).toBe(0.35)
+    expect(outputs.at(-1)?.motion).toEqual({ stabilized: true })
     expect(outputs.at(-1)?.point).toEqual([0.12, 0.34])
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 160))

@@ -1,3 +1,9 @@
+import { areaSupport } from "./webcam/area-support";
+import { WebcamDisplayFilter } from "./webcam/point-filter";
+import { compensateCalibration, type ProfileScope } from "./webcam/calibration";
+import { CompensatedWebcam } from "./webcam/prediction";
+import { WebcamProfiles } from "./webcam/profiles";
+import type { RemoteCalibration } from "../../../frontend/apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types";
 import {
   fitWebcamTurn,
   scoreFreeMotion,
@@ -9,6 +15,7 @@ import {
   finishAdaptiveCapture,
 } from "./algorithm/adaptive-calibration";
 import {
+  applyMovementAdjustment,
   remoteTrackingPoint,
   WebcamPrediction,
   predictRemoteGazeWithoutHeadCorrection,
@@ -143,7 +150,7 @@ const sweep = z.strictObject({
   attempts: z.array(sample).min(1).max(200),
 });
 type Attempts = z.output<typeof sweep>["attempts"];
-function calibrate(input: unknown, attempts: Attempts) {
+function calibrate(input: unknown, attempts: Attempts, scope: ProfileScope) {
   const c = capture.parse(input);
   if (
     c.attemptCount !== attempts.length ||
@@ -163,7 +170,7 @@ function calibrate(input: unknown, attempts: Attempts) {
     c.refineAfterHead,
     c.quickWebcam,
   );
-  const next = finishAdaptiveCapture(
+  const fitted = finishAdaptiveCapture(
     {
       ...state,
       phase: c.phase,
@@ -178,6 +185,7 @@ function calibrate(input: unknown, attempts: Attempts) {
     c.viewport,
     c.phase === "head" ? attempts : undefined,
   );
+  const next = compensateCalibration(fitted, c.viewport, scope);
   // Return only fit results and sample references, never echo the measurement stream.
   const {
     result,
@@ -301,8 +309,28 @@ const frame = z.strictObject({
   observation,
 });
 export class TrackingEngine {
-  private model?: import("../../../frontend/apps/web/src/features/remote-eye-tracking/remote-eye-tracking.types").RemoteCalibration;
-  private predictor?: WebcamPrediction;
+  private model?: RemoteCalibration;
+  private fallback?: WebcamDisplayFilter;
+  private predictor?: WebcamPrediction | CompensatedWebcam;
+  constructor(
+    private readonly scope: ProfileScope = {
+      profiles: new WebcamProfiles(1),
+      owner: "local",
+    },
+  ) {}
+  private activate(model: RemoteCalibration) {
+    this.model = model;
+    const fit =
+      model.mode === "webcam"
+        ? this.scope.profiles.get(this.scope.owner, model)
+        : undefined;
+    this.fallback =
+      !fit && model.mode === "webcam" ? new WebcamDisplayFilter() : undefined;
+    this.predictor = fit
+      ? new CompensatedWebcam(fit)
+      : new WebcamPrediction(model);
+  }
+
   private last = -1;
   private attempts: Attempts = [];
   handle(input: unknown) {
@@ -319,18 +347,18 @@ export class TrackingEngine {
     if (input.type === "calibrate") {
       const attempts = this.attempts;
       this.attempts = [];
-      return calibrate(input, attempts);
+      return calibrate(input, attempts, this.scope);
     }
     if (input.type === "fit") {
       const { mode, samples, viewport } = fit.parse(input);
-      const state = finishAdaptiveCapture(
+      const fitted = finishAdaptiveCapture(
         createAdaptiveCalibration(mode, false, false, true),
         samples,
         viewport,
       );
+      const state = compensateCalibration(fitted, viewport, this.scope);
       if (!state.result) throw Error("Calibration failed");
-      this.model = state.result.model;
-      this.predictor = new WebcamPrediction(state.result.model);
+      this.activate(state.result.model);
       return { type: "ready", model: state.result.model };
     }
     if (input.type === "restore") {
@@ -342,39 +370,56 @@ export class TrackingEngine {
         (model.mode !== "ir" && model.inputKind !== "base-point")
       )
         throw Error("Unsupported profile");
-      this.model = model;
-      this.predictor = new WebcamPrediction(model);
+      this.activate(model);
       return { type: "ready" };
     }
     const { sequence, epoch, observation, display } = frame.parse(input);
-    if (sequence <= this.last || !this.predictor) throw Error("Out of order");
+    const { predictor, model } = this;
+    if (sequence <= this.last || !predictor || !model)
+      throw Error("Out of order");
     this.last = sequence;
-    const point = observation.reason
-      ? this.predictor.predict(null, epoch)
-      : this.predictor.predict(observation, epoch);
+    const compensated = predictor instanceof CompensatedWebcam;
+    const areaWeight = compensated
+      ? areaSupport(model, observation)
+      : undefined;
+    const raw = compensated
+      ? applyMovementAdjustment(
+          predictor.predict(observation, epoch),
+          model,
+          observation,
+        )
+      : predictor.predict(observation.reason ? null : observation, epoch);
+    const filter = display && this.fallback;
+    const point = filter
+      ? filter.update(raw, observation.timestamp, epoch)
+      : raw;
     return {
       type: "point",
+      ...(areaWeight !== undefined && { areaWeight }),
+      ...((compensated || filter) && {
+        stabilized: true,
+      }),
       sequence,
       point,
       timestamp: observation.timestamp,
       quality: observation.quality,
-      calibrated:
-        display && this.model
-          ? remoteTrackingPoint(
-              point,
-              display.alignment,
-              display.offset,
-              this.model,
-              observation,
-            )
-          : undefined,
+      calibrated: display
+        ? remoteTrackingPoint(
+            point,
+            display.alignment,
+            display.offset,
+            model,
+            areaWeight === undefined
+              ? observation
+              : { ...observation, serviceAreaWeight: areaWeight },
+          )
+        : undefined,
       before:
-        this.model &&
         !observation.reason &&
-        (!this.model.motionFit ||
-          this.model.motionFit.movingReadout ||
-          this.model.headCorrection)
-          ? predictRemoteGazeWithoutHeadCorrection(this.model, observation)
+        (!model.motionFit ||
+          model.motionFit.movingReadout ||
+          model.headCorrection)
+          ? predictRemoteGazeWithoutHeadCorrection(model, observation)
           : null,
     };
   }

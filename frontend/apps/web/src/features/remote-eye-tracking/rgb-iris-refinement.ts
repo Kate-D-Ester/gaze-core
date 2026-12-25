@@ -8,7 +8,7 @@ import type {
   IrisBoundaryProposal,
 } from "./rgb-iris-refinement.types"
 
-const RAYS = 40
+const RAYS = 48
 const RADIAL_STEPS = 20
 const MIN_CONTRAST = 14
 const MAX_CENTER_SHIFT = 0.35
@@ -31,6 +31,11 @@ function luminance(pixels: RgbPixels, x: number, y: number): number | null {
         pixels.data[index] * 0.2126 +
         pixels.data[index + 1] * 0.7152 +
         pixels.data[index + 2] * 0.0722
+      // Reject clipped reflections before bilinear interpolation can dilute
+      // them into an apparent high-contrast iris edge.
+      if (gray >= 248 && weightX * weightY > 0.05) {
+        return null
+      }
       value += gray * weightX * weightY
     }
   }

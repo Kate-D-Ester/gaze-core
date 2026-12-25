@@ -1,3 +1,4 @@
+import { bulbExperience } from "@/features/bulb/bulb-preview"
 import {
   preview,
   usePreviewOutput,
@@ -330,7 +331,6 @@ function latestAreaSamples(samples: CalibrationSample[]) {
 }
 export function RemoteEyeTrackingPage({
   controls,
-  experience,
   cameraHelp,
   permission,
 }: RemoteEyeTrackingPageProps = {}) {
@@ -801,6 +801,7 @@ export function RemoteEyeTrackingPage({
       target,
       targetId,
       timestamp: observation.timestamp,
+      areaWeight: observation.serviceAreaWeight,
       point: projectViewport(
         remoteScreenPoint(
           calibration && serverPoint(observation),
@@ -1967,12 +1968,16 @@ export function RemoteEyeTrackingPage({
   const previousStepLabel =
     step === 1 ? "Back to camera choices" : "Previous step"
   const liveExperience =
-    !native && mode === "webcam" && step === 5 && !pendingVerification
-      ? experience
+    mode === "webcam" && step === 5 && !pendingVerification
+      ? bulbExperience
       : undefined
   const hasLiveView = native || !!liveExperience
   const showExperience =
-    experienceOpen && liveExperience && !!activeCalibration && !capture
+    experienceOpen &&
+    resultView === "Tools" &&
+    liveExperience &&
+    !!activeCalibration &&
+    !capture
   if (experienceOpen && !showExperience) {
     setExperienceOpen(false)
   }
@@ -2910,6 +2915,16 @@ export function RemoteEyeTrackingPage({
                     </button>
                   ))}
                 </div>
+                {liveExperience && resultView === "Tools" && (
+                  <button
+                    type="button"
+                    className={`eye-button primary mb-4 w-full ${EyeButtonStyles}`}
+                    disabled={!activeCalibration || !!capture}
+                    onClick={() => setExperienceOpen(true)}
+                  >
+                    {liveExperience.label}
+                  </button>
+                )}
                 <div hidden={resultView !== "Check"}>
                   <RemoteValidationSummary
                     validation={validation}
@@ -2994,16 +3009,6 @@ export function RemoteEyeTrackingPage({
                       Live preview shows your gaze on the screen. Open Check to
                       review your accuracy or Tools to save a profile.
                     </p>
-                    {liveExperience && (
-                      <button
-                        type="button"
-                        className={`eye-button primary mb-4 w-full ${EyeButtonStyles}`}
-                        disabled={!activeCalibration || !!capture}
-                        onClick={() => setExperienceOpen(true)}
-                      >
-                        {liveExperience.label}
-                      </button>
-                    )}
                     {gazeButton}
                   </>
                 )}

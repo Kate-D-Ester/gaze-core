@@ -1,3 +1,4 @@
+import { WebcamProfiles } from "./webcam/profiles";
 import { Relay } from "./relay";
 import { Elysia } from "elysia";
 import { clientOrigins } from "../lib/frontend-origins";
@@ -72,9 +73,16 @@ export function trackingRoutes(
   checkInterval = 10_000,
   listKeys = availableKeys,
 ) {
+  const profiles = new WebcamProfiles();
   const tickets = new Map<
     string,
-    { until: number; check: Check; reader?: string; publisher?: string }
+    {
+      until: number;
+      owner: string;
+      check: Check;
+      reader?: string;
+      publisher?: string;
+    }
   >();
   const checks = new Map<string, ReturnType<typeof setInterval>>();
   function unwatch(id: string) {
@@ -139,12 +147,14 @@ export function trackingRoutes(
     .post("/ticket", async ({ request, status, set, query }) => {
       if (!allowed(request.headers.get("Origin")))
         return status(403, "Origin denied");
+      let owner: string;
       let check: Check;
       let reader: string | undefined;
       const publisher = query.publishTo;
       try {
         const access = await verify(request.headers);
         if (!access) return status(401, "Sign in or provide a valid API key");
+        owner = access.account.id;
         check = access.check;
         if (publisher !== undefined) {
           if (
@@ -169,7 +179,13 @@ export function trackingRoutes(
       if (tickets.size >= 512)
         return status(429, "Too many pending connections");
       const ticket = crypto.randomUUID();
-      tickets.set(ticket, { until: now + 15000, check, reader, publisher });
+      tickets.set(ticket, {
+        until: now + 15000,
+        owner,
+        check,
+        reader,
+        publisher,
+      });
       set.headers["cache-control"] = "no-store";
       return { ticket };
     })
@@ -203,12 +219,17 @@ export function trackingRoutes(
             data && typeof data === "object" && "ticket" in data
               ? data.ticket
               : null;
-          if (typeof ticket !== "string" || !redeem(ticket, ws)) {
+          const grant =
+            typeof ticket === "string" ? redeem(ticket, ws) : undefined;
+          if (!grant) {
             ws.close(4401, "Invalid ticket");
             return;
           }
           sockets.set(ws.id, {
-            engine: new TrackingEngine(),
+            engine: new TrackingEngine({
+              profiles,
+              owner: grant.owner,
+            }),
             expires: now + 15 * 60 * 1000,
             lastFit: 0,
           });

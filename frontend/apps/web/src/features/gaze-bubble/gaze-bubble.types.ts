@@ -1,7 +1,10 @@
 import type { Point } from "../eye-tracking/eye-tracking.types"
 import type { AdaptiveGazeSample } from "./adaptive-gaze-filter.types"
 
-export type GazeBubbleSample = AdaptiveGazeSample
+// The same motion payload travels through the desktop bridge and web overlay.
+export type GazeBubbleSample = Omit<AdaptiveGazeSample, "motion"> & {
+  motion?: AdaptiveGazeSample["motion"] | { stabilized: true }
+}
 export type GazeBubbleProfile =
   "remote-adaptive" | "remote-stable" | "remote-webcam"
 export type GazeBubbleOptions = {
@@ -17,6 +20,7 @@ export type GazeBubbleOptions = {
   maxAgeMs?: number
 }
 export type GazeBubbleState = {
+  serviceStabilized?: boolean
   center: Point
   rawPoint: Point
   radiusPx: number

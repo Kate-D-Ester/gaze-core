@@ -3,8 +3,7 @@ import { StudioLandscape } from "@/features/remote-eye-tracking/components/remot
 import { trackers } from "@/features/tracking-ui/trial-menu"
 
 const descriptions = {
-  remote:
-    "Use a webcam to calibrate your gaze, check accuracy and explore 3D Bulb.",
+  remote: "Use a webcam to calibrate your gaze and check tracking accuracy.",
   screen:
     "Connect your eye-tracking glasses to see where you look on a display.",
   scene:

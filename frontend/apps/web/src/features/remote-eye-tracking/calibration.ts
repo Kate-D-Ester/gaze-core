@@ -7,7 +7,7 @@ import { applyGazeOffset } from "../eye-tracking/gaze-offset"
 import { evaluateValidation } from "../tracking-calibration/validation-metrics"
 import type { ValidationViewport } from "../tracking-calibration/validation-metrics.types"
 import { GazeBubbleProcessor } from "../gaze-bubble/gaze-bubble"
-import type { GazeMotion } from "../gaze-bubble/adaptive-gaze-filter.types"
+import type { GazeBubbleSample } from "../gaze-bubble/gaze-bubble.types"
 import { median } from "./ir-fixation-statistics"
 import { RGB_FEATURE_COUNT } from "./rgb-features"
 import type {
@@ -242,6 +242,19 @@ export function remoteTrackingPoint(
   projection?: ViewportProjection | null
 ): Point | null {
   const point = remoteScreenPoint(mapped, alignment, offset, false)
+  if (
+    calibration?.mode === "webcam" &&
+    observation?.serviceAreaWeight !== undefined
+  ) {
+    return projectViewport(
+      applyAreaCorrections(
+        point,
+        alignment?.areas,
+        observation.serviceAreaWeight
+      ),
+      projection
+    )
+  }
   const adjusted = applyAreaCorrections(point, alignment?.areas)
   if (
     !point ||
@@ -327,7 +340,10 @@ export function suggestCheckOffset(
 
 export function webcamMotion(
   observation: RemoteObservation
-): GazeMotion | undefined {
+): GazeBubbleSample["motion"] {
+  if (observation.serviceStabilized) {
+    return { stabilized: true }
+  }
   const { feature, pose } = observation
   if (
     !feature ||

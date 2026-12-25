@@ -150,3 +150,36 @@ test("expired, changed-resolution and nonmonotonic contexts cannot reuse geometr
     expect(reusableRgbGeometry(history, frame)).toBeUndefined()
   }
 })
+
+test("gradual bilateral lid changes cannot drag the reference during a fixation", () => {
+  const geometry = inspectRgbFace(face(), 640, 480)
+  if (!geometry.valid) throw Error(geometry.reason)
+  for (const sign of [-1, 1]) {
+    const guard = new RgbLidReadoutGuard()
+    for (let i = 0; i <= 160; i++) {
+      const frame = structuredClone(geometry)
+      const delta = sign * (1 - Math.abs(i - 80) / 80)
+      for (const eye of frame.eyes) eye.apertureRatio! += 0.06 * delta
+      const result = guard.read(
+        frame,
+        [0.5 + 0.09 * delta, 0.4 - 0.18 * delta],
+        [0, 0.1 - 0.12 * delta],
+        i * 50,
+        640,
+        480
+      )
+      expect(Math.abs(result.point[1] - 0.4)).toBeLessThan(0.015)
+      expect(Math.abs(result.point[0] - 0.5)).toBeLessThan(0.01)
+      expect(Math.abs(result.direction![1] - 0.1)).toBeLessThan(0.01)
+    }
+  }
+})
+
+test("a subtle shared lid change keeps the mobile response unchanged", () => {
+  const geometry = inspectRgbFace(face(), 640, 480)
+  if (!geometry.valid) throw Error(geometry.reason)
+  const guard = new RgbLidReadoutGuard("mobile")
+  guard.read(geometry, [0.5, 0.4], null, 0, 640, 480)
+  for (const eye of geometry.eyes) eye.apertureRatio! -= 0.015
+  expect(guard.read(geometry, [0.5, 0.45], null, 50, 640, 480).weight).toBe(0)
+})

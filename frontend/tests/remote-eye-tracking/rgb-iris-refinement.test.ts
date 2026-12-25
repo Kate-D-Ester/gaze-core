@@ -163,3 +163,28 @@ test("an isolated glasses-like straight edge is not an iris", () => {
   }
   expect(refineIrisBoundary(pixels, [0, 0], proposal)).toBeNull()
 })
+
+test("a narrow lens reflection does not replace a visible iris boundary", () => {
+  const pixels = irisImage({ noise: 4, contrast: 75 })
+  for (let y = 0; y < pixels.height; y++) {
+    for (let x = 0; x < pixels.width; x++) {
+      if (Math.abs(x - 50 - 0.15 * (y - 32)) < 1.5) {
+        const i = 4 * (y * pixels.width + x)
+        pixels.data.fill(255, i, i + 3)
+      }
+    }
+  }
+  const fit = refineIrisBoundary(pixels, [0, 0], {
+    ...proposal,
+    eyelid: [
+      [15, 26],
+      [70, 26],
+      [70, 40],
+      [15, 40],
+    ],
+  })
+  expect(fit).not.toBeNull()
+  expect(Math.hypot(fit!.center[0] - 42.4, fit!.center[1] - 32.7)).toBeLessThan(
+    0.65
+  )
+})

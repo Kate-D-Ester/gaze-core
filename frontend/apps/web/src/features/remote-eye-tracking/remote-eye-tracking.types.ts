@@ -89,6 +89,10 @@ export type RemoteProcessingTiming = {
   readbackPixels?: number
 }
 export type RemoteObservation = {
+  /** Local metadata on a backend prediction. Excluded from camera measurements. */
+  serviceStabilized?: boolean
+  /** Backend support for quarter corrections at this pose. */
+  serviceAreaWeight?: number
   /** Recorded frames are for inspection and have no synchronized screen labels. */
   source?: "camera" | "video"
   timestamp: number
