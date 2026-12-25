@@ -1,11 +1,21 @@
-import { clamp } from "./motion"
+import type { Point } from "../remote-eye-tracking/remote-eye-tracking.types"
+
+// Off-window gaze still steers, but cannot select or inspect a part.
+export function visibleGaze(point: Point | null) {
+  return point?.every((value) => value >= 0 && value <= 1) ? point : null
+}
+
 // Scanning near the middle leaves perspective entirely under head control.
-export function edge(value: number) {
+export function edge(value: number, deadZone = 0.27) {
   const offset = value - 0.5
-  if (Math.abs(offset) <= 0.27) {
+  if (Math.abs(offset) <= deadZone) {
     return 0
   }
-  return Math.sign(offset) * clamp((Math.abs(offset) - 0.27) / 0.23, 1)
+  // Keep the initial response and approach the turn limit beyond the edge.
+  return (
+    Math.sign(offset) *
+    Math.tanh((Math.abs(offset) - deadZone) / (0.5 - deadZone))
+  )
 }
 
 export class Fixation {

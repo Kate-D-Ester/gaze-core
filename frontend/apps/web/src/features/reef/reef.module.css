@@ -1,0 +1,262 @@
+.dive[open] {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: none;
+  overflow: hidden;
+  isolation: isolate;
+  background: #062836;
+  color: #edfaff;
+  font: inherit;
+  display: grid;
+  place-items: center;
+}
+.dive canvas,
+.glass {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -3;
+}
+.dive .glass {
+  z-index: -1;
+  pointer-events: none;
+  left: -18.9%;
+  top: -12.5%;
+  width: 137.8%;
+  height: 125%;
+}
+.dive header,
+.dive footer,
+.readout,
+.dive button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.dive header,
+.dive footer {
+  position: absolute;
+  left: 3.5%;
+  right: 3.5%;
+  justify-content: space-between;
+  font-size: 14px;
+  text-shadow: 0 2px 5px #00111e;
+}
+.dive header {
+  top: 2%;
+}
+.dive footer {
+  bottom: 2.5%;
+  text-align: center;
+}
+.dive strong {
+  font-size: 18px;
+  letter-spacing: -0.03em;
+}
+.dive button,
+.readout {
+  border: 1px solid #9ce5eb55;
+  background: #081e2bf0;
+  border-radius: 24px;
+  padding: 10px 16px;
+  color: white;
+  font-size: 14px;
+  cursor: pointer;
+}
+.dive button:hover,
+.dive button:focus-visible {
+  border-color: #6bf6d0;
+  color: #6bf6d0;
+}
+.readout {
+  position: absolute;
+  top: 1.6%;
+  cursor: default;
+  gap: 24px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font: 12px monospace;
+  color: #a6d4da;
+}
+.readout b {
+  color: #80ffdc;
+  font-size: 18px;
+}
+.dive section {
+  width: min(410px, 80vw);
+  padding: clamp(18px, 4vw, 38px);
+  text-align: center;
+  border-radius: 26px;
+  background: #031c2ce8;
+  border: 1px solid #91d3dd55;
+  box-shadow: 0 18px 70px #04152388;
+  backdrop-filter: blur(14px);
+}
+.dive small {
+  font: 11px monospace;
+  letter-spacing: 0.14em;
+  color: #7cf4d4;
+}
+.dive h2 {
+  font-size: clamp(28px, 4vw, 44px);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.05em;
+  margin: 14px 0;
+}
+.dive p {
+  color: #cfebef;
+  line-height: 1.55;
+  margin: 12px 0;
+}
+.dive section button {
+  margin: 14px auto 0;
+  background: #80ffdc;
+  color: #052b36;
+  font-weight: 600;
+  padding: 12px 24px;
+}
+.ring,
+.reward {
+  z-index: -2;
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  translate: -50% -50%;
+}
+.ring {
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: conic-gradient(#a1ffe1 var(--arc), #ffffff55 0);
+  mask: radial-gradient(
+    closest-side,
+    transparent calc(100% - 5px),
+    black calc(100% - 4px)
+  );
+}
+.reward {
+  font-size: 32px;
+  color: #b6ffde;
+  font-weight: 700;
+  text-shadow: 0 2px 8px #001823;
+}
+@media (max-width: 650px) {
+  .dive strong {
+    display: none;
+  }
+  .dive header {
+    justify-content: end;
+  }
+  .readout {
+    left: 4%;
+    gap: 8px;
+  }
+  .dive button {
+    font-size: 12px;
+    padding: 8px;
+  }
+  .dive footer {
+    font-size: 12px;
+  }
+  .dive footer button {
+    flex-shrink: 0;
+  }
+}
+@media (max-height: 440px) {
+  .dive section {
+    padding: 10px;
+    width: 70vw;
+  }
+  .dive section button {
+    margin-top: 8px;
+  }
+  .dive h2 {
+    margin: 6px;
+  }
+  .dive p {
+    font-size: 13px;
+  }
+}
+.dive header strong::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 10px;
+  border-radius: 50%;
+  background: #84ffe2;
+  box-shadow: 0 0 10px #27f6c8;
+}
+.dive label {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: 24px;
+  background: #081e2bf0;
+  border: 1px solid #9ce5eb55;
+  font-size: 14px;
+}
+.dive select {
+  color: #80ffdc;
+  background: #081e2b;
+  cursor: pointer;
+}
+.dive section {
+  max-height: 95dvh;
+  overflow: auto;
+}
+@media (max-width: 650px) {
+  .dive header {
+    justify-content: space-between;
+  }
+  .dive header button {
+    margin-left: auto;
+  }
+  .dive label {
+    font-size: 12px;
+    padding: 7px;
+    gap: 3px;
+  }
+  .readout {
+    top: calc(2% + 42px);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 4px 12px;
+  }
+}
+
+.dive section .practice {
+  background: transparent;
+  color: #baf3ef;
+  padding: 6px 12px;
+  margin-top: 6px;
+}
+.dive .guide {
+  background: #041822eb;
+  border-radius: 20px;
+  padding: 12px 18px;
+  text-align: center;
+  gap: 14px;
+}
+.guide span {
+  flex: 1;
+}
+@media (max-width: 650px) {
+  .dive .guide {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
+  .guide span {
+    flex-basis: 100%;
+  }
+}

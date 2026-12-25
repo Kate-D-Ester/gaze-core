@@ -6,6 +6,7 @@ import { Motion, baseline } from "../../apps/web/src/features/bulb/motion"
 import { project } from "../../apps/web/src/features/bulb/projection"
 import {
   edge,
+  visibleGaze,
   Fixation,
   inspection,
 } from "../../apps/web/src/features/bulb/gaze"
@@ -159,4 +160,49 @@ test("3D Bulb consumes corrected gaze without mapping it again and expires stale
   }
   expect(viewpoint(turned)![2]).toBeCloseTo(viewpoint(frame)![2])
   expect(viewpoint({ ...frame, pose: null })).toBeNull()
+})
+
+test("fresh gaze can reverse beyond opposite window edges without re-entering", () => {
+  const input = new BulbInput()
+  const frame = {
+    width: 640,
+    height: 480,
+    pose: {
+      kind: "face" as const,
+      x: 0.5,
+      y: 0.5,
+      yaw: 0,
+      pitch: 0,
+      roll: 0,
+      scale: 0.15,
+    },
+  }
+  let timestamp = 0
+  const read = (point: [number, number]) => {
+    timestamp += 50
+    input.update({ ...frame, timestamp }, point, timestamp, 350)
+    return input.gaze
+  }
+  expect(read([1.2, 0.5])).toEqual([1.2, 0.5])
+  expect(read([-0.2, 0.5])).toEqual([-0.2, 0.5])
+  expect(read([0.5, -0.1])).toEqual([0.5, -0.1])
+  expect(read([0.5, 1.1])).toEqual([0.5, 1.1])
+  frame.pose.x = 0.45
+  expect(read([-0.2, 1.2])).toEqual([-0.2, 1.2])
+  expect(input.head[0]).toBeGreaterThan(0)
+  expect(visibleGaze(input.gaze)).toBeNull()
+  expect(visibleGaze(read([0, 1]))).toEqual([0, 1])
+  expect(read([NaN, 0.5])).toBeNull()
+  expect(read([0.5, Infinity])).toBeNull()
+  input.update({ ...frame, timestamp }, [-0.2, 1.2], timestamp + 351, 350)
+  expect(input.gaze).toBeNull()
+})
+
+test("edge steering stays continuous, directional and bounded outside the viewport", () => {
+  expect(edge(1.1) - edge(1)).toBeGreaterThan(0.05)
+  expect(edge(0) - edge(-0.1)).toBeGreaterThan(0.05)
+  expect(edge(1.00001)).toBeCloseTo(edge(0.99999), 3)
+  expect(edge(-0.1)).toBeCloseTo(-edge(1.1))
+  expect(edge(1000)).toBe(1)
+  expect(edge(-1000)).toBe(-1)
 })

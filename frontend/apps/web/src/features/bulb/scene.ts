@@ -1,4 +1,4 @@
-import { inspection, Fixation, edge } from "./gaze"
+import { inspection, Fixation, edge, visibleGaze } from "./gaze"
 import * as T from "three"
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js"
 import { buildAssembly } from "./assembly"
@@ -72,9 +72,10 @@ export function workshop(
       Math.max(-2, Math.min(2, v * state.sensitivity))
     )
     const gain = state.reduced ? 0.34 : 1
+    const target = visibleGaze(state.gaze)
     state.inspecting = inspection(
       state.inspecting,
-      state.gaze ? state.focus : -1,
+      target ? state.focus : -1,
       z,
       state.eyeMode && state.explode && !state.reduced
     )
@@ -89,10 +90,7 @@ export function workshop(
       pan += ((gaze ? -edge(gaze[0]) * 0.19 : 0) - pan) * smooth
       tilt += ((gaze ? -edge(gaze[1]) * 0.13 : 0) - tilt) * smooth
     }
-    if (state.reduced) {
-      pan = tilt = 0
-    }
-    camera.rotation.set(tilt, pan, 0, "YXZ")
+    camera.rotation.set(tilt * gain, pan * gain, 0, "YXZ")
     project(
       camera,
       canvas.clientWidth / canvas.clientHeight,
@@ -112,17 +110,20 @@ export function workshop(
       state.focus = state.inspecting
     } else if (!hold) {
       const hit =
-        gaze && !state.explode
-          ? pick(gaze[0] * canvas.clientWidth, gaze[1] * canvas.clientHeight)
+        target && !state.explode
+          ? pick(
+              target[0] * canvas.clientWidth,
+              target[1] * canvas.clientHeight
+            )
           : -1
       let distances: number[] = []
       if (!state.explode) {
         distances = parts.map((_, i) => (i === hit ? 0 : 2))
-      } else if (gaze) {
+      } else if (target) {
         distances = parts.map((p) => {
           p.getWorldPosition(projected).project(camera)
-          const dx = (projected.x + 1) / 2 - gaze[0]
-          const dy = (1 - projected.y) / 2 - gaze[1]
+          const dx = (projected.x + 1) / 2 - target[0]
+          const dy = (1 - projected.y) / 2 - target[1]
           return Math.hypot(dx / 0.135, dy / 0.22)
         })
       }

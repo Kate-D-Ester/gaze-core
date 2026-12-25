@@ -107,7 +107,12 @@ export type LiveExperienceProps = {
   onClose: () => void
 }
 
+export type LiveExperience = {
+  label: string
+  View: React.ComponentType<LiveExperienceProps>
+}
 export type RemoteEyeTrackingPageProps = {
+  experiences?: readonly LiveExperience[]
   controls?: (settings: React.ReactNode) => React.ReactNode
   cameraHelp?: (retry: () => void) => React.ReactNode
   permission?: React.ReactNode

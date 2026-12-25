@@ -1,4 +1,5 @@
 "use client"
+import { webExperiences } from "@/features/web-experiences"
 import { signInPath } from "@/lib/sign-in-destination"
 import { useEffect } from "react"
 import { useAuthSession } from "@/hooks/use-auth-session"
@@ -55,5 +56,5 @@ export function TrackingClient({ mode }: TrackingClientProps) {
     endpoint,
     ticket: () => trackingTicket(endpoint),
   })
-  return <RemoteEyeTracking key={user.id} />
+  return <RemoteEyeTracking key={user.id} experiences={webExperiences} />
 }

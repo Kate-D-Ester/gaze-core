@@ -100,3 +100,8 @@
     padding: 6px 10px;
   }
 }
+.bulb select {
+  background: #101923;
+  color: #ffba60;
+  cursor: pointer;
+}

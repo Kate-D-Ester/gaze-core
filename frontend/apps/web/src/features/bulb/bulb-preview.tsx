@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react"
 import { X, RotateCcw, RotateCw } from "lucide-react"
 import type { LiveExperienceProps } from "../../screens/remote-eye-tracking-page.types"
 import { controls, parts } from "./controls"
+import { CameraControl } from "../camera-mode"
+import type { CameraMode } from "../camera-mode.types"
+import { zero } from "./motion"
 import { BulbInput } from "./input"
 import styles from "./bulb.module.css"
 
@@ -14,7 +17,7 @@ function BulbPreview({ sample, point, maxAge, onClose }: LiveExperienceProps) {
   const [input, setInput] = useState(() => new BulbInput())
   const [state, setState] = useState("Loading 3D Bulb…")
   const [hint, setHint] = useState("")
-  const [eyes, setEyes] = useState(true)
+  const [mode, setMode] = useState<CameraMode>("both")
   const [spread, setSpread] = useState(true)
   const [reduced, setReduced] = useState(false)
 
@@ -54,16 +57,17 @@ function BulbPreview({ sample, point, maxAge, onClose }: LiveExperienceProps) {
   useEffect(() => {
     function refresh() {
       input.update(sample, point, performance.now(), maxAge)
-      view.current.head = input.head
+      const eyes = mode !== "head"
+      view.current.head = mode === "eyes" ? zero() : input.head
       view.current.gaze = eyes ? input.gaze : null
       view.current.eyeMode = eyes
-      setHint(instruction(view.current))
+      setHint(instruction(view.current, mode))
     }
     refresh()
     // Expire a stalled reading even when the tracker stops publishing frames.
     const timer = setInterval(refresh, 60)
     return () => clearInterval(timer)
-  }, [sample, point, input, maxAge, eyes])
+  }, [sample, point, input, maxAge, mode])
   return (
     <dialog
       className={styles.bulb}
@@ -87,9 +91,7 @@ function BulbPreview({ sample, point, maxAge, onClose }: LiveExperienceProps) {
         <footer>
           <p role="status">{hint}</p>
           <div>
-            <button onClick={() => setEyes(!eyes)}>
-              {eyes ? "Head only" : "Gaze + head"}
-            </button>
+            <CameraControl mode={mode} onChange={setMode} />
             <button onClick={() => setInput(new BulbInput())}>
               Center view
             </button>
@@ -137,12 +139,15 @@ function BulbPreview({ sample, point, maxAge, onClose }: LiveExperienceProps) {
     </dialog>
   )
 }
-function instruction(view: ReturnType<typeof controls>) {
+function instruction(view: ReturnType<typeof controls>, mode: CameraMode) {
   if (!view.eyeMode) {
     return "Head only · Lean sideways to see behind the rings."
   }
   if (!view.gaze) {
     return "Waiting for live gaze. Keep both eyes in view."
+  }
+  if (mode === "eyes") {
+    return "Look toward an edge to turn. Hold your gaze on a part to highlight it."
   }
   if (view.inspecting >= 0) {
     return (

@@ -36,6 +36,8 @@ export function viewpoint(
 // Read the tracker's already projected screen point. No fitting or camera access.
 export class BulbInput {
   private motion: Motion | null = null
+  private orientation: Motion | null = null
+  angles = zero()
   private frames: Pose[] = []
   private last = -Infinity
   head = zero()
@@ -54,8 +56,9 @@ export class BulbInput {
       frame.timestamp >= this.last &&
       frame.timestamp <= now &&
       now - frame.timestamp <= maxAge
+    // Steering uses the direction even when the cursor leaves the window.
     this.gaze =
-      fresh && point?.every((x) => Number.isFinite(x) && x >= 0 && x <= 1)
+      fresh && point && Number.isFinite(point[0]) && Number.isFinite(point[1])
         ? point
         : null
     if (fresh && frame.timestamp === this.last) {
@@ -78,6 +81,22 @@ export class BulbInput {
         }
       }
     }
+    const face = frame?.pose
+    let angles: Pose | null = null
+    if (
+      pose &&
+      face &&
+      face.yaw != null &&
+      face.pitch != null &&
+      Number.isFinite(face.pitch)
+    ) {
+      angles = [face.yaw, face.pitch, 0]
+      this.orientation ??= new Motion({
+        center: angles,
+        noise: [0.008, 0.008, 0.008],
+      })
+    }
+    this.angles = this.orientation?.update(angles, now) ?? zero()
     this.head = this.motion?.update(pose, now) ?? zero()
   }
 }

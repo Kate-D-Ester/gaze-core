@@ -1,4 +1,3 @@
-import { bulbExperience } from "@/features/bulb/bulb-preview"
 import {
   preview,
   usePreviewOutput,
@@ -332,6 +331,7 @@ function latestAreaSamples(samples: CalibrationSample[]) {
   return recentAreaHold(samples, (sample) => sample.observation.timestamp)
 }
 export function RemoteEyeTrackingPage({
+  experiences,
   controls,
   cameraHelp,
   permission,
@@ -403,7 +403,7 @@ export function RemoteEyeTrackingPage({
   const [validationPresenceEpoch, setValidationPresenceEpoch] = useState(0)
   const [validation, setValidation] = useState<ValidationResult | null>(null)
   const [retainedCheck, setRetainedCheck] = useState<SavedValidation>()
-  const [experienceOpen, setExperienceOpen] = useState(false)
+  const [openTool, setOpenTool] = useState<string | null>(null)
   const [resultView, setResultView] = useState(native ? "Live" : "Check")
   const [validationSize, setValidationSize] =
     useState<RemotePreviewDimensions | null>(null)
@@ -2070,19 +2070,16 @@ export function RemoteEyeTrackingPage({
   }
   const previousStepLabel =
     step === 1 ? "Back to camera choices" : "Previous step"
-  const liveExperience =
-    mode === "webcam" && step === 5 && !pendingVerification
-      ? bulbExperience
+  const tools =
+    !native && mode === "webcam" && step === 5 && !pendingVerification
+      ? experiences
       : undefined
-  const hasLiveView = native || !!liveExperience
+  const hasLiveView = native || !!tools?.length
+  const liveExperience = tools?.find((tool) => tool.label === openTool)
   const showExperience =
-    experienceOpen &&
-    resultView === "Tools" &&
-    liveExperience &&
-    !!activeCalibration &&
-    !capture
-  if (experienceOpen && !showExperience) {
-    setExperienceOpen(false)
+    liveExperience && resultView === "Tools" && !!activeCalibration && !capture
+  if (openTool && !showExperience) {
+    setOpenTool(null)
   }
   const adaptiveCapture = capture === "calibrate" || capture === "head"
   let headCalibration: AdaptiveHeadCalibration | undefined
@@ -3018,16 +3015,21 @@ export function RemoteEyeTrackingPage({
                     </button>
                   ))}
                 </div>
-                {liveExperience && resultView === "Tools" && (
-                  <button
-                    type="button"
-                    className={`eye-button primary mb-4 w-full ${EyeButtonStyles}`}
-                    disabled={!activeCalibration || !!capture}
-                    onClick={() => setExperienceOpen(true)}
-                  >
-                    {liveExperience.label}
-                  </button>
-                )}
+                {tools?.length && resultView === "Tools" ? (
+                  <div className="mb-4 grid gap-2 sm:grid-cols-2">
+                    {tools.map((tool) => (
+                      <button
+                        key={tool.label}
+                        type="button"
+                        className={`eye-button primary w-full ${EyeButtonStyles}`}
+                        disabled={!activeCalibration || !!capture}
+                        onClick={() => setOpenTool(tool.label)}
+                      >
+                        {tool.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
                 <div hidden={resultView !== "Check"}>
                   <RemoteValidationSummary
                     validation={validation}
@@ -3517,11 +3519,11 @@ export function RemoteEyeTrackingPage({
       )}
       {showExperience && (
         <liveExperience.View
-          key={tracker.webcamTrackingEpoch}
+          key={openTool}
           sample={liveSample}
-          point={point}
+          point={projectedPoint}
           maxAge={livePreviewLifetime(liveSample?.timing?.endToEndMs)}
-          onClose={() => setExperienceOpen(false)}
+          onClose={() => setOpenTool(null)}
         />
       )}
       {showGaze && !capture && !showExperience && (

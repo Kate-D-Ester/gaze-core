@@ -46,6 +46,8 @@ const { createRoot } =
   await import("../../apps/web/node_modules/react-dom/client")
 const { configurePreview, preview } =
   await import("../../apps/web/src/features/remote-eye-tracking/preview")
+const { webExperiences } =
+  await import("../../apps/web/src/features/web-experiences")
 const { RemoteEyeTrackingPage } =
   await import("../../apps/web/src/screens/remote-eye-tracking-page")
 
@@ -620,7 +622,9 @@ test.each([
         })
       }
       await act(async () =>
-        root.render(createElement(RemoteEyeTrackingPage, {}))
+        root.render(
+          createElement(RemoteEyeTrackingPage, { experiences: webExperiences })
+        )
       )
       if (!desktop) {
         await click(modeTitle as string)
@@ -835,27 +839,28 @@ test.each([
         for (const view of ["Check", "Live", "Adjust"]) {
           await chooseResult(view)
           expect(host.textContent).not.toContain("3D Bulb")
+          expect(host.textContent).not.toContain("Reef Catch")
         }
         await chooseResult("Tools")
-        expect(
-          buttons().filter((b) => b.textContent === "3D Bulb")
-        ).toHaveLength(1)
-        await click("3D Bulb")
-        expect(
-          host
-            .querySelector('dialog[aria-label="3D Bulb"]')
-            ?.hasAttribute("open")
-        ).toBe(true)
-        expect(host.querySelector(".remote-calibration")).toBeNull()
-        expect(host.querySelector("video")).toBe(video)
-        await click("Back to results")
-        expect(host.querySelector('dialog[aria-label="3D Bulb"]')).toBeNull()
-        expect(host.querySelector("video")).toBe(video)
-        expect(
-          host.querySelector(
-            '[aria-label="Results view"] [aria-pressed="true"]'
-          )?.textContent
-        ).toBe("Tools")
+        for (const label of ["3D Bulb", "Reef Catch"]) {
+          expect(buttons().filter((b) => b.textContent === label)).toHaveLength(
+            desktop ? 0 : 1
+          )
+          if (desktop) continue
+          await click(label)
+          const selector = 'dialog[aria-label="' + label + '"]'
+          expect(host.querySelector(selector)?.hasAttribute("open")).toBe(true)
+          expect(host.querySelector(".remote-calibration")).toBeNull()
+          expect(host.querySelector("video")).toBe(video)
+          await click("Back to results")
+          expect(host.querySelector(selector)).toBeNull()
+          expect(host.querySelector("video")).toBe(video)
+          expect(
+            host.querySelector(
+              '[aria-label="Results view"] [aria-pressed="true"]'
+            )?.textContent
+          ).toBe("Tools")
+        }
         await chooseResult("Live")
         expect(host.textContent).not.toContain("3D Bulb")
         if (desktop) return
