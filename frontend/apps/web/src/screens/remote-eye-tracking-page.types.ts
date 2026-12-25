@@ -108,7 +108,6 @@ export type LiveExperienceProps = {
 }
 
 export type RemoteEyeTrackingPageProps = {
-  experience?: { label: string; View: React.ComponentType<LiveExperienceProps> }
   controls?: (settings: React.ReactNode) => React.ReactNode
   cameraHelp?: (retry: () => void) => React.ReactNode
   permission?: React.ReactNode

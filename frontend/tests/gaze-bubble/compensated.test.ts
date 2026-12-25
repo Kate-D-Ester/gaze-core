@@ -76,11 +76,13 @@ test("switching to and from server stabilization clears history and preserves ex
   expect(filter.update(input([NaN, 0.5], 560, true), options, 560)).toBeNull()
 })
 
-test("a server position reaches the renderer immediately, even during an old animation", async () => {
+test("large server jumps land immediately while the ring animates and clears on loss", async () => {
   const { BubbleAnimator } =
     await import("../../apps/web/src/features/gaze-bubble/bubble-motion")
   let position: Point | undefined
-  const animator = new BubbleAnimator((x, y) => {
+  let shape = ""
+  const animator = new BubbleAnimator((x, y, transform) => {
+    shape = transform
     position = [x, y]
   })
   const filter = new GazeBubbleProcessor()
@@ -111,7 +113,13 @@ test("a server position reaches the renderer immediately, even during an old ani
         state.serviceStabilized
       )
       expect(position).toEqual([point[0] * 1440, point[1] * 900])
-      expect(pending).toBe(false)
+      if (i === 0) expect(pending).toBe(false)
+      else {
+        expect(pending).toBe(true)
+        expect(shape).toContain("scale(1,0.")
+        animator.clear()
+        expect(pending).toBe(false)
+      }
     }
   } finally {
     animator.clear()

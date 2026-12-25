@@ -44,8 +44,8 @@ const React = await import("../../apps/web/node_modules/react")
 const { act, createElement } = React
 const { createRoot } =
   await import("../../apps/web/node_modules/react-dom/client")
-const { bulbExperience } =
-  await import("../../apps/web/src/features/bulb/bulb-preview")
+const { configurePreview, preview } =
+  await import("../../apps/web/src/features/remote-eye-tracking/preview")
 const { RemoteEyeTrackingPage } =
   await import("../../apps/web/src/screens/remote-eye-tracking-page")
 
@@ -123,6 +123,7 @@ function captureBoundary() {
 
 test.each([
   [false, "fixture-webcam", "Webcam-based eye tracker"],
+  [true, "fixture-desktop", "Webcam-based eye tracker"],
   [true, "fixture-webcam", "Webcam-based eye tracker"],
   [false, "", "Webcam-based eye tracker"],
   [true, "", "Webcam-based eye tracker"],
@@ -141,6 +142,8 @@ test.each([
     includeHeadMovement = false,
     partialIrPupils = false
   ) => {
+    const desktop = cameraId === "fixture-desktop"
+    const previousPreview = preview()
     const mobile = modeTitle === "Mobile eye tracker"
     const fiveDotSetup = mobile || modeTitle === "Webcam-based eye tracker"
     const cameraPosition = mobile ? "left-center" : "top-center"
@@ -609,44 +612,51 @@ test.each([
         await Promise.resolve()
       }
       const tick = () => act(advanceFrame)
+      if (desktop) {
+        configurePreview({
+          desktop: true,
+          endpoint: "http://localhost:4000",
+          ticket: async () => "fixture",
+        })
+      }
       await act(async () =>
-        root.render(
-          createElement(RemoteEyeTrackingPage, { experience: bulbExperience })
+        root.render(createElement(RemoteEyeTrackingPage, {}))
+      )
+      if (!desktop) {
+        await click(modeTitle as string)
+        await click("Start camera")
+        await tick()
+        expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
+          "Calibration"
         )
-      )
-      await click(modeTitle as string)
-      await click("Start camera")
-      await tick()
-      expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
-        "Calibration"
-      )
-      expect(host.querySelector(".remote-steps")?.textContent).not.toContain(
-        "Position"
-      )
-      const cameraStep = host.querySelector<HTMLButtonElement>(
-        '.remote-steps button[aria-label="2. Camera"]'
-      )
-      expect(cameraStep).not.toBeNull()
-      await act(async () => cameraStep!.click())
-      expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
-        "Camera"
-      )
-      await click("Continue to calibration")
-      await act(async () => {
-        host
-          .querySelector<HTMLButtonElement>(
-            '.remote-page-heading button[aria-label="Previous step"]'
-          )!
-          .click()
-      })
-      expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
-        "Camera"
-      )
-      expect(stopped).toBe(0)
-      await click("Back to camera choices")
-      expect(host.querySelectorAll(".remote-mode-card")).toHaveLength(3)
-      expect(stopped).toBe(1)
-      await click(modeTitle as string)
+        expect(host.querySelector(".remote-steps")?.textContent).not.toContain(
+          "Position"
+        )
+        const cameraStep = host.querySelector<HTMLButtonElement>(
+          '.remote-steps button[aria-label="2. Camera"]'
+        )
+        expect(cameraStep).not.toBeNull()
+        await act(async () => cameraStep!.click())
+        expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
+          "Camera"
+        )
+        await click("Continue to calibration")
+        await act(async () => {
+          host
+            .querySelector<HTMLButtonElement>(
+              '.remote-page-heading button[aria-label="Previous step"]'
+            )!
+            .click()
+        })
+        expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
+          "Camera"
+        )
+        expect(stopped).toBe(0)
+        await click("Back to camera choices")
+        expect(host.querySelectorAll(".remote-mode-card")).toHaveLength(3)
+        expect(stopped).toBe(1)
+        await click(modeTitle as string)
+      }
       await click("Start camera")
       await tick()
       expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
@@ -801,7 +811,7 @@ test.each([
       expect(validationPromptShown).toBe(true)
       expect(Boolean(host.querySelector(".remote-calibration"))).toBe(false)
       targetBounds?.mockRestore()
-      if (cameraId === "fixture-webcam") {
+      if (cameraId === "fixture-webcam" || desktop) {
         const video = host.querySelector("video")
         expect(video).not.toBeNull()
         const chooseResult = async (name: string) =>
@@ -817,7 +827,11 @@ test.each([
         const gazeWasVisible = buttons().some(
           (b) => b.textContent === "Hide gaze dot"
         )
-        await chooseResult("Live")
+        expect(
+          host.querySelector(
+            '[aria-label="Results view"] [aria-pressed="true"]'
+          )?.textContent
+        ).toBe(desktop ? "Live" : "Check")
         await click("3D Bulb")
         expect(
           host
@@ -829,6 +843,14 @@ test.each([
         await click("Back to results")
         expect(host.querySelector('dialog[aria-label="3D Bulb"]')).toBeNull()
         expect(host.querySelector("video")).toBe(video)
+        await chooseResult(desktop ? "Check" : "Live")
+        await click("3D Bulb")
+        expect(
+          host.querySelector('dialog[aria-label="3D Bulb"][open]')
+        ).not.toBeNull()
+        await click("Back to results")
+        expect(host.querySelector("video")).toBe(video)
+        if (desktop) return
         if (!gazeWasVisible) await click("Hide gaze dot")
         await chooseResult("Check")
       } else if (mobile || !fiveDotSetup)
@@ -2115,6 +2137,7 @@ test.each([
       expect(stopped).toBe(3 + Number(reloadProfile))
     } finally {
       await act(async () => root.unmount())
+      if (desktop) configurePreview(previousPreview)
       targetBounds?.mockRestore()
       movement.mockRestore()
       fit.mockRestore()
