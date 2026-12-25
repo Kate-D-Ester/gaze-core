@@ -53,4 +53,4 @@ export type ServerReading = {
 export type ServerFrame = Pick<
   ServerReading,
   "observation" | "epoch" | "display"
->
+> & { validating?: boolean }

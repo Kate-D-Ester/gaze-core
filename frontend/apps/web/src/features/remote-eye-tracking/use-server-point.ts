@@ -10,6 +10,7 @@ import type {
   ServerReading,
   ServerFrame,
 } from "./preview.types"
+import { SCREEN_FRAME_MAX_AGE_MS } from "../tracking-calibration/screen-calibration-protocol"
 import { AuthorizationError, preview, measurement } from "./preview"
 
 // Give a slow detector time to replace its last point, bounded by source age.
@@ -28,7 +29,8 @@ export function useServerPoint(
   model: RemoteCalibration | null,
   observation: RemoteObservation | null,
   epoch: number,
-  display?: DisplayCorrection
+  display?: DisplayCorrection,
+  validating = false
 ) {
   const [reading, setReading] = useState<ServerReading | null>(null)
   const [status, setStatus] = useState("Connecting")
@@ -46,7 +48,9 @@ export function useServerPoint(
     let watchdog: ReturnType<typeof setTimeout>
     let expiry: ReturnType<typeof setTimeout>
     let sequence = 0
-    let pending: ServerFrame | null = null
+    // Validation needs a continuous series of distinct camera frames.
+    // Bound outstanding work and keep only the newest unsent frame.
+    const pending = new Map<number, ServerFrame>()
     let latest: ServerFrame | null = null
     let delay = 500
     function queue(value: ServerFrame | null) {
@@ -62,7 +66,7 @@ export function useServerPoint(
         socket.close()
         socket = undefined
       }
-      pending = null
+      pending.clear()
       latest = null
       send.current = queue
       clearTimeout(watchdog)
@@ -76,29 +80,32 @@ export function useServerPoint(
       if (!value) {
         clearTimeout(watchdog)
         latest = null
-        pending = null
+        pending.clear()
         setReading(null)
         return
       }
-      if (pending) {
+      if (pending.size >= (value.validating ? 4 : 1)) {
         latest = value
         return
       }
       if (socket?.readyState !== WebSocket.OPEN) {
         return
       }
-      pending = value
+      latest = null
+      pending.set(++sequence, value)
       socket.send(
         JSON.stringify({
           type: "frame",
-          sequence: ++sequence,
+          sequence,
           epoch: value.epoch,
           display: value.display,
           observation: measurement(value.observation),
         })
       )
-      clearTimeout(watchdog)
-      watchdog = setTimeout(disconnect, 3000)
+      if (pending.size === 1) {
+        clearTimeout(watchdog)
+        watchdog = setTimeout(disconnect, 3000)
+      }
     }
     async function connect() {
       try {
@@ -145,19 +152,26 @@ export function useServerPoint(
             }
             return
           }
-          if (
-            response.type !== "point" ||
-            !pending ||
-            sequence !== response.sequence
-          ) {
+          const frame = pending.get(response.sequence)
+          if (response.type !== "point" || !frame) {
             return
           }
-          const { observation: sample, epoch: sampleEpoch, display } = pending
-          pending = null
+          const { observation: sample, epoch: sampleEpoch, display } = frame
+          // WebSocket responses are ordered. Ignore any superseded replies.
+          for (const id of pending.keys()) {
+            if (id <= response.sequence) {
+              pending.delete(id)
+            }
+          }
           clearTimeout(watchdog)
+          if (pending.size) {
+            watchdog = setTimeout(disconnect, 3000)
+          }
           clearTimeout(expiry)
           const remaining =
-            livePreviewLifetime(sample.timing?.endToEndMs) -
+            (frame.validating
+              ? SCREEN_FRAME_MAX_AGE_MS
+              : livePreviewLifetime(sample.timing?.endToEndMs)) -
             (performance.now() - sample.timestamp)
           const validPoint = (point: unknown) =>
             point === null ||
@@ -229,8 +243,10 @@ export function useServerPoint(
     }
   }, [model])
   useEffect(() => {
-    send.current?.(observation ? { observation, epoch, display } : null)
-  }, [model, observation, epoch, display])
+    send.current?.(
+      observation ? { observation, epoch, display, validating } : null
+    )
+  }, [model, observation, epoch, display, validating])
   const current =
     reading?.model === model &&
     reading?.epoch === epoch &&

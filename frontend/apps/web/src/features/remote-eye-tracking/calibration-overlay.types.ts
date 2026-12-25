@@ -36,6 +36,8 @@ export type RemoteTargetEvent = {
 }
 
 export type RemoteCalibrationOverlayProps = {
+  waitingMessage?: string
+  requiredValidation?: boolean
   latest: RefObject<RemoteObservation | null>
   repairTargets?: [number, number][]
   targets?: [number, number][]

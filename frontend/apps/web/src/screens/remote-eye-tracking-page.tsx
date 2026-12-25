@@ -840,18 +840,23 @@ export function RemoteEyeTrackingPage({
     () => ({ alignment, offset: [offsetX, offsetY] as Point }),
     [alignment, offsetX, offsetY]
   )
+  const validatingWebcam =
+    mode === "webcam" &&
+    (capture === "validate" || capture === "check" || capture === "detailed")
   const server = useServerPoint(
     activeCalibration,
     observation,
     tracker.webcamTrackingEpoch,
-    displayCorrection
+    displayCorrection,
+    validatingWebcam
   )
   const serviceLabel = activeCalibration ? server.status : "Video stays local"
   const liveSample = server.reading?.observation ?? null
   const latestReading = useRef<RemoteObservation | null>(null)
   useEffect(() => {
-    latestReading.current = liveSample
-  }, [liveSample])
+    latestReading.current =
+      validatingWebcam && !server.reading?.point ? null : liveSample
+  }, [liveSample, validatingWebcam, server.reading])
   const cursorMotion = useMemo(
     () =>
       mode === "webcam" && liveSample ? webcamMotion(liveSample) : undefined,
@@ -3452,6 +3457,10 @@ export function RemoteEyeTrackingPage({
         <RemoteCalibrationOverlay
           key={capture}
           latest={latestReading}
+          waitingMessage={pausedGazeLabel}
+          requiredValidation={
+            mode === "webcam" && pendingVerification && capture === "validate"
+          }
           captureViewport={fiveDotSetup ? undefined : viewport}
           targets={
             capture === "gaze-shifts" ? shiftTargets : CHECK_TARGETS[capture]

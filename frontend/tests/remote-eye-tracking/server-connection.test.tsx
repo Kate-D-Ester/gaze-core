@@ -112,3 +112,71 @@ test("desktop publishes only server responses and clears output on disconnect", 
     Object.assign(globalThis, { WebSocket: original })
   }
 })
+
+test("webcam validation pipelines bounded frames and scores replies against their own camera timestamps", async () => {
+  const original = globalThis.WebSocket
+  const root = createRoot(document.createElement("div"))
+  const model = { mode: "webcam" } as RemoteCalibration
+  const sent: number[] = []
+  let socket: Connection
+  class Connection {
+    static OPEN = 1
+    readyState = 1
+    onmessage?: (event: { data: string }) => void
+    constructor() {
+      socket = this
+    }
+    send(data: string) {
+      sent.push(JSON.parse(data).observation.timestamp)
+    }
+    receive(data: object) {
+      this.onmessage?.({ data: JSON.stringify(data) })
+    }
+    close() {
+      this.readyState = 3
+    }
+  }
+  let result: number | undefined
+  function Tracker({ sample }: { sample: RemoteObservation }) {
+    result = useServerPoint(model, sample, 0, undefined, true).reading
+      ?.observation.timestamp
+    return null
+  }
+  try {
+    Object.assign(globalThis, { WebSocket: Connection })
+    configurePreview({
+      desktop: true,
+      endpoint: "http://localhost",
+      ticket: async () => "ticket",
+    })
+    const start = performance.now()
+    const render = (timestamp: number) =>
+      act(async () =>
+        root.render(
+          createElement(Tracker, {
+            sample: { timestamp, quality: 1 } as RemoteObservation,
+          })
+        )
+      )
+    await render(start - 450)
+    await act(async () => socket.receive({ type: "ready" }))
+    for (let i = 0; i < 6; i++) await render(start - 380 + i * 40)
+    expect(sent).toEqual([start - 380, start - 340, start - 300, start - 260])
+    await act(async () =>
+      socket.receive({ type: "point", sequence: 1, point: [0.5, 0.5] })
+    )
+    expect(result).toBe(start - 380)
+    expect(sent.at(-1)).toBe(start - 180)
+    await act(async () =>
+      socket.receive({ type: "point", sequence: 3, point: [0.4, 0.3] })
+    )
+    await act(async () =>
+      socket.receive({ type: "point", sequence: 2, point: [0.2, 0.1] })
+    )
+    expect(result).toBe(start - 300)
+  } finally {
+    await act(async () => root.unmount())
+    configurePreview(undefined)
+    Object.assign(globalThis, { WebSocket: original })
+  }
+})

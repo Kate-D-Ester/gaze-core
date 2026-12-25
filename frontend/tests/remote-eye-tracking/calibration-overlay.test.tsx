@@ -288,7 +288,8 @@ async function tick(
   moving = false,
   errorX = 0,
   spatialFeature: boolean | "full-face-ir" = false,
-  missingBasePoint = false
+  missingBasePoint = false,
+  delayMs = 0
 ) {
   now += elapsed
   const dot = host.querySelector<HTMLElement>(".remote-target")
@@ -303,7 +304,7 @@ async function tick(
   const leanY = moving ? Math.sin(now / 1100) : 0
   const depth = moving ? Math.sin(now / 1450) : 0
   latest.current = {
-    timestamp: now,
+    timestamp: now - delayMs,
     width: 640,
     height: 480,
     // Deliberately unchanged at every target: remote capture must not add a direction gate.
@@ -1353,4 +1354,61 @@ test("screen and remote setup sample near the perimeter instead of leaving a lar
       expect(Math.max(...values)).toBeGreaterThanOrEqual(0.96)
     }
   }
+})
+
+test("delayed validation frames are not mistaken for missing camera readings", async () => {
+  await render({
+    autoStart: true,
+    calibration: { mode: "webcam" } as NonNullable<
+      RemoteCalibrationOverlayProps["calibration"]
+    >,
+    targets: [[0.5, 0.5]],
+  })
+  for (let frame = 0; frame < 70 && !complete.mock.calls.length; frame++) {
+    await tick(50, null, true, false, 0, false, false, 380)
+    for (let i = 0; i < 3; i++) {
+      now += 50
+      const queued = [...frames.values()]
+      frames.clear()
+      await act(async () => queued.forEach((callback) => callback(now)))
+    }
+  }
+  const [samples, , attempts] = complete.mock.calls[0]!
+  expect(samples).toHaveLength(18)
+  expect(attempts).toEqual(samples)
+})
+
+test("a disconnected required validation retries just the interrupted dot", async () => {
+  await render({
+    autoStart: true,
+    requiredValidation: true,
+    waitingMessage: "Tracking disconnected · reconnecting",
+    calibration: { mode: "webcam" } as NonNullable<
+      RemoteCalibrationOverlayProps["calibration"]
+    >,
+    targets: [
+      [0.2, 0.5],
+      [0.8, 0.5],
+    ],
+  })
+  for (let i = 0; i < 29; i++) await tick(100)
+  latest.current = null
+  for (const delay of [1000, 9000]) {
+    now += delay
+    const queued = [...frames.values()]
+    frames.clear()
+    await act(async () => queued.forEach((callback) => callback(now)))
+    if (delay === 1000)
+      expect(host.textContent).toContain("Tracking disconnected")
+  }
+  expect(complete).not.toHaveBeenCalled()
+  const retry = host.querySelector<HTMLButtonElement>(
+    '[aria-label="Retry capture"]'
+  )
+  expect(retry).not.toBeNull()
+  await act(async () => retry!.click())
+  for (let i = 0; i < 40 && !complete.mock.calls.length; i++) await tick(100)
+  const [samples, , attempts] = complete.mock.calls[0]!
+  expect(samples).toHaveLength(36)
+  expect(attempts).toEqual(samples)
 })
