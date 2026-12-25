@@ -69,7 +69,8 @@ void listen<Sample>("sample", ({ payload }) => {
   animator.move(
     bubble.center[0] * innerWidth,
     bubble.center[1] * innerHeight,
-    size.maximum / size.diameter
+    size.maximum / size.diameter,
+    bubble.serviceStabilized
   )
   cursor.classList.add("visible")
   expiry = window.setTimeout(clear, 350)

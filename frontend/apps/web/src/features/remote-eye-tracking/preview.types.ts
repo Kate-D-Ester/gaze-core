@@ -6,7 +6,7 @@ import type {
 export type PreviewOutput = {
   size?: import("../gaze-bubble/bubble-size").BubbleSize
   point: Point | null
-  motion?: import("../gaze-bubble/adaptive-gaze-filter.types").GazeMotion
+  motion?: import("../gaze-bubble/gaze-bubble.types").GazeBubbleSample["motion"]
   quality: number
   timestamp: number
 }

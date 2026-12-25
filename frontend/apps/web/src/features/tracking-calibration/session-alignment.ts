@@ -119,8 +119,12 @@ export function evaluateCenterRecenter(
     return { status: "unstable", reason: "insufficient-frames" }
   }
   function correctedFixation(delta: AlignmentPoint): AlignmentPoint | null {
-    const displayed = points.map(([x, y]) =>
-      applyAreaCorrections([x + delta[0], y + delta[1]], areas)!
+    const displayed = points.map(([x, y], index) =>
+      applyAreaCorrections(
+        [x + delta[0], y + delta[1]],
+        areas,
+        readings[index]!.areaWeight
+      )!
     )
     const [x, y] = fixationMedian(displayed)
     const jitter = Math.sqrt(
@@ -504,9 +508,10 @@ export const DETAILED_CHECK_TARGETS: AlignmentPoint[] = [
 
 export function applyAreaCorrections(
   point: AlignmentPoint | null,
-  areas?: AreaCorrections
+  areas?: AreaCorrections,
+  areaWeight?: number
 ): AlignmentPoint | null {
-  if (!point || !areas) {
+  if (!point || !areas || areaWeight === 0) {
     return point
   }
   const area = screenArea(point)
@@ -535,17 +540,25 @@ export function applyAreaCorrections(
   const xMidline = Math.abs(point[0] - 0.5)
   const yMidline = Math.abs(point[1] - 0.5)
   const size = Math.max(Math.abs(dx), Math.abs(dy))
+  // The compensated estimate already includes corner correction. Keep the
+  // outer six percent available for genuine eye movement on each axis.
+  const inset = areaWeight === undefined ? 0 : 0.06
+  const support = areaWeight ?? 1
   return [
     point[0] +
-      limitOutwardShift(
-        point[0],
-        taperAreaShift(dx, dy, size, xMidline, yMidline)
-      ),
+      support *
+        limitOutwardShift(
+          point[0],
+          taperAreaShift(dx, dy, size, xMidline, yMidline),
+          inset
+        ),
     point[1] +
-      limitOutwardShift(
-        point[1],
-        taperAreaShift(dy, dx, size, yMidline, xMidline)
-      ),
+      support *
+        limitOutwardShift(
+          point[1],
+          taperAreaShift(dy, dx, size, yMidline, xMidline),
+          inset
+        ),
   ]
 }
 
@@ -566,19 +579,20 @@ function taperAreaShift(
   return shift * t * t * (3 - 2 * t)
 }
 
-function limitOutwardShift(position: number, shift: number) {
+function limitOutwardShift(position: number, shift: number, inset: number) {
   // Leave room for motion at the edge before the cursor display clips it.
   const amount = 0.55
   return Math.max(
-    -amount * Math.max(0, position),
-    Math.min(shift, amount * Math.max(0, 1 - position))
+    -amount * Math.max(0, position - inset),
+    Math.min(shift, amount * Math.max(0, 1 - position - inset))
   )
 }
 
 function preservesAreaResponse(
   area: ScreenArea,
   shifts: AlignmentPoint[],
-  { width, height }: ValidationViewport
+  { width, height }: ValidationViewport,
+  weight?: number
 ) {
   const x = area.endsWith("right") ? 0.5 : 0
   const y = area.startsWith("bottom") ? 0.5 : 0
@@ -595,14 +609,14 @@ function preservesAreaResponse(
   for (let row = 0; row <= AREA_RESPONSE_GRID; row++) {
     for (let col = 0; col <= AREA_RESPONSE_GRID; col++) {
       const start: AlignmentPoint = [x + col * step, y + row * step]
-      const from = applyAreaCorrections(start, correction)!
+      const from = applyAreaCorrections(start, correction, weight)!
       for (const [dx, dy] of directions) {
         const endX = start[0] + (distance * dx) / width
         const endY = start[1] + (distance * dy) / height
         if (endX < x || endX > x + 0.5 || endY < y || endY > y + 0.5) {
           continue
         }
-        const to = applyAreaCorrections([endX, endY], correction)!
+        const to = applyAreaCorrections([endX, endY], correction, weight)!
         const advance =
           (to[0] - from[0]) * width * dx + (to[1] - from[1]) * height * dy
         if (!(advance >= MIN_AREA_RESPONSE * distance)) {
@@ -622,7 +636,11 @@ export function retainResponsiveAreaCorrections(
   let changed = false
   for (const area of QUARTERS) {
     const shifts = areas[area]
-    if (shifts && !preservesAreaResponse(area, shifts, viewport)) {
+    if (
+      shifts &&
+      (!preservesAreaResponse(area, shifts, viewport) ||
+        !preservesAreaResponse(area, shifts, viewport, 1))
+    ) {
       delete next[area]
       changed = true
     }
@@ -748,9 +766,20 @@ export function assessAreaCorrection(
   const beforePx = holdoutMean(before)
   const afterPx = holdoutMean(after)
   const scores = { area, beforePx, afterPx }
-  const worse = before.find((dot, index) =>
-    worsensAreaDot(dot, after[index], 1)
-  )
+  const compensated = readings.some((r) => r.areaWeight !== undefined)
+  let worse = before.find((dot, index) => worsensAreaDot(dot, after[index], 1))
+  // A partial correction can pass during a turn but overshoot once the
+  // head returns. Check the same samples at full strength before accepting.
+  if (
+    !worse &&
+    readings.some((r) => r.areaWeight !== undefined && r.areaWeight < 1)
+  ) {
+    const full = readings.map((r) => ({ ...r, areaWeight: 1 }))
+    const proposed = scoreAreaReadings(full, viewport, candidate)
+    worse = scoreAreaReadings(full, viewport, current).find((dot, i) =>
+      worsensAreaDot(dot, proposed[i], 1)
+    )
+  }
   if (worse) {
     return {
       decision: {
@@ -766,7 +795,10 @@ export function assessAreaCorrection(
   if (referenceCheckIssue(reference, viewport, current, candidate)) {
     return { decision: { ...scores, reason: "worse-reference" } }
   }
-  if (!preservesAreaResponse(area, shifts, viewport)) {
+  if (
+    !preservesAreaResponse(area, shifts, viewport) ||
+    (compensated && !preservesAreaResponse(area, shifts, viewport, 1))
+  ) {
     return { decision: { ...scores, reason: "compressed-response" } }
   }
   return { shifts, decision: { ...scores, reason: "applied" } }
@@ -968,7 +1000,7 @@ function scoreAreaReadings(
   return evaluateValidation(
     readings.map((reading) => ({
       ...reading,
-      point: applyAreaCorrections(reading.point, areas),
+      point: applyAreaCorrections(reading.point, areas, reading.areaWeight),
     })),
     viewport
   ).targets

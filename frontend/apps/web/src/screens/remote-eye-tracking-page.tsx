@@ -801,6 +801,7 @@ export function RemoteEyeTrackingPage({
       target,
       targetId,
       timestamp: observation.timestamp,
+      areaWeight: observation.serviceAreaWeight,
       point: projectViewport(
         remoteScreenPoint(
           calibration && serverPoint(observation),

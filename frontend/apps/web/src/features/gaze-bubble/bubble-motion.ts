@@ -64,7 +64,12 @@ export class BubbleAnimator {
     this.request = 0
     this.last = 0
   }
-  move(x: number, y: number, maxScale = Infinity) {
+  move(x: number, y: number, maxScale = Infinity, immediate = false) {
+    if (immediate) {
+      this.clear()
+      this.render(x, y, "")
+      return
+    }
     this.maxScale = Math.max(1, maxScale)
     const now = performance.now()
     this.motion.move(x, y, now, !!this.reduced?.matches || !this.last)

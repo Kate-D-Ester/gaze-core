@@ -251,11 +251,25 @@ export function GazeBubbleOverlay({
   useLayoutEffect(() => {
     if (view && x !== undefined && y !== undefined) {
       target.current = { x: view.width * x, y: view.height * y }
-      animator.current?.move(target.current.x, target.current.y, maxScale)
+      animator.current?.move(
+        target.current.x,
+        target.current.y,
+        maxScale,
+        bubble?.serviceStabilized
+      )
     } else {
       animator.current?.clear()
     }
-  }, [view, x, y, maxScale, profile, resetKey, trackingEpoch])
+  }, [
+    view,
+    x,
+    y,
+    maxScale,
+    profile,
+    resetKey,
+    trackingEpoch,
+    bubble?.serviceStabilized,
+  ])
   const drawUncertainty = showUncertainty && !placement?.edge
   if (indicator) {
     status = [placement?.edge ? OUTSIDE_STATUS : RAW_OUTSIDE_STATUS, status]

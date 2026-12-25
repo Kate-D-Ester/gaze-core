@@ -489,7 +489,19 @@ export function predictRemoteGaze(
   calibration: RemoteCalibration,
   observation: RemoteObservation,
 ): Point | null {
-  const point = predictUnadjustedGaze(calibration, observation);
+  return applyMovementAdjustment(
+    predictUnadjustedGaze(calibration, observation),
+    calibration,
+    observation,
+  );
+}
+
+// Movement checks measure residual error on the currently active predictor.
+export function applyMovementAdjustment(
+  point: Point | null,
+  calibration: RemoteCalibration,
+  observation: RemoteObservation,
+): Point | null {
   const drift = calibration.webcamDrift;
   const pose = observation.pose;
   if (!point || !pose || observation.singleRgbEye) {

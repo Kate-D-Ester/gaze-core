@@ -20,7 +20,7 @@ export function pitchBalancedY(
 }
 // Approximate projected setback from the canthi to the center of rotation,
 // expressed as a fraction of eye width. Five gaze dots fit only screen axes.
-const EYE_CENTER_SETBACK = 0.16;
+export const EYE_CENTER_SETBACK = 0.16;
 
 export function webcamDepthTravel(
   pose: HeadPose,

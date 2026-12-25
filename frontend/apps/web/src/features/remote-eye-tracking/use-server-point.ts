@@ -171,12 +171,24 @@ export function useServerPoint(
             disconnect()
             return
           }
+          const weight = response.areaWeight
+          if (
+            weight !== undefined &&
+            (!Number.isFinite(weight) || weight < 0 || weight > 1)
+          ) {
+            disconnect()
+            return
+          }
           if (remaining > 0) {
             setReading({
               model: model!,
               observation: Object.assign(
                 { ...sample },
-                { servicePoint: response.point }
+                {
+                  servicePoint: response.point,
+                  serviceAreaWeight: weight,
+                  serviceStabilized: response.stabilized === true,
+                }
               ),
               display,
               calibrated: display ? response.calibrated : response.point,
