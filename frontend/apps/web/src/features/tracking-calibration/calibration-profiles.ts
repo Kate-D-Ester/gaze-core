@@ -69,6 +69,56 @@ function isContext(value: unknown): value is CalibrationContext {
       (typeof value.geometryId === "string" && value.geometryId.length <= 80))
   )
 }
+function isSavedValidation(value: unknown) {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.viewport) ||
+    !isRecord(value.result)
+  ) {
+    return false
+  }
+  const { width, height } = value.viewport
+  const result = value.result
+  const minimum = value.minimumSamples
+  const validMetrics = (row: Record<string, unknown>) =>
+    [
+      row.meanPixels,
+      row.rmsPixels,
+      row.p95Pixels,
+      row.jitterPixels,
+      row.sampleCount,
+    ].every((n) => isFiniteNumber(n) && n >= 0) &&
+    isFiniteNumber(row.validFraction) &&
+    row.validFraction >= 0.9 &&
+    row.validFraction <= 1
+  return (
+    isFiniteNumber(width) &&
+    width > 0 &&
+    isFiniteNumber(height) &&
+    height > 0 &&
+    (minimum === 4 || minimum === 18) &&
+    validMetrics(result) &&
+    (result.displayed == null ||
+      (isRecord(result.displayed) &&
+        (result.displayed.jitterPixels == null ||
+          isFiniteNumber(result.displayed.jitterPixels)))) &&
+    Array.isArray(result.targets) &&
+    result.targets.length > 0 &&
+    result.targets.length <= 100 &&
+    result.targets.length === result.targetCount &&
+    result.targetCount === result.attemptedTargetCount &&
+    result.targets.every(
+      (dot: unknown) =>
+        isRecord(dot) &&
+        validMetrics(dot) &&
+        isFiniteNumber(dot.sampleCount) &&
+        dot.sampleCount >= minimum &&
+        (typeof dot.targetId === "string" || isFiniteNumber(dot.targetId)) &&
+        isVector(dot.target, 2) &&
+        (dot.biasPixels === null || isVector(dot.biasPixels, 2))
+    )
+  )
+}
 function isProfile(value: unknown): value is CalibrationProfile {
   if (
     !isRecord(value) ||
@@ -146,16 +196,21 @@ function isProfile(value: unknown): value is CalibrationProfile {
     }
   }
   const payload = value.payload
-  if (!isRecord(payload) || !hasOnlyKeys(payload, ["kind", "model"])) {
+  if (!isRecord(payload)) {
     return false
   }
   if (payload.kind === "screen") {
     return (
-      value.context.tracker === "screen" && isScreenCalibration(payload.model)
+      hasOnlyKeys(payload, ["kind", "model"]) &&
+      value.context.tracker === "screen" &&
+      isScreenCalibration(payload.model)
     )
   }
   return (
     payload.kind === "remote" &&
+    hasOnlyKeys(payload, ["kind", "model", "validation"]) &&
+    (payload.validation === undefined ||
+      isSavedValidation(payload.validation)) &&
     isRemoteCalibration(payload.model) &&
     value.context.tracker === payload.model.mode &&
     value.context.featureVersion ===
@@ -198,11 +253,34 @@ export function readCalibrationProfiles(
     if (typeof value.selectedId === "string" && ids.has(value.selectedId)) {
       selectedId = value.selectedId
     }
-    return { version: 1, profiles, selectedId }
+    return {
+      version: 1,
+      profiles,
+      selectedId,
+      ...(isProfile(value.recent) &&
+        value.recent.context.tracker === "webcam" && { recent: value.recent }),
+    }
   } catch {
     return emptyLibrary()
   }
 }
+// The unnamed webcam calibration never takes a slot in the named library.
+export function rememberCalibration(
+  profile: CalibrationProfile,
+  storage?: ProfileWriteStorage
+) {
+  if (
+    !isProfile(profile) ||
+    profile.payload.kind !== "remote" ||
+    !profile.payload.validation ||
+    profile.context.tracker !== "webcam"
+  ) {
+    throw new Error("Cannot remember an incomplete webcam profile.")
+  }
+  const store = storage ?? window.localStorage
+  writeLibrary({ ...readCalibrationProfiles(store), recent: profile }, store)
+}
+
 export function saveCalibrationProfile(
   profile: CalibrationProfile,
   storage?: ProfileWriteStorage
@@ -227,7 +305,10 @@ export function saveCalibrationProfile(
     throw new Error("Profile storage is full. Replace or delete a profile.")
   }
   profiles.push({ ...profile, name })
-  writeLibrary({ version: 1, selectedId: profile.id, profiles }, store)
+  if (profile.context.tracker === "webcam") {
+    delete library.recent
+  }
+  writeLibrary({ ...library, selectedId: profile.id, profiles }, store)
 }
 function writeLibrary(
   library: CalibrationProfileLibrary,
@@ -251,8 +332,12 @@ export function selectCalibrationProfile(
 ): CalibrationProfileLibrary {
   const store = storage ?? window.localStorage
   const library = readCalibrationProfiles(store)
-  if (!library.profiles.some((profile) => profile.id === id)) {
+  const chosen = library.profiles.find((profile) => profile.id === id)
+  if (!chosen) {
     throw new Error("This profile is no longer available.")
+  }
+  if (chosen.context.tracker === "webcam") {
+    delete library.recent
   }
   const selected = { ...library, selectedId: id }
   writeLibrary(selected, store)

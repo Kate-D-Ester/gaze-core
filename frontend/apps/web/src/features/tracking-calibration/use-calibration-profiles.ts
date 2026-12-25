@@ -53,15 +53,14 @@ export function useSavedCalibration(
     (profile) => profile.context.tracker === context?.tracker
   )
   const load = useCallback(
-    (id: string): void => {
+    (id: string, automatic = false): void => {
       const current = callbacks.current
       if (!current.context || !current.ready || current.disabled) {
         return
       }
       try {
-        const profile = readCalibrationProfiles(storage).profiles.find(
-          (item) => item.id === id
-        )
+        const stored = readCalibrationProfiles(storage)
+        const profile = stored.profiles.find((item) => item.id === id)
         if (!profile) {
           throw new Error("This profile is no longer available.")
         }
@@ -76,7 +75,10 @@ export function useSavedCalibration(
         if (issue) {
           throw new Error(issue)
         }
-        const selectedLibrary = selectCalibrationProfile(profile.id, storage)
+        const selectedLibrary =
+          automatic && stored.recent
+            ? stored
+            : selectCalibrationProfile(profile.id, storage)
         current.onLoaded(
           profile.payload,
           profile.offset,
@@ -129,6 +131,19 @@ export function useSavedCalibration(
       return
     }
     restoredContext.current = contextKey
+    const recent = readCalibrationProfiles(storage).recent
+    if (
+      recent &&
+      checkCalibrationCompatibility(recent.context, current.context)
+        .compatible &&
+      !current.loadIssue?.(recent.payload)
+    ) {
+      current.onLoaded(recent.payload, recent.offset, recent.alignment ?? null)
+      setSelectionModel(recent.payload.model)
+      setSelectedId(null)
+      setMessage("Loaded · last calibration on this device")
+      return
+    }
     const compatible = library.profiles.filter(
       (profile) =>
         checkCalibrationCompatibility(profile.context, current.context!)
@@ -141,14 +156,14 @@ export function useSavedCalibration(
       eligible.find((profile) => profile.id === library.selectedId) ??
       eligible.at(-1)
     if (saved) {
-      load(saved.id)
+      load(saved.id, true)
     } else if (compatible.length) {
       const previous =
         compatible.find((profile) => profile.id === library.selectedId) ??
         compatible.at(-1)!
       setMessage(current.loadIssue?.(previous.payload) ?? "")
     }
-  }, [canLoad, contextKey, library, load])
+  }, [canLoad, contextKey, library, load, storage])
   function save(name: string, profileId?: string): boolean {
     if (!canSave || !payload || !context) {
       return false
@@ -168,6 +183,7 @@ export function useSavedCalibration(
         alignment: options.alignment ?? null,
       }
       saveCalibrationProfile(profile, storage)
+      options.onSaved?.()
       setSelectedId(profile.id)
       setLibrary(readCalibrationProfiles(storage))
       setError("")

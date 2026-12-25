@@ -4,9 +4,10 @@
 
 1. Sign in and open `/trial/remote-eye-tracking`. Choose your camera type, select the device and allow camera access. For local setup, see [Run locally](#run-locally).
 2. For an RGB webcam, center the lens above or below the display. Match the placement controls to your setup. Keep both eyes visible and use your normal posture.
-3. Follow the five calibration dots. Then run the detailed 13-dot check. The calibration fits your gaze; the check measures how well that fit works on separate observations.
+3. Follow the five calibration dots and complete the required check. The optional detailed check measures accuracy at 13 targets.
 4. In **Check**, compare each ring (target) with the filled dot (mean gaze). Select a target to see error. A stable cursor can still be consistently wrong. Check the edges, not only the center.
-5. Save a profile under **Tools** for this person and camera setup. After returning, check the center and corners before relying on the saved fit.
+5. The webcam tracker remembers the last completed calibration and required check on this device for the same account and compatible setup. A new completed calibration replaces this temporary copy. Save a named profile under **Tools** to keep it separately.
+6. Returning to **Check** shows the previous results and target dots. Run a fresh check to measure current accuracy. To replace saved results, choose **Keep this check on this device** or **Update profile with this check**. The profile stores summary measurements and per-target errors without camera frames or raw validation samples. Older profiles need one new check to populate the map.
 
 | Symptom | What to do |
 | --- | --- |

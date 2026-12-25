@@ -48,6 +48,7 @@ import type {
 } from "@/features/tracking-calibration/session-alignment.types"
 import { CalibrationProfileControls } from "@/features/tracking-calibration/calibration-profile-controls"
 import {
+  rememberCalibration,
   RGB_VIEWPORT_TOLERANCE_PX,
   viewportMatches,
   viewportMismatchReason,
@@ -57,6 +58,7 @@ import { useCameraIdentity } from "@/features/tracking-calibration/use-camera-id
 import type {
   CalibrationContext,
   CalibrationPayload,
+  SavedValidation,
 } from "@/features/tracking-calibration/calibration-profiles.types"
 import { useBubbleSettings } from "@/features/gaze-bubble/bubble-settings"
 import { GazeBubbleOverlay } from "@/features/gaze-bubble/gaze-bubble-overlay"
@@ -400,6 +402,7 @@ export function RemoteEyeTrackingPage({
     useState<CheckBiasAdjustment | null>(null)
   const [validationPresenceEpoch, setValidationPresenceEpoch] = useState(0)
   const [validation, setValidation] = useState<ValidationResult | null>(null)
+  const [retainedCheck, setRetainedCheck] = useState<SavedValidation>()
   const [experienceOpen, setExperienceOpen] = useState(false)
   const [resultView, setResultView] = useState(native ? "Live" : "Check")
   const [validationSize, setValidationSize] =
@@ -457,15 +460,29 @@ export function RemoteEyeTrackingPage({
   }, [])
   const resetLiveCheck = useCallback(() => {
     clearCorrectionChecks()
-    setValidation(null)
+    setValidationPresenceEpoch(-1)
+    if (retainedCheck) {
+      setValidation(retainedCheck.result)
+      setValidationSize(retainedCheck.viewport)
+      setValidationRequirements({
+        targetCount: retainedCheck.result.targetCount,
+        minimumSamples: retainedCheck.minimumSamples,
+      })
+      setValidationSamples([])
+    } else {
+      setValidation(null)
+    }
     setCapture(null)
     setShowGaze(false)
-  }, [clearCorrectionChecks])
+  }, [clearCorrectionChecks, retainedCheck])
   const clearCalibration = useCallback(() => {
     stopRecording("setup-changed")
     setBenchmark(null)
     setShiftReport(null)
     resetLiveCheck()
+    setValidation(null)
+    setValidationSize(null)
+    setRetainedCheck(undefined)
     setPendingVerification(false)
     setCalibration(null)
     setAreaHistory([])
@@ -652,10 +669,78 @@ export function RemoteEyeTrackingPage({
     fiveDotSetup,
     placement,
   ])
-  const profilePayload = useMemo<CalibrationPayload | null>(
-    () => (calibration ? { kind: "remote", model: calibration } : null),
-    [calibration]
+  const adjustedSinceValidation =
+    validation !== null &&
+    (viewChanged ||
+      alignment !== validationAlignment ||
+      offset.some((value, index) => value !== validationOffset[index]))
+  const assessment = assessValidation(
+    validation,
+    screenGeometry,
+    validationRequirements.targetCount,
+    validationRequirements.minimumSamples
   )
+  const currentCheck = useMemo<SavedValidation | undefined>(() => {
+    if (
+      mode !== "webcam" ||
+      !validation ||
+      !validationSize ||
+      adjustedSinceValidation ||
+      previousTrackingSession ||
+      assessment.status === "incomplete"
+    ) {
+      return undefined
+    }
+    return {
+      result: validation,
+      viewport: validationSize,
+      minimumSamples: validationRequirements.minimumSamples,
+    }
+  }, [
+    mode,
+    validation,
+    validationSize,
+    adjustedSinceValidation,
+    previousTrackingSession,
+    assessment.status,
+    validationRequirements.minimumSamples,
+  ])
+  const profilePayload = useMemo<CalibrationPayload | null>(
+    () =>
+      calibration
+        ? {
+            kind: "remote",
+            model: calibration,
+            validation: currentCheck ?? retainedCheck,
+          }
+        : null,
+    [calibration, currentCheck, retainedCheck]
+  )
+  function rememberCheck(check: SavedValidation) {
+    if (!profileContext || !calibration || projection?.changed) {
+      return "Could not remember this check. Reconnect the original camera and display."
+    }
+    try {
+      rememberCalibration(
+        {
+          id: "recent-webcam",
+          name: "Last webcam calibration",
+          updatedAt: new Date().toISOString(),
+          context: profileContext,
+          payload: { kind: "remote", model: calibration, validation: check },
+          offset,
+          alignment,
+        },
+        storage
+      )
+      setRetainedCheck(check)
+      return "Calibration and check saved on this device."
+    } catch (error) {
+      return error instanceof Error
+        ? error.message
+        : "Could not remember this check."
+    }
+  }
   const profiles = useSavedCalibration({
     storage,
     context: profileContext,
@@ -665,6 +750,7 @@ export function RemoteEyeTrackingPage({
     ready,
     disabled: !!capture || replaying || pendingVerification,
     onIncompatible: invalidateCalibration,
+    onSaved: () => setRetainedCheck(currentCheck ?? retainedCheck),
     onLoaded: (payload, savedOffset, savedAlignment) => {
       if (payload.kind !== "remote") {
         return
@@ -701,7 +787,17 @@ export function RemoteEyeTrackingPage({
       setRefinement(undefined)
       setSphereDiagnostic(null)
       setValidationSamples([])
-      setValidation(null)
+      const check = payload.validation
+      setRetainedCheck(check)
+      setValidation(check?.result ?? null)
+      setValidationSize(check?.viewport ?? null)
+      setValidationRequirements({
+        targetCount: check?.result.targetCount ?? 5,
+        minimumSamples: check?.minimumSamples ?? 18,
+      })
+      setValidationOffset(savedOffset)
+      setValidationAlignment(savedAlignment)
+      setValidationPresenceEpoch(-1)
       setViewport(loadedViewport)
       preview()?.captureDisplay?.()
       setAnchor(desktopFrame())
@@ -864,11 +960,6 @@ export function RemoteEyeTrackingPage({
     screenPoint: point,
   })
   const beforeHeadCorrection = server.reading?.before ?? null
-  const adjustedSinceValidation =
-    validation !== null &&
-    (viewChanged ||
-      alignment !== validationAlignment ||
-      offset.some((value, index) => value !== validationOffset[index]))
   const bubbleError =
     singleEye || adjustedSinceValidation || previousTrackingSession
       ? null
@@ -1637,6 +1728,18 @@ export function RemoteEyeTrackingPage({
         setShowGaze(true)
       }
       setStep(5)
+      if (
+        pendingVerification &&
+        result &&
+        mode === "webcam" &&
+        profileContext &&
+        captureStart.presenceEpoch === presenceEpoch
+      ) {
+        setNotice(
+          rememberCheck({ result, viewport: dimensions, minimumSamples })
+        )
+        return
+      }
       setNotice(
         result
           ? ""
@@ -1674,6 +1777,7 @@ export function RemoteEyeTrackingPage({
       )
       return
     }
+    setRetainedCheck(undefined)
     setPendingVerification(fiveDotSetup)
     setShowGaze(false)
     setCalibration(result.model)
@@ -1876,12 +1980,6 @@ export function RemoteEyeTrackingPage({
       Math.max(0, Math.min(1, (event.clientY - box.top) / box.height)),
     ]
   }
-  const assessment = assessValidation(
-    validation,
-    screenGeometry,
-    validationRequirements.targetCount,
-    validationRequirements.minimumSamples
-  )
   const accuracyVerified =
     assessment.status === "checked" &&
     !adjustedSinceValidation &&
@@ -2934,6 +3032,29 @@ export function RemoteEyeTrackingPage({
                     webcam={fiveDotSetup}
                     assessment={assessment}
                   />
+                  {currentCheck &&
+                    currentCheck.result !== retainedCheck?.result &&
+                    profiles.canSave &&
+                    !projection?.changed && (
+                      <button
+                        type="button"
+                        className={`eye-button ${EyeButtonStyles}`}
+                        onClick={() => {
+                          const selected = profiles.profiles.find(
+                            (item) => item.id === profiles.selectedId
+                          )
+                          if (selected) {
+                            void profiles.save(selected.name, selected.id)
+                          } else {
+                            setNotice(rememberCheck(currentCheck))
+                          }
+                        }}
+                      >
+                        {profiles.selectedId
+                          ? "Update profile with this check"
+                          : "Keep this check on this device"}
+                      </button>
+                    )}
                 </div>
                 {fiveDotSetup && (
                   <div

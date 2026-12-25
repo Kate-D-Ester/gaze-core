@@ -28,6 +28,7 @@ export type UseSavedCalibrationOptions = {
   disabled: boolean
   /** Return a reason before selecting a profile the current route cannot use. */
   loadIssue?: (payload: CalibrationPayload) => string | null
+  onSaved?: () => void
   onIncompatible?: (reason: string) => void
   onLoaded: (
     payload: CalibrationPayload,

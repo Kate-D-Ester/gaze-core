@@ -1055,6 +1055,20 @@ test.each([
         ).toBe(false)
       }
       expect(initialResult.validationSamples.length).toBeGreaterThan(0)
+      const recentCheck = () => {
+        const payload = readCalibrationProfiles().recent?.payload
+        return payload?.kind === "remote"
+          ? payload.validation?.result
+          : undefined
+      }
+      if (cameraId === "fixture-webcam") {
+        const library = readCalibrationProfiles()
+        expect(library.profiles).toHaveLength(0)
+        expect(recentCheck()).toEqual(initialResult.validation)
+        expect(JSON.stringify(library.recent)).not.toContain(
+          "validationSamples"
+        )
+      }
       expect(initialResult.liveTrace.length).toBeGreaterThan(0)
       const liveReading = initialResult.liveTrace.at(-1)
       expect(liveReading.observation.timestamp).toBeGreaterThan(0)
@@ -1818,11 +1832,51 @@ test.each([
         const cameraIdentity = Array.from(new Uint8Array(digest), (byte) =>
           byte.toString(16).padStart(2, "0")
         ).join("")
+        if (!mobile) {
+          // The optional checks above must leave the required check intact.
+          expect(recentCheck()).toEqual(initialResult.validation)
+          await act(async () => root.render(null))
+          await act(async () =>
+            root.render(createElement(RemoteEyeTrackingPage))
+          )
+          await click(modeTitle as string)
+          await click("Start camera")
+          for (
+            let i = 0;
+            i < 40 && !host.querySelector('[aria-label="Accuracy map"]');
+            i++
+          )
+            await tick()
+          expect(
+            host.querySelector('[aria-label="Accuracy map"]')
+          ).not.toBeNull()
+          const restored = await exportResult()
+          expect(restored.validation).toEqual(initialResult.validation)
+          expect(restored.previousTrackingSession).toBe(true)
+          expect(restored.accuracyVerified).toBe(false)
+          await runCheck("Detailed check")
+          expect(recentCheck()?.targetCount).toBe(5)
+          await click("Keep this check on this device")
+          expect(recentCheck()?.targetCount).toBe(13)
+        }
         saveCalibrationProfile({
           id: "personal-webcam",
           name: "Personal webcam",
           updatedAt: new Date().toISOString(),
-          payload: { kind: "remote", model: current.calibration },
+          payload: {
+            kind: "remote",
+            model: current.calibration,
+            ...(!mobile && {
+              validation: {
+                result: current.validation,
+                viewport: {
+                  width: window.innerWidth,
+                  height: window.innerHeight,
+                },
+                minimumSamples: 18,
+              },
+            }),
+          },
           offset: current.gazeOffset,
           alignment: current.sessionAlignment,
           context: {
@@ -1860,6 +1914,13 @@ test.each([
         )
         expect(host.querySelector(".remote-calibration")).toBeNull()
         expect(host.textContent).toContain("Loaded · saved calibration")
+        if (!mobile) {
+          expect(readCalibrationProfiles().recent).toBeUndefined()
+          expect((await exportResult()).validation).toEqual(current.validation)
+          expect(
+            host.querySelector('[aria-label="Accuracy map"]')
+          ).not.toBeNull()
+        }
         expect((await exportResult()).sessionAlignment).toEqual(
           current.sessionAlignment
         )
@@ -2055,6 +2116,10 @@ test.each([
       expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
         "Results"
       )
+      if (reloadProfile && !mobile) {
+        expect((await exportResult()).previousTrackingSession).toBe(true)
+        expect(host.querySelector('[aria-label="Accuracy map"]')).not.toBeNull()
+      }
       await click("4. Check accuracy")
       expect(host.querySelector(".remote-controls h2")?.textContent).toBe(
         "Validation"
@@ -2142,7 +2207,9 @@ test.each([
       await act(async () => ended?.())
       expect(host.textContent).toContain("Camera disconnected")
       expect(buttons().some((b) => b.textContent === "Start camera")).toBe(true)
-      expect(stopped).toBe(3 + Number(reloadProfile))
+      expect(stopped).toBe(
+        3 + Number(reloadProfile) + Number(reloadProfile && !mobile)
+      )
     } finally {
       await act(async () => root.unmount())
       if (desktop) configurePreview(previousPreview)
