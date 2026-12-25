@@ -44,7 +44,7 @@ test("desktop publishes only server responses and clears output on disconnect", 
       this.readyState = 3
     }
   }
-  const observation = {
+  let observation = {
     timestamp: performance.now() - 410,
     timing: { endToEndMs: 410 },
     quality: 1,
@@ -59,7 +59,9 @@ test("desktop publishes only server responses and clears output on disconnect", 
       true,
       reading?.observation ?? null,
       reading?.point ?? null,
-      reading ? webcamMotion(reading.observation) : undefined
+      reading ? webcamMotion(reading.observation) : undefined,
+      undefined,
+      reading?.maxAgeMs
     )
     return null
   }
@@ -99,9 +101,24 @@ test("desktop publishes only server responses and clears output on disconnect", 
     expect(outputs.at(-1)?.motion).toEqual({ stabilized: true })
     expect(outputs.at(-1)?.point).toEqual([0.12, 0.34])
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 160))
+      await new Promise((resolve) => setTimeout(resolve, 210))
     })
     expect(outputs.at(-1)?.point).toEqual([0.12, 0.34])
+    // Replies every 210 ms with 370 ms of camera + network latency.
+    // A fixed 150 ms grace period makes the dot blink between replies.
+    observation = {
+      ...observation,
+      timestamp: performance.now() - 370,
+      timing: { endToEndMs: 30 },
+    } as RemoteObservation
+    await act(async () => root.render(createElement(Tracker, { epoch: 0 })))
+    await act(async () =>
+      socket.receive({ type: "point", sequence: 2, point: [0.4, 0.6] })
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 185))
+    })
+    expect(outputs.at(-1)?.point).toEqual([0.4, 0.6])
     await act(async () => socket.onclose?.())
     expect(outputs.at(-1)?.point).toBeNull()
     await act(async () => root.render(createElement(Tracker, { epoch: 2 })))

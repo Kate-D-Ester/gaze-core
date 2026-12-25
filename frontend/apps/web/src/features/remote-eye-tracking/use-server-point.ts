@@ -13,6 +13,7 @@ import type {
 import { SCREEN_ACCEPTED_FRAME_MAX_AGE_MS } from "../tracking-calibration/screen-calibration-protocol"
 import {
   AuthorizationError,
+  LIVE_PREVIEW_MAX_AGE_MS,
   preview,
   measurement,
   livePreviewLifetime,
@@ -45,6 +46,7 @@ export function useServerPoint(
     let watchdog: ReturnType<typeof setTimeout>
     let expiry: ReturnType<typeof setTimeout>
     let sequence = 0
+    let lastReply: { at: number; interval: number } | undefined
     // Validation needs a continuous series of distinct camera frames.
     // Bound outstanding work and keep only the newest unsent frame.
     const pending = new Map<number, ServerFrame>()
@@ -64,6 +66,7 @@ export function useServerPoint(
         socket = undefined
       }
       pending.clear()
+      lastReply = undefined
       latest = null
       send.current = queue
       clearTimeout(watchdog)
@@ -76,6 +79,8 @@ export function useServerPoint(
     function submit(value: ServerFrame | null) {
       if (!value) {
         clearTimeout(watchdog)
+        clearTimeout(expiry)
+        lastReply = undefined
         latest = null
         pending.clear()
         setReading(null)
@@ -169,14 +174,32 @@ export function useServerPoint(
             watchdog = setTimeout(disconnect, 3000)
           }
           clearTimeout(expiry)
-          const age = performance.now() - sample.timestamp
+          const now = performance.now()
+          const age = now - sample.timestamp
+          // A burst of fast replies can alternate with a regular longer gap.
+          // Decay the recent peak instead of shrinking the window on each burst.
+          if (
+            model?.mode === "webcam" &&
+            !frame.validating &&
+            response.point &&
+            age < LIVE_PREVIEW_MAX_AGE_MS
+          ) {
+            const interval: number =
+              lastReply && now - lastReply.at < LIVE_PREVIEW_MAX_AGE_MS
+                ? Math.max(now - lastReply.at, lastReply.interval * 0.9)
+                : 0
+            lastReply = { at: now, interval }
+          } else {
+            lastReply = undefined
+          }
           // Account for transport latency as well as detector time. Preserve
           // the source timestamp and reject replies beyond the hard limit.
           const maxAgeMs = frame.validating
             ? SCREEN_ACCEPTED_FRAME_MAX_AGE_MS
             : livePreviewLifetime(
                 sample.timing?.endToEndMs,
-                model?.mode === "webcam" ? age : 0
+                model?.mode === "webcam" ? age : 0,
+                lastReply?.interval
               )
           const remaining = maxAgeMs - age
           const validPoint = (point: unknown) =>

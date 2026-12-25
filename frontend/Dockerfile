@@ -7,7 +7,9 @@ COPY apps/web/package.json ./apps/web/package.json
 COPY packages/ui/package.json ./packages/ui/package.json
 RUN bun install --frozen-lockfile
 COPY . .
-RUN bun run build
+# Keep incremental Webpack and TypeScript state out of the runtime image.
+RUN --mount=type=cache,id=gazecore-web-next,target=/app/apps/web/.next/cache,sharing=locked \
+    RAYON_NUM_THREADS=1 bun run build
 
 FROM base AS runner
 ENV NODE_ENV=production

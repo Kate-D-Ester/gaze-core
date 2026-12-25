@@ -1,22 +1,24 @@
-node_modules
-**/node_modules
-.turbo
-apps/web/dist
-.env
-.env.*
+# Only the production tracker workspace and its build inputs.
+**
+!package.json
+!bun.lock
+!tsconfig.json
+!apps/web/package.json
+!apps/web/next.config.ts
+!apps/web/postcss.config.mjs
+!apps/web/tsconfig.json
+!apps/web/scripts/**
+!apps/web/src/**
+!apps/web/public/**
+!packages/ui/package.json
+!packages/ui/src/**
+!research/gaze-3d/browser/**
+!research/gaze-3d/prepare-runtime.ts
+!research/gaze-3d/models/**
+
+# Generated in the builder from locked dependencies.
+apps/web/public/vision-runtime/**
+research/gaze-3d/models/runtime/**
 **/.env
 **/.env.*
-.git
-.gitignore
-
-**/.next
-**/*.tsbuildinfo
-
-# The webcam build uses the model and source under gaze-3d.
-research/*
-!research/gaze-3d/
-research/gaze-3d/models/runtime/
-apps/landing
-
-# Desktop packages are built separately by GitHub Actions.
-apps/desktop
+**/node_modules

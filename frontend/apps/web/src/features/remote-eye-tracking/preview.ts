@@ -137,12 +137,22 @@ export async function trackingTicket(
   return ticket
 }
 
+export const LIVE_PREVIEW_MAX_AGE_MS = 750
+
 // Give a slow detector time to replace its last point, bounded by source age.
 // This allowance only affects display. It never changes the measurement time.
-export function livePreviewLifetime(endToEndMs?: number, replyAge = 0) {
+export function livePreviewLifetime(
+  endToEndMs?: number,
+  replyAge = 0,
+  replyInterval = 0
+) {
   const detector =
     endToEndMs !== undefined && Number.isFinite(endToEndMs) ? endToEndMs : 0
-  return Math.min(750, Math.max(350, detector + 300, replyAge + 150))
+  const grace = Math.max(150, replyInterval + 50)
+  return Math.min(
+    LIVE_PREVIEW_MAX_AGE_MS,
+    Math.max(350, detector + 300, replyAge + grace)
+  )
 }
 
 export function usePreviewOutput(

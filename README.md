@@ -68,3 +68,15 @@ Pushes to `main` notify Coolify through one signed GitHub push webhook. Both pro
 | Backend | `/` | `/backend/Dockerfile` | 4000 |
 
 The backend needs the repository root to include the shared tracking source and the web TypeScript configuration. To diagnose a missed deploy, check the push in GitHub's **Recent Deliveries**, then look for the same commit under **Deployment Logs** in both Coolify apps. Verify the API's `/health` response and the site's `/runtime-config.js` after deployment.
+
+### Limit unnecessary Coolify builds
+
+Keep the signed Git push webhook and **Deploy on push** enabled. In the backend
+application, set **General → Build → Watch Paths** to the output of
+`cd backend && bun scripts/watch-paths.ts` after installing dependencies.
+Regenerate the list when the backend imports different shared tracker modules.
+Verify that a UI-only push skips the API and a shared tracking change triggers
+it. This filter depends on changed-file metadata from the Git push webhook.
+
+The frontend reuses Next.js build state when the same BuildKit builder retains
+its cache. The first build after a cache reset runs cold.
