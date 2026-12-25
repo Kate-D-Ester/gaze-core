@@ -1290,3 +1290,108 @@ test("a busy webcam does not trigger permission recovery", async () => {
   expect(f.states.at(-1)?.error).toContain("busy")
   f.session.dispose()
 })
+
+test("webcam retries incompatible capture settings on the same device", async () => {
+  const attempts: MediaStreamConstraints[] = []
+  const camera = fixture({
+    getStream: async (constraints) => {
+      attempts.push(constraints)
+      if (attempts.length === 1)
+        throw new DOMException("frameRate", "OverconstrainedError")
+      return camera.stream
+    },
+  })
+  try {
+    await camera.session.start("webcam", "usb")
+    expect(attempts[1]).toEqual({
+      audio: false,
+      video: { deviceId: { exact: "usb" } },
+    })
+    expect(camera.video.srcObject).toBe(camera.stream)
+    expect(camera.states.at(-1)?.startup).toBe("model")
+    camera.ready()
+    expect(camera.states.at(-1)?.status).toBe("ready")
+  } finally {
+    camera.session.dispose()
+  }
+})
+
+test("a stalled webcam model retries once on CPU without reopening the camera", async () => {
+  const original = globalThis.setTimeout
+  let retry: (() => void) | undefined
+  const camera = fixture()
+  try {
+    globalThis.setTimeout = ((callback: () => void, delay: number) => {
+      if (delay === 15000) retry = callback
+      return original(callback, delay)
+    }) as typeof setTimeout
+    const start = camera.session.start("webcam")
+    camera.resolve()
+    await start
+    expect(retry).toBeDefined()
+    retry?.()
+    expect(camera.requests.at(-1)).toMatchObject({
+      type: "init",
+      preferCpu: true,
+    })
+    expect(camera.stopped()).toBe(0)
+    expect(camera.terminated()).toBe(1)
+    camera.ready()
+    expect(camera.states.at(-1)?.status).toBe("ready")
+  } finally {
+    globalThis.setTimeout = original
+    camera.session.dispose()
+  }
+})
+
+test("a webcam with a missing capture clock uses its presentation timestamp", async () => {
+  const f = fixture()
+  try {
+    const start = f.session.start("webcam")
+    f.resolve()
+    await start
+    f.ready()
+    const presentationTime = performance.now()
+    f.tick({
+      presentedFrames: 1,
+      mediaTime: 0,
+      captureTime: 0,
+      presentationTime,
+    } as VideoFrameCallbackMetadata)
+    await flush()
+    expect(f.requests.at(-1)).toMatchObject({
+      type: "frame",
+      timestamp: presentationTime,
+    })
+  } finally {
+    f.session.dispose()
+  }
+})
+
+test("a camera arriving after the access deadline is released without replacing the retry", async () => {
+  const original = globalThis.setTimeout
+  let expire: (() => void) | undefined
+  const camera = fixture()
+  try {
+    globalThis.setTimeout = ((callback: () => void, delay: number) => {
+      if (delay === 25000) expire = callback
+      return original(callback, delay)
+    }) as typeof setTimeout
+    const pending = camera.session.start("webcam")
+    expect(expire).toBeDefined()
+    expire?.()
+    expect(camera.states.at(-1)?.error).toContain("permission prompt")
+    camera.resolve()
+    await pending
+    expect(camera.stopped()).toBe(1)
+    expect(camera.video.srcObject).toBeNull()
+    const retry = camera.session.start("webcam")
+    camera.resolve()
+    await retry
+    camera.ready()
+    expect(camera.states.at(-1)?.status).toBe("ready")
+  } finally {
+    globalThis.setTimeout = original
+    camera.session.dispose()
+  }
+})

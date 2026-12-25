@@ -42,6 +42,7 @@ export type DisplayCorrection = {
 }
 export type ServerSample = RemoteObservation & { servicePoint: Point | null }
 export type ServerReading = {
+  maxAgeMs: number
   calibrated: Point | null
   display?: DisplayCorrection
   before?: Point | null

@@ -7,6 +7,7 @@ export type RemoteFrameTiming = {
 }
 
 export type SessionState = {
+  startup?: "access" | "playback" | "model" | "cpu"
   status: "idle" | "loading" | "ready" | "error"
   error: string
   observation: RemoteObservation | null

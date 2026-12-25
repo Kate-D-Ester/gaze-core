@@ -114,7 +114,10 @@ export class TargetCollector {
     }
     // New readings must be fresh. An accepted frame can remain visible while
     // slower inference processes its replacement, without advancing the hold.
-    if (now - observation.timestamp > SCREEN_FRAME_MAX_AGE_MS) {
+    if (
+      now - observation.timestamp >
+      (this.options.maximumAgeMs ?? SCREEN_FRAME_MAX_AGE_MS)
+    ) {
       if (this.options.resetOnInvalid) {
         this.clearSamples()
       }

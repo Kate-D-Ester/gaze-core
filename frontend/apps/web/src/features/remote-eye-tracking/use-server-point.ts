@@ -10,16 +10,13 @@ import type {
   ServerReading,
   ServerFrame,
 } from "./preview.types"
-import { SCREEN_FRAME_MAX_AGE_MS } from "../tracking-calibration/screen-calibration-protocol"
-import { AuthorizationError, preview, measurement } from "./preview"
-
-// Give a slow detector time to replace its last point, bounded by source age.
-// This allowance only affects display. It never changes the measurement time.
-export function livePreviewLifetime(endToEndMs?: number) {
-  return endToEndMs !== undefined && Number.isFinite(endToEndMs)
-    ? Math.min(750, Math.max(350, endToEndMs + 300))
-    : 350
-}
+import { SCREEN_ACCEPTED_FRAME_MAX_AGE_MS } from "../tracking-calibration/screen-calibration-protocol"
+import {
+  AuthorizationError,
+  preview,
+  measurement,
+  livePreviewLifetime,
+} from "./preview"
 
 export function serverPoint(sample: RemoteObservation | null): Point | null {
   return (sample as ServerSample | null)?.servicePoint ?? null
@@ -84,7 +81,8 @@ export function useServerPoint(
         setReading(null)
         return
       }
-      if (pending.size >= (value.validating ? 4 : 1)) {
+      const liveLimit = model?.mode === "webcam" ? 2 : 1
+      if (pending.size >= (value.validating ? 4 : liveLimit)) {
         latest = value
         return
       }
@@ -146,7 +144,10 @@ export function useServerPoint(
             if (latest) {
               const frame = latest
               latest = null
-              if (performance.now() - frame.observation.timestamp < 350) {
+              if (
+                performance.now() - frame.observation.timestamp <
+                livePreviewLifetime(frame.observation.timing?.endToEndMs)
+              ) {
                 submit(frame)
               }
             }
@@ -168,11 +169,16 @@ export function useServerPoint(
             watchdog = setTimeout(disconnect, 3000)
           }
           clearTimeout(expiry)
-          const remaining =
-            (frame.validating
-              ? SCREEN_FRAME_MAX_AGE_MS
-              : livePreviewLifetime(sample.timing?.endToEndMs)) -
-            (performance.now() - sample.timestamp)
+          const age = performance.now() - sample.timestamp
+          // Account for transport latency as well as detector time. Preserve
+          // the source timestamp and reject replies beyond the hard limit.
+          const maxAgeMs = frame.validating
+            ? SCREEN_ACCEPTED_FRAME_MAX_AGE_MS
+            : livePreviewLifetime(
+                sample.timing?.endToEndMs,
+                model?.mode === "webcam" ? age : 0
+              )
+          const remaining = maxAgeMs - age
           const validPoint = (point: unknown) =>
             point === null ||
             (Array.isArray(point) &&
@@ -195,6 +201,9 @@ export function useServerPoint(
           }
           if (remaining > 0) {
             setReading({
+              maxAgeMs: frame.validating
+                ? livePreviewLifetime(sample.timing?.endToEndMs)
+                : maxAgeMs,
               model: model!,
               observation: Object.assign(
                 { ...sample },

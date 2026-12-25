@@ -42,10 +42,25 @@ export function RemoteCameraPreview({
   replaying,
   selecting,
   status,
+  startup,
+  resumePreview,
   videoRef,
   onPointerDown,
   onPointerUp,
 }: RemoteCameraPreviewProps) {
+  const loadingLabel = {
+    access: "Waiting for camera access…",
+    playback: "Waiting for video…",
+    model: "Camera on · Loading eye tracking…",
+    cpu: "Camera on · Retrying eye tracking on CPU…",
+  }
+  let placeholder = "Camera off"
+  if (status === "loading") {
+    placeholder = startup ? loadingLabel[startup] : "Starting…"
+  }
+  if (resumePreview) {
+    placeholder = "Select Play preview to start video"
+  }
   const geometry = observation?.binocularGeometry
   const model =
     mode === "ir" && calibration?.mode === "ir"
@@ -183,18 +198,20 @@ export function RemoteCameraPreview({
         <div
           className={`remote-preview-placeholder ${RemotePreviewPlaceholderStyles} ${replaying ? "pointer-events-none" : ""}`}
         >
-          {status === "loading" ? (
+          {status === "loading" && !resumePreview ? (
             <LoaderCircle
               size={30}
               className={`remote-spin ${RemoteSpinStyles}`}
             />
           ) : (
-            <div className="absolute inset-0 [&>div]:h-full [&>div]:rounded-none">
-              <StudioLandscape />
-            </div>
+            !resumePreview && (
+              <div className="absolute inset-0 [&>div]:h-full [&>div]:rounded-none">
+                <StudioLandscape />
+              </div>
+            )
           )}
           <span className="relative rounded-full bg-black/60 px-4 py-2 text-white">
-            {status === "loading" ? "Starting…" : "Camera off"}
+            {placeholder}
           </span>
         </div>
       )}

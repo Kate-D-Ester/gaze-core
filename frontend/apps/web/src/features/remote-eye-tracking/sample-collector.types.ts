@@ -16,4 +16,6 @@ export type TargetCollectorOptions = {
   partialEyeGraceMs?: number
   /** Intentional motion holds can retain independent readings across brief outages. */
   maximumGapMs?: number
+  /** Delayed server replies still have to belong to the current target. */
+  maximumAgeMs?: number
 }

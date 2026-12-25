@@ -1,11 +1,11 @@
 import {
   preview,
   usePreviewOutput,
+  livePreviewLifetime,
 } from "@/features/remote-eye-tracking/preview"
 import { LocalData } from "@/features/remote-eye-tracking/local-data"
 import { accountStorage } from "@/features/remote-eye-tracking/account-storage"
 import {
-  livePreviewLifetime,
   useServerPoint,
   serverPoint,
 } from "@/features/remote-eye-tracking/use-server-point"
@@ -597,6 +597,10 @@ export function RemoteEyeTrackingPage({
   if (advanceAfterStart && ready) {
     setAdvanceAfterStart(false)
     const resumeStep = pendingVerification ? 4 : 5
+    if (calibration && !pendingVerification && mode === "webcam") {
+      setResultView("Live")
+      setShowGaze(true)
+    }
     setStep(calibration ? resumeStep : 3)
   }
   const cameraIdentity = useCameraIdentity(tracker.cameraDeviceId ?? deviceId)
@@ -802,7 +806,7 @@ export function RemoteEyeTrackingPage({
       preview()?.captureDisplay?.()
       setAnchor(desktopFrame())
       setCheckedProjection("")
-      if (native) {
+      if (native || mode === "webcam") {
         setResultView("Live")
       }
       setShowGaze(true)
@@ -852,6 +856,9 @@ export function RemoteEyeTrackingPage({
   )
   const serviceLabel = activeCalibration ? server.status : "Video stays local"
   const liveSample = server.reading?.observation ?? null
+  const previewAge =
+    server.reading?.maxAgeMs ??
+    livePreviewLifetime(liveSample?.timing?.endToEndMs)
   const latestReading = useRef<RemoteObservation | null>(null)
   useEffect(() => {
     latestReading.current =
@@ -987,7 +994,8 @@ export function RemoteEyeTrackingPage({
     liveSample,
     native ? calibratedPoint : projectedPoint,
     cursorMotion,
-    bubbleSize
+    bubbleSize,
+    previewAge
   )
   const suggestedShift = useMemo(
     () =>
@@ -1164,7 +1172,7 @@ export function RemoteEyeTrackingPage({
     stopRecording("navigation", partialRecordingResults())
     setAdvanceAfterStart(false)
     setCapture(null)
-    setShowGaze(false)
+    setShowGaze(nextStep === 5 && resultView === "Live")
     setNotice("")
     setStep(nextStep)
   }
@@ -1729,7 +1737,8 @@ export function RemoteEyeTrackingPage({
         return
       }
       setPendingVerification(false)
-      if (native) {
+      if (native || (pendingVerification && mode === "webcam")) {
+        setResultView("Live")
         setShowGaze(true)
       }
       setStep(5)
@@ -2001,6 +2010,9 @@ export function RemoteEyeTrackingPage({
   let startLabel = ready ? "Restart camera" : "Start camera"
   if (tracker.status === "loading") {
     startLabel = tracker.resumePreview ? "Play preview" : "Starting camera"
+    if (tracker.startup === "model" || tracker.startup === "cpu") {
+      startLabel = "Loading eye tracking"
+    }
   }
   let StartIcon = ready ? RefreshCcw : Play
   if (tracker.status === "loading") {
@@ -2074,7 +2086,7 @@ export function RemoteEyeTrackingPage({
     !native && mode === "webcam" && step === 5 && !pendingVerification
       ? experiences
       : undefined
-  const hasLiveView = native || !!tools?.length
+  const hasLiveView = native || mode === "webcam"
   const liveExperience = tools?.find((tool) => tool.label === openTool)
   const showExperience =
     liveExperience && resultView === "Tools" && !!activeCalibration && !capture
@@ -2349,6 +2361,8 @@ export function RemoteEyeTrackingPage({
               replaying={replaying}
               selecting={selecting}
               status={tracker.status}
+              startup={tracker.startup}
+              resumePreview={tracker.resumePreview}
               videoRef={videoRef}
               onPointerDown={(event) => {
                 if (!selecting) {
@@ -2612,7 +2626,10 @@ export function RemoteEyeTrackingPage({
                     disabled={!ready}
                     onClick={() => {
                       if (calibration) {
-                        if (native && !pendingVerification) {
+                        if (
+                          (native || mode === "webcam") &&
+                          !pendingVerification
+                        ) {
                           setResultView("Live")
                           setShowGaze(true)
                         }
@@ -3522,7 +3539,7 @@ export function RemoteEyeTrackingPage({
           key={openTool}
           sample={liveSample}
           point={projectedPoint}
-          maxAge={livePreviewLifetime(liveSample?.timing?.endToEndMs)}
+          maxAge={previewAge}
           onClose={() => setOpenTool(null)}
         />
       )}
@@ -3540,7 +3557,7 @@ export function RemoteEyeTrackingPage({
           stabilize={false}
           profile={fiveDotSetup ? "remote-webcam" : "remote-stable"}
           motion={recenterFixation ? undefined : cursorMotion}
-          maxAgeMs={livePreviewLifetime(liveSample?.timing?.endToEndMs)}
+          maxAgeMs={previewAge}
           point={recenterFixation?.point ?? point}
           timestamp={
             recenterFixation?.timestamp ?? liveSample?.timestamp ?? null

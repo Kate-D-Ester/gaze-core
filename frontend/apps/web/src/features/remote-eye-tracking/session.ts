@@ -163,6 +163,7 @@ export class RemoteSession {
   private lastPresentedFrame = -1
   private freshnessTimer: ReturnType<typeof setTimeout> | null = null
   private initTimer: ReturnType<typeof setTimeout> | null = null
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null
   private frameTimer: ReturnType<typeof setTimeout> | null = null
   private firstFrame = true
   private settings: RemoteSettings = {
@@ -382,6 +383,7 @@ export class RemoteSession {
     if (this.freshnessTimer) {
       clearTimeout(this.freshnessTimer)
     }
+    this.cancelRecovery()
     this.freshnessTimer = null
     this.initTimer = this.frameTimer = null
     this.worker?.terminate()
@@ -415,6 +417,7 @@ export class RemoteSession {
     this.mediaReady = this.resumeReplay = false
     this.update({
       status: "idle",
+      startup: undefined,
       observation: null,
       error: "",
       fps: 0,
@@ -472,14 +475,25 @@ export class RemoteSession {
     }
     this.frameTimer = null
   }
-  private startWorker(mode: RemoteMode, generation: number): void {
+  private cancelRecovery() {
+    if (this.recoveryTimer !== null) {
+      clearTimeout(this.recoveryTimer)
+    }
+    this.recoveryTimer = null
+  }
+
+  private startWorker(
+    mode: RemoteMode,
+    generation: number,
+    preferCpu = false
+  ): void {
     this.firstFrame = true
     this.liveWebcam = isRgbMode(mode) && this.state.source === "camera"
     this.update({ status: "loading" })
     const worker = this.env.worker()
     this.worker = worker
     worker.onmessage = (event: MessageEvent<RemoteResponse>) => {
-      if (generation !== this.generation) {
+      if (generation !== this.generation || worker !== this.worker) {
         return
       }
       const message = event.data
@@ -543,18 +557,27 @@ export class RemoteSession {
       }
     }
     worker.onerror = () => {
-      if (generation === this.generation) {
+      if (generation === this.generation && worker === this.worker) {
         this.fail("Tracking worker failed. Reload or restart tracking.")
       }
     }
     worker.postMessage({
       type: "init",
       mode,
-      ...(preview()?.phone === "android" && { preferCpu: true }),
+      ...((preferCpu || preview()?.phone === "android") && { preferCpu: true }),
     })
+    if (preferCpu) {
+      return
+    }
     this.initTimer = setTimeout(
       () => {
         if (generation === this.generation) {
+          if (this.mediaReady && !this.modelReady && this.liveWebcam) {
+            this.fail(
+              "Eye tracking could not finish loading. Restart tracking or update your browser or app."
+            )
+            return
+          }
           this.fail(
             this.state.source === "video"
               ? "Video or model setup timed out. Choose a supported local video and reload the page."
@@ -571,7 +594,7 @@ export class RemoteSession {
     }
     this.stop()
     const generation = this.generation
-    this.update({ source: "camera" })
+    this.update({ source: "camera", startup: "access" })
     try {
       this.startWorker(mode, generation)
       let source: MediaTrackConstraints =
@@ -579,7 +602,7 @@ export class RemoteSession {
       if (deviceId) {
         source = { deviceId: { exact: deviceId } }
       }
-      const stream = await this.env.getStream({
+      const constraints: MediaStreamConstraints = {
         audio: false,
         video: {
           ...source,
@@ -587,11 +610,39 @@ export class RemoteSession {
           height: { ideal: 1080 },
           frameRate: { ideal: 30, max: 30 },
         },
-      })
+      }
+      if (mode === "webcam") {
+        this.recoveryTimer = setTimeout(() => {
+          if (generation === this.generation && !this.stream) {
+            this.fail(
+              "No response from the camera. Check the permission prompt, close other camera apps, then try again."
+            )
+          }
+        }, 25000)
+      }
+      let stream: MediaStream
+      try {
+        stream = await this.env.getStream(constraints)
+      } catch (error) {
+        if (
+          generation !== this.generation ||
+          mode !== "webcam" ||
+          !(error instanceof DOMException) ||
+          !["OverconstrainedError", "NotReadableError"].includes(error.name)
+        ) {
+          throw error
+        }
+        // Let the driver choose a supported format, retaining the selected device.
+        stream = await this.env.getStream({
+          audio: false,
+          video: deviceId ? source : true,
+        })
+      }
       if (generation !== this.generation) {
         stream.getTracks().forEach((track) => track.stop())
         return
       }
+      this.cancelRecovery()
       this.stream = stream
       const tracks = stream.getVideoTracks()
       const cameraTrack = tracks[0]
@@ -609,6 +660,24 @@ export class RemoteSession {
           },
           { once: true }
         )
+      }
+      this.update({
+        startup: "playback",
+        cameraAccess: "granted",
+        cameraError: "",
+      })
+      if (mode === "webcam") {
+        this.recoveryTimer = setTimeout(() => {
+          if (
+            generation === this.generation &&
+            !this.mediaReady &&
+            !this.state.resumePreview
+          ) {
+            this.fail(
+              "Camera opened but no video arrived. Close other camera apps or choose another camera and retry."
+            )
+          }
+        }, 12000)
       }
       await restoreCameraResolution(cameraTrack, preview()?.account?.id)
       if (generation !== this.generation) {
@@ -686,6 +755,25 @@ export class RemoteSession {
     this.removeMediaEvents = () =>
       this.video.removeEventListener?.("resize", syncCaptureSize)
     this.mediaReady = true
+    this.cancelRecovery()
+    if (this.liveWebcam && !preview()?.phone && !this.modelReady) {
+      this.update({ startup: "model" })
+      // A graphics driver can stall during worker initialization without an
+      // error. Keep the playing stream and the original overall deadline.
+      this.recoveryTimer = setTimeout(() => {
+        if (generation !== this.generation || this.modelReady) {
+          return
+        }
+        this.worker?.terminate()
+        this.worker = null
+        this.update({ startup: "cpu" })
+        try {
+          this.startWorker("webcam", generation, true)
+        } catch (error) {
+          this.fail(cameraError(error))
+        }
+      }, 15000)
+    }
     this.activate(generation)
     this.update({ cameraAccess: "granted", cameraError: "" })
     void this.refreshDevices()
@@ -800,7 +888,8 @@ export class RemoteSession {
       clearTimeout(this.initTimer)
     }
     this.initTimer = null
-    this.update({ status: "ready" })
+    this.cancelRecovery()
+    this.update({ status: "ready", startup: undefined })
     if (this.resumeReplay) {
       this.resumeReplay = false
       void this.video.play().catch((error) => {
@@ -904,6 +993,25 @@ export class RemoteSession {
         }
       }
     }
+    const present = (metadata: VideoFrameCallbackMetadata) => {
+      notifiedAt = performance.now()
+      // A callback may lack a usable capture clock in desktop browsers and WebViews.
+      // Use presentation time when the source clock is from another epoch.
+      const sourceTime = videoFrameTimestamp(metadata, notifiedAt)
+      presented =
+        sourceTime !== null && sourceTime > 0
+          ? metadata
+          : {
+              ...metadata,
+              captureTime: undefined,
+              presentationTime:
+                metadata.presentationTime > 0 &&
+                metadata.presentationTime <= notifiedAt
+                  ? metadata.presentationTime
+                  : notifiedAt,
+            }
+      takeCameraFrame(true)
+    }
     if (desktopClock) {
       if (typeof this.video.requestVideoFrameCallback === "function") {
         notifiedAt = performance.now()
@@ -912,23 +1020,7 @@ export class RemoteSession {
             return
           }
           this.videoCallback = this.video.requestVideoFrameCallback(onPresented)
-          notifiedAt = performance.now()
-          // A callback may lack a usable capture clock on embedded WebKit.
-          // Use presentation time when the source clock is from another epoch.
-          const sourceTime = videoFrameTimestamp(metadata, notifiedAt)
-          presented =
-            sourceTime !== null && sourceTime > 0
-              ? metadata
-              : {
-                  ...metadata,
-                  captureTime: undefined,
-                  presentationTime:
-                    metadata.presentationTime > 0 &&
-                    metadata.presentationTime <= notifiedAt
-                      ? metadata.presentationTime
-                      : notifiedAt,
-                }
-          takeCameraFrame(true)
+          present(metadata)
         }
         this.videoCallback = this.video.requestVideoFrameCallback(onPresented)
       }
@@ -940,9 +1032,7 @@ export class RemoteSession {
       if (this.liveWebcam && metadata) {
         // Retain the newest presentation during inference on the web too.
         // Do not wait for another exposure after the worker becomes free.
-        presented = metadata
-        notifiedAt = performance.now()
-        takeCameraFrame(true)
+        present(metadata)
       } else if (this.videoCallback !== undefined) {
         takeCameraFrame(false)
       } else {

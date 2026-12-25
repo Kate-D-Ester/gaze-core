@@ -1412,3 +1412,37 @@ test("a disconnected required validation retries just the interrupted dot", asyn
   expect(samples).toHaveLength(36)
   expect(attempts).toEqual(samples)
 })
+
+test("required webcam validation can collect a slow but continuous stream of delayed replies", async () => {
+  await render({
+    autoStart: true,
+    requiredValidation: true,
+    calibration: { mode: "webcam" } as NonNullable<
+      RemoteCalibrationOverlayProps["calibration"]
+    >,
+    targets: [[0.5, 0.5]],
+  })
+  for (let frame = 0; frame < 28 && !complete.mock.calls.length; frame++) {
+    await tick(460, null, true, false, 0, false, false, 640)
+  }
+  expect(complete).toHaveBeenCalledTimes(1)
+  const samples = complete.mock.calls[0][0]
+  expect(samples).toHaveLength(18)
+  expect(new Set(samples.map((s) => s.observation.timestamp)).size).toBe(18)
+})
+
+test("required validation resumes the same dot after a connection outage", async () => {
+  await render({
+    autoStart: true,
+    requiredValidation: true,
+    calibration: { mode: "webcam" } as NonNullable<
+      RemoteCalibrationOverlayProps["calibration"]
+    >,
+    targets: [[0.5, 0.5]],
+  })
+  await tick(9200, "face-not-found")
+  expect(host.querySelector('[aria-label="Retry capture"]')).not.toBeNull()
+  for (let i = 0; i < 32 && !complete.mock.calls.length; i++) await tick(100)
+  expect(complete).toHaveBeenCalledTimes(1)
+  expect(complete.mock.calls[0][0]).toHaveLength(18)
+})

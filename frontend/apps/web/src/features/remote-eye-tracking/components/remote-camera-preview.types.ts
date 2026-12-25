@@ -16,6 +16,8 @@ export type RemoteCameraPreviewProps = {
   roi: Rect
   replaying: boolean
   selecting: boolean
+  startup?: SessionState["startup"]
+  resumePreview?: () => Promise<void>
   status: SessionState["status"]
   videoRef: RefObject<HTMLVideoElement | null>
   onPointerDown: PointerEventHandler<HTMLDivElement>

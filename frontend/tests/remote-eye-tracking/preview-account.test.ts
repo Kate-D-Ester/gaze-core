@@ -3,8 +3,10 @@ import {
   accountStorage,
   accountKey,
 } from "../../apps/web/src/features/remote-eye-tracking/account-storage"
-import { trackingAccount } from "../../apps/web/src/features/remote-eye-tracking/preview"
-import { livePreviewLifetime } from "../../apps/web/src/features/remote-eye-tracking/use-server-point"
+import {
+  trackingAccount,
+  livePreviewLifetime,
+} from "../../apps/web/src/features/remote-eye-tracking/preview"
 
 test("sign-in uses the verified account rather than a local credential", async () => {
   const original = globalThis.fetch
@@ -46,5 +48,7 @@ test("at 4 FPS a valid prediction lasts until the next result while delayed fram
   expect(livePreviewLifetime(250)).toBeGreaterThan(500)
   expect(livePreviewLifetime(20)).toBe(350)
   expect(livePreviewLifetime(2000)).toBeLessThanOrEqual(750)
+  expect(livePreviewLifetime(30, 420)).toBe(570)
+  expect(livePreviewLifetime(30, 950)).toBe(750)
   expect(livePreviewLifetime(undefined)).toBe(350)
 })

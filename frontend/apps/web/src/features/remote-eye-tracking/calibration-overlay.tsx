@@ -1,5 +1,12 @@
 import { ArrowRight, RefreshCcw, X } from "lucide-react"
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import type { ReactNode } from "react"
 import { CalibrationFeedback } from "../eye-tracking/calibration-feedback"
 import { CalibrationTarget } from "../eye-tracking/calibration-target"
@@ -34,6 +41,7 @@ import type { RemoteObservation } from "./remote-eye-tracking.types"
 import { TargetCollector } from "./sample-collector"
 import type { TargetCollectorOptions } from "./sample-collector.types"
 import {
+  SCREEN_ACCEPTED_FRAME_MAX_AGE_MS,
   SCREEN_CAPTURE_SETTLE_MS,
   SCREEN_TARGET_POP_MS,
   SCREEN_TARGET_TIMEOUT_MS,
@@ -159,7 +167,8 @@ function useTargetEvents(
 const WAITING_FOR_EYES = "Waiting for your eyes"
 function captureInstruction(
   observation: RemoteObservation | null,
-  now: number
+  now: number,
+  maximumAgeMs: number
 ): string {
   const detectorMessage = observationStatus(observation?.reason)
   if (detectorMessage) {
@@ -170,7 +179,7 @@ function captureInstruction(
   }
   if (
     observation.quality < 0.45 ||
-    now - observation.timestamp > SCREEN_FRAME_MAX_AGE_MS ||
+    now - observation.timestamp > maximumAgeMs ||
     observation.timestamp > now ||
     !observation.feature.length ||
     !observation.feature.every(Number.isFinite)
@@ -231,6 +240,16 @@ export function RemoteCalibrationOverlay({
   const [progress, setProgress] = useState(initialProgress)
   const [retry, setRetry] = useState(0)
   const session = useRef<RemoteCaptureSession>(initialCaptureSession())
+  const retryHold = useCallback(() => {
+    const current = session.current
+    if (requiredValidation) {
+      current.attempts = current.attempts.filter(
+        (sample) => sample.targetId !== current.index
+      )
+    }
+    setProgress({ ...initialProgress(), index: current.index })
+    setRetry((value) => value + 1)
+  }, [requiredValidation])
   const targets = useMemo(() => {
     if (trainingTargets?.length) {
       return trainingTargets
@@ -293,6 +312,22 @@ export function RemoteCalibrationOverlay({
           : holdOptions
       return new TargetCollector(targets[index]!, index, started, options)
     }
+    // The dot stays still while the prediction travels back. Its original
+    // exposure time must be after settle and within the accepted frame limit.
+    if (
+      calibration?.mode === "webcam" &&
+      measuring &&
+      !movement &&
+      holdOptions
+    ) {
+      holdOptions = {
+        ...holdOptions,
+        maximumAgeMs: SCREEN_ACCEPTED_FRAME_MAX_AGE_MS,
+        maximumGapMs: SCREEN_ACCEPTED_FRAME_MAX_AGE_MS,
+      }
+    }
+    const maxAge = holdOptions?.maximumAgeMs ?? SCREEN_FRAME_MAX_AGE_MS
+    let waitingForRecovery = false
     let collector = startTarget()
     function completeCapture(): void {
       finished = true
@@ -324,6 +359,18 @@ export function RemoteCalibrationOverlay({
         collector = startTarget()
       }
       const observation = latest.current
+      if (waitingForRecovery) {
+        if (
+          observation &&
+          observation.timestamp > session.current.lastAttempt &&
+          !captureInstruction(observation, now, maxAge)
+        ) {
+          retryHold()
+        } else {
+          animation = requestAnimationFrame(tick)
+        }
+        return
+      }
       const stage = movement ? phases[index % phases.length] : undefined
       const captureFrom =
         started + (stage?.settleMs ?? SCREEN_CAPTURE_SETTLE_MS)
@@ -346,7 +393,7 @@ export function RemoteCalibrationOverlay({
       if (
         measuring &&
         now >= captureFrom &&
-        now - Math.max(captureFrom + SCREEN_FRAME_MAX_AGE_MS, lastArrival) >=
+        now - Math.max(captureFrom + maxAge, lastArrival) >=
           MISSING_FRAME_INTERVAL_MS
       ) {
         // A missing response is not a camera timestamp. Later replies can
@@ -355,14 +402,22 @@ export function RemoteCalibrationOverlay({
         attempts.push({
           target: [...targets[index]!],
           targetId: index,
-          observation: missingObservation(now - SCREEN_FRAME_MAX_AGE_MS),
+          observation: missingObservation(now - maxAge),
         })
       }
       if (!stage) {
         collector.add(observation, now)
       }
+      const lastSample = collector.samples.at(-1)?.observation.timestamp
+      const collecting =
+        requiredValidation &&
+        lastSample !== undefined &&
+        now - lastSample < maxAge * 2 &&
+        now - started < SCREEN_TARGET_TIMEOUT_MS
       const measurementFinished =
-        measuring && now - started >= SCREEN_VALIDATION_TIMEOUT_MS
+        measuring &&
+        !collecting &&
+        now - started >= SCREEN_VALIDATION_TIMEOUT_MS
       // A required check cannot succeed with an empty dot. Offer a retry
       // here instead of advancing through the rest of a failed session.
       const interrupted =
@@ -411,7 +466,7 @@ export function RemoteCalibrationOverlay({
           measuring &&
           now - Math.max(started, lastArrival) < MISSING_FRAME_INTERVAL_MS
             ? ""
-            : captureInstruction(observation, now) ||
+            : captureInstruction(observation, now, maxAge) ||
               fixationGuide?.reason ||
               "",
         timedOut,
@@ -435,7 +490,8 @@ export function RemoteCalibrationOverlay({
         }
         return nextProgress
       })
-      if (!timedOut) {
+      waitingForRecovery = requiredValidation && timedOut
+      if (!timedOut || waitingForRecovery) {
         animation = requestAnimationFrame(tick)
       }
     }
@@ -453,6 +509,7 @@ export function RemoteCalibrationOverlay({
           return
         }
         viewportPaused = false
+        waitingForRecovery = false
         started = performance.now()
         if (burstStarted !== null) {
           burstStarted = started
@@ -514,6 +571,7 @@ export function RemoteCalibrationOverlay({
   }, [
     running,
     requiredValidation,
+    retryHold,
     latest,
     calibration,
     retry,
@@ -591,7 +649,8 @@ export function RemoteCalibrationOverlay({
   }
   if (progress.timedOut) {
     instruction = requiredValidation
-      ? "Not enough fresh gaze readings. Retry this dot when tracking resumes."
+      ? (waitingMessage || "Waiting for gaze") +
+        " · This dot will restart automatically."
       : "Not enough samples. Adjust lighting and retry."
   }
   if (progress.bursting) {
@@ -660,16 +719,7 @@ export function RemoteCalibrationOverlay({
         label="Retry capture"
         icon={RefreshCcw}
         primary
-        onClick={() => {
-          if (requiredValidation) {
-            const current = session.current
-            current.attempts = current.attempts.filter(
-              (sample) => sample.targetId !== current.index
-            )
-          }
-          setProgress({ ...initialProgress(), index: session.current.index })
-          setRetry((value) => value + 1)
-        }}
+        onClick={retryHold}
       />
     )
   }

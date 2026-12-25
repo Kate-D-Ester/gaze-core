@@ -45,8 +45,8 @@ test("desktop publishes only server responses and clears output on disconnect", 
     }
   }
   const observation = {
-    timestamp: performance.now() - 250,
-    timing: { endToEndMs: 250 },
+    timestamp: performance.now() - 410,
+    timing: { endToEndMs: 410 },
     quality: 1,
     basePoint: [0.99, 0.99],
   } as RemoteObservation
@@ -174,6 +174,18 @@ test("webcam validation pipelines bounded frames and scores replies against thei
       socket.receive({ type: "point", sequence: 2, point: [0.2, 0.1] })
     )
     expect(result).toBe(start - 300)
+    // A valid delayed response belongs to the original dot, even on a slow connection.
+    const delayed = performance.now() - 660
+    await render(delayed)
+    await act(async () =>
+      socket.receive({ type: "point", sequence: 6, point: [0.3, 0.4] })
+    )
+    expect(result).toBe(delayed)
+    await render(performance.now() - 1100)
+    await act(async () =>
+      socket.receive({ type: "point", sequence: 7, point: [0.4, 0.2] })
+    )
+    expect(result).toBeUndefined()
   } finally {
     await act(async () => root.unmount())
     configurePreview(undefined)

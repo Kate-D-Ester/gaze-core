@@ -193,6 +193,7 @@ test.each([
               model && observation
                 ? {
                     model,
+                    maxAgeMs: 350,
                     epoch,
                     point,
                     display,
@@ -319,6 +320,15 @@ test.each([
         expect(button).toBeDefined()
         expect(button!.disabled).toBe(false)
         button!.click()
+      })
+    const chooseResult = async (name: string) =>
+      act(async () => {
+        const tab = buttons().find(
+          (b) =>
+            b.closest('[aria-label="Results view"]') && b.textContent === name
+        )
+        expect(tab).toBeDefined()
+        tab!.click()
       })
     const exportResult = async () => {
       const exported: Blob[] = []
@@ -818,16 +828,6 @@ test.each([
       if (cameraId === "fixture-webcam" || desktop) {
         const video = host.querySelector("video")
         expect(video).not.toBeNull()
-        const chooseResult = async (name: string) =>
-          act(async () => {
-            const tab = buttons().find(
-              (b) =>
-                b.closest('[aria-label="Results view"]') &&
-                b.textContent === name
-            )
-            expect(tab).toBeDefined()
-            tab!.click()
-          })
         const gazeWasVisible = buttons().some(
           (b) => b.textContent === "Hide gaze dot"
         )
@@ -835,7 +835,8 @@ test.each([
           host.querySelector(
             '[aria-label="Results view"] [aria-pressed="true"]'
           )?.textContent
-        ).toBe(desktop ? "Live" : "Check")
+        ).toBe("Live")
+        expect(gazeWasVisible).toBe(true)
         for (const view of ["Check", "Live", "Adjust"]) {
           await chooseResult(view)
           expect(host.textContent).not.toContain("3D Bulb")
@@ -864,7 +865,7 @@ test.each([
         await chooseResult("Live")
         expect(host.textContent).not.toContain("3D Bulb")
         if (desktop) return
-        if (!gazeWasVisible) await click("Hide gaze dot")
+        await click("Hide gaze dot")
         await chooseResult("Check")
       } else if (mobile || !fiveDotSetup)
         expect(host.textContent).not.toContain("3D Bulb")
@@ -1848,10 +1849,16 @@ test.each([
           await click("Start camera")
           for (
             let i = 0;
-            i < 40 && !host.querySelector('[aria-label="Accuracy map"]');
+            i < 40 && !host.querySelector('[aria-label="Results view"]');
             i++
           )
             await tick()
+          expect(
+            host.querySelector(
+              '[aria-label="Results view"] [aria-pressed="true"]'
+            )?.textContent
+          ).toBe("Live")
+          await chooseResult("Check")
           expect(
             host.querySelector('[aria-label="Accuracy map"]')
           ).not.toBeNull()
@@ -1922,6 +1929,12 @@ test.each([
         if (!mobile) {
           expect(readCalibrationProfiles().recent).toBeUndefined()
           expect((await exportResult()).validation).toEqual(current.validation)
+          expect(
+            host.querySelector(
+              '[aria-label="Results view"] [aria-pressed="true"]'
+            )?.textContent
+          ).toBe("Live")
+          await chooseResult("Check")
           expect(
             host.querySelector('[aria-label="Accuracy map"]')
           ).not.toBeNull()
@@ -2123,6 +2136,7 @@ test.each([
       )
       if (reloadProfile && !mobile) {
         expect((await exportResult()).previousTrackingSession).toBe(true)
+        await chooseResult("Check")
         expect(host.querySelector('[aria-label="Accuracy map"]')).not.toBeNull()
       }
       await click("4. Check accuracy")

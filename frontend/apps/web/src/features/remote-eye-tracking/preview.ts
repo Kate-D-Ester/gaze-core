@@ -137,13 +137,22 @@ export async function trackingTicket(
   return ticket
 }
 
+// Give a slow detector time to replace its last point, bounded by source age.
+// This allowance only affects display. It never changes the measurement time.
+export function livePreviewLifetime(endToEndMs?: number, replyAge = 0) {
+  const detector =
+    endToEndMs !== undefined && Number.isFinite(endToEndMs) ? endToEndMs : 0
+  return Math.min(750, Math.max(350, detector + 300, replyAge + 150))
+}
+
 export function usePreviewOutput(
   active: boolean,
   busy: boolean,
   sample: RemoteObservation | null,
   point: import("./remote-eye-tracking.types").Point | null,
   motion?: import("./preview.types").PreviewOutput["motion"],
-  size?: import("./preview.types").PreviewOutput["size"]
+  size?: import("./preview.types").PreviewOutput["size"],
+  maxAgeMs = livePreviewLifetime(sample?.timing?.endToEndMs)
 ) {
   const x = point?.[0]
   const y = point?.[1]
@@ -157,7 +166,7 @@ export function usePreviewOutput(
     const valid =
       active &&
       sample &&
-      performance.now() - sample.timestamp <= 350 &&
+      performance.now() - sample.timestamp <= maxAgeMs &&
       x !== undefined &&
       y !== undefined
     runtime.publish({
@@ -167,5 +176,5 @@ export function usePreviewOutput(
       quality: valid ? sample.quality : 0,
       timestamp: sample?.timestamp ?? 0,
     })
-  }, [active, sample, x, y, motion, size])
+  }, [active, sample, x, y, motion, size, maxAgeMs])
 }
