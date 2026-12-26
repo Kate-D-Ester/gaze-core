@@ -34,7 +34,10 @@ export async function smoke() {
       !document.body.innerText.includes("Continue with Google")
     )
       throw Error("Unexpected sign-in action")
-    const credentials = await (await fetch("/test-login.json")).json()
+    const sceneOnly = import.meta.env.VITE_SCENE_TEST === "1"
+    const credentials = sceneOnly
+      ? { email: "fixture@example.invalid", password: crypto.randomUUID() }
+      : await (await fetch("/test-login.json")).json()
     const email = document.querySelector<HTMLInputElement>("input[name=email]")!
     const password = document.querySelector<HTMLInputElement>(
       "input[name=password]"
@@ -46,6 +49,46 @@ export async function smoke() {
     await log("invalid login rejected")
     password.value = credentials.password
     click("Sign in")
+    await waitFor(".onboard section > button")
+    if (!document.body.innerText.includes("Scene tracking"))
+      throw Error("Missing scene tracking choice")
+    if (sceneOnly) {
+      click("Scene tracking")
+      await waitFor('.scene-studio select[aria-label="Cameras"]')
+      for (const mode of ["both", "left", "right"]) {
+        const picker = document.querySelector<HTMLSelectElement>(
+          'select[aria-label="Cameras"]'
+        )!
+        picker.value = mode
+        picker.dispatchEvent(new Event("change", { bubbles: true }))
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        click("3D assembly")
+        await waitFor("dialog[open] iframe")
+        const guide =
+          document.querySelector<HTMLIFrameElement>("dialog iframe")!
+        for (
+          let i = 0;
+          i < 100 && !guide.contentDocument?.querySelector("#leaders text");
+          i++
+        )
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        if (
+          guide.contentDocument?.querySelector<HTMLSelectElement>("#mode")
+            ?.value !== mode ||
+          !guide.contentDocument?.querySelector("#leaders text")
+        )
+          throw Error("Guide missing for " + mode)
+        await log("Scene guide ready for " + mode)
+        click("Close guide")
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      click("Back")
+      await waitFor(".onboard section > button")
+      await log("Scene tracking closed")
+      await exit(0)
+      return
+    }
+    click("Webcam tracking")
     await waitFor("main.remote-app")
     if (document.querySelector(".remote-mode-card, #scene-trials"))
       throw Error("Native app exposed a web tracker menu")
@@ -54,9 +97,12 @@ export async function smoke() {
     document.querySelector<HTMLButtonElement>(".control-trigger")!.click()
     await waitFor("dialog[open]")
     await waitFor(".sdk-controls")
-    document
-      .querySelector<HTMLButtonElement>('[aria-label="Close controls"]')!
-      .click()
+    click("Switch tracking")
+    await waitFor(".onboard section > button")
+    if (document.querySelector("main.remote-app, dialog[open]"))
+      throw Error("Webcam setup still mounted after switch")
+    click("Webcam tracking")
+    await waitFor("main.remote-app")
     await log("App controls and SDK access ready")
     const worker = new Worker(
       new URL(

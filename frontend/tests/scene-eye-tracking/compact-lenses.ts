@@ -11,11 +11,6 @@ import {
   type RigView,
 } from "../../apps/web/src/features/scene-eye-tracking/rig-vision"
 
-const sharp = require(
-  require.resolve("sharp", {
-    paths: [require.resolve("../../apps/web/node_modules/next/package.json")],
-  })
-)
 const positions = [
   [0, 0],
   [-0.48, 0],
@@ -53,7 +48,15 @@ function corners(board: RigBoard, f: number, x: number, y: number, n: number) {
   })
 }
 
-export async function estimateCompactLens(board: RigBoard, f: number) {
+export async function compactViews(
+  board: RigBoard,
+  f: number,
+  sharp = require(
+    require.resolve("sharp", {
+      paths: [require.resolve("../../apps/web/node_modules/next/package.json")],
+    })
+  )
+) {
   const cv = await loadRigCv()
   const size = new cv.Size(640, 480)
   const points = (a: number[]) => cv.matFromArray(4, 1, cv.CV_32FC2, a)
@@ -104,6 +107,11 @@ export async function estimateCompactLens(board: RigBoard, f: number) {
     base.delete()
     source.delete()
   }
+  return poses
+}
+
+export async function estimateCompactLens(board: RigBoard, f: number) {
+  const poses = await compactViews(board, f)
   const { lens, checkRms } = await fitRigLens(poses, board)
   console.log(
     board.role,

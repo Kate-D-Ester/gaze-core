@@ -18,7 +18,7 @@ type FrameRequest = {
 }
 
 type TrackerRequest =
-  | { type: "configure"; settings: FrameSettings; transform: CameraTransform }
+  | { type: "configure"; settings: FrameSettings & { lens?: unknown }; transform: CameraTransform }
   | { type: "reset" }
   | FrameRequest
 
@@ -230,6 +230,7 @@ window.gazeCoreTracker = {
         nextSettings.thresholdMode,
         nextSettings.fov,
         nextSettings.radiusMm,
+        request.settings.lens,
         nextSettings.corners,
         request.transform,
       ])

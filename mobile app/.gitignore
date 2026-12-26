@@ -7,3 +7,4 @@ node_modules/
 .tmp/
 *.tsbuildinfo
 /assets/eye-tracker.html
+/src/domain/scene-client.js

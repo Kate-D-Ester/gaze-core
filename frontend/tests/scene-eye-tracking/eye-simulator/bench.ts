@@ -35,23 +35,30 @@ async function pack(frame: Observation, width: number) {
 
 type Result = ReturnType<typeof simulate>
 function check(setup: Case, result: Result) {
-  const mustReject =
-    setup.fps < 3 ||
-    setup.light.black ||
-    (setup.light.binary && (setup.light.exposure ?? 1) < 0.15) ||
-    setup.light.exposure === 0 ||
-    setup.light.blur === 3
-  if (mustReject) {
-    assert.ok(result.reason, setup.name + " must not validate")
+  // Each adverse input must reach its expected gate. A crash, an arbitrary
+  // rejection, or silently accepting a missed calibration are all regressions.
+  const expected = [
+    [
+      /^(160 px wide|Dim, 160 px|Severe defocus|Clipped 1-bit|Read noise only|Darkness)$/,
+      /^Insufficient eye sweep/,
+    ],
+    [/^(Soft focus|256 px wide|2 FPS)$/, /^Insufficient synchronized/],
+    [/^Partial lid$/, /^Unstable left eye correction/],
+    [
+      /^(Dim, soft, noisy|Noise repeat [1-4]|Slow \+ dim|Moderate blur|Glare|240 px wide)$/,
+      /^Missed 0\.5°/,
+    ],
+  ].find(([name]) => name.test(setup.name))
+  if (expected) {
+    assert.match(result.reason ?? "", expected[1], setup.name)
+    assert.equal(result.shown, undefined)
     return
   }
-  if (result.reason) {
-    assert.ok(
-      setup.width === 160 || setup.light.occlusion,
-      setup.name + " failed: " + result.reason
-    )
-    return
-  }
+  assert.equal(
+    result.reason,
+    undefined,
+    setup.name + " failed: " + result.reason
+  )
   assert.equal(
     result.unsafe,
     0,
@@ -64,30 +71,17 @@ function check(setup: Case, result: Result) {
   assert.ok(result.shown && result.shown >= 24, setup.name + " low coverage")
   assert.ok(
     result.degrees != null &&
-      result.degrees < 1 &&
+      result.degrees <= 0.5 &&
       result.max != null &&
-      result.max < 2,
+      result.max <= 0.5,
     setup.name + " excessive error"
   )
 }
 const { cv } = await loadOpenCv()
 const results = []
-const replay = new Set([
-  "Grayscale",
-  "Dim, soft, noisy",
-  "Soft focus",
-  "240 px wide",
-  "Bottom, angled",
-  "Nose, rotated",
-  "Mixed mounts",
-  "1-bit",
-])
 for (const setup of cases) {
   const frames: Observation[] = []
-  const save = replay.has(setup.name)
-    ? (frame: Observation) => frames.push(frame)
-    : undefined
-  const result = simulate(cv, setup, save)
+  const result = simulate(cv, setup, (frame) => frames.push(frame))
   console.log(JSON.stringify({ name: setup.name, ...result }))
   results.push({
     setup,

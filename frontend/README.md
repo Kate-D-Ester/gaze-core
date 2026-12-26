@@ -1,7 +1,7 @@
 # GazeCore frontend
 
 A Bun workspace with a Next.js App Router application and a shared UI package.
-Tracking runs in the browser. The separate backend provides authentication and API keys.
+The browser detects pupils and creates eye rays. Scene uses the authenticated backend for card detection, rig storage, wearer calibration and live projection. See the [Scene guide](../docs/scene-camera-eye-tracking.md).
 
 ## Run locally
 
@@ -36,7 +36,8 @@ by default; development origins are not opened to every website.
 - `apps/web/src/features/eye-tracking`: shared near-eye camera, pupil worker, manual/automatic eye models, screen calibration and optional head compensation.
 - `apps/web/src/features/remote-eye-tracking`: mobile/webcam/IR remote tracking, shared calibration, reusable remote presentation components.
 - `apps/web/src/features/tracking-calibration`: shared validation metrics, profile compatibility, return checks and alignment. A target is identified by both its ID and coordinates. Fitting must exclude the independent check locations.
-- `apps/web/src/features/scene-eye-tracking`: outward camera, hand/marker calibration, local profiles and recordings.
+- `apps/web/src/features/scene-rig` contains the current Scene workspace, capture flow and typed client shared with desktop and mobile.
+- `apps/web/src/features/scene-eye-tracking` includes shared camera geometry, ChArUco boards and legacy local modules.
 - `apps/web/src/features/tracking-ui`: shared tracker branding and Tailwind utilities organized by purpose.
 - `apps/web/src/features/account`: account screen composition and auth/session orchestration.
 - `apps/web/src/hooks`, `src/lib`: auth/API clients and small shared helpers.

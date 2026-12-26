@@ -8,7 +8,15 @@ import { Sharing, type Grant } from "./share"
 import { googleSignIn } from "./device"
 import { frameClock } from "./clock"
 import { createRoot } from "react-dom/client"
-import { useState, useEffect, useRef, type FormEvent } from "react"
+import { TrackingChoice } from "./TrackingChoice"
+import {
+  lazy,
+  Suspense,
+  useState,
+  useEffect,
+  useRef,
+  type FormEvent,
+} from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { RemoteEyeTrackingPage } from "@/screens/remote-eye-tracking-page"
@@ -26,7 +34,15 @@ import { startUpdates, trackingBusy } from "./updates"
 import "@workspace/ui/globals.css"
 import "./shell.css"
 
+const SceneStudio = lazy(async () => {
+  const studio = await import("@/features/scene-rig/scene-studio")
+  return { default: studio.SceneStudio }
+})
+
 const endpoint = import.meta.env.VITE_API_URL || "http://localhost:4000"
+const privacy = phone
+  ? "Video stays on your device. Only measurements are sent for gaze prediction."
+  : "Live video stays on your device. Gaze prediction uses measurements. Scene calibration also sends board snapshots you capture."
 const title =
   import.meta.env.VITE_CHANNEL === "stable" ? "GazeCore" : "GazeCore Preview"
 function App() {
@@ -66,6 +82,7 @@ function App() {
   }
   const login = useRef<AbortController | null>(null)
   const [code, setCode] = useState("")
+  const webcam = useRef<ReturnType<typeof preview>>(undefined)
   const session = useRef<string | null>(null)
   const [stage, stageTo] = useState("welcome")
   const [error, fail] = useState("")
@@ -96,10 +113,13 @@ function App() {
         ? startUpdates(report)
         : undefined
     void listen<boolean>("bubble-state", (event) => setOverlay(event.payload))
-    void listen("pause-camera", () => stopCamera())
+    void listen("pause-camera", () => {
+      if (preview()) stopCamera()
+      else if (webcam.current) chooseTracking()
+    })
     void listen("manage-sdk", () => {
       if (!preview()?.ticket) {
-        fail("Sign in before enabling SDK access.")
+        report("Open webcam tracking to enable SDK access.")
         return
       }
       showSdk(true)
@@ -125,6 +145,7 @@ function App() {
   function signOut(message = "") {
     const bearer = session.current
     session.current = null
+    webcam.current = undefined
     configurePreview(undefined)
     if (bearer) {
       void fetch(endpoint + "/api/auth/sign-out", {
@@ -151,7 +172,9 @@ function App() {
     secret: string,
     account: Awaited<ReturnType<typeof trackingAccount>>
   ) {
-    configurePreview({
+    let clock = phone ? undefined : frameClock()
+    if (phone === "android") clock = androidClock()
+    webcam.current = {
       desktop: true,
       openDashboard: phone
         ? undefined
@@ -172,8 +195,7 @@ function App() {
               )
             )
           },
-      clock:
-        phone === "android" ? androidClock() : phone ? undefined : frameClock(),
+      clock,
       endpoint,
       keys: () => trackingKeys(endpoint, secret),
       ticket: (publishTo) => trackingTicket(endpoint, secret, publishTo),
@@ -190,9 +212,24 @@ function App() {
           })
           .catch(() => report("Gaze output unavailable"))
       },
-    })
+    }
     fail("")
+    if (phone) openWebcam()
+    else stageTo("choose")
+  }
+  function openWebcam() {
+    configurePreview(webcam.current)
     stageTo("tracker")
+  }
+  function chooseTracking() {
+    configurePreview(undefined)
+    stopCamera()
+    stageTo("choose")
+  }
+  function openScene() {
+    if (!session.current) return
+    trackingBusy(true)
+    stageTo("scene")
   }
   async function google() {
     const attempt = new AbortController()
@@ -265,6 +302,34 @@ function App() {
       setPending(false)
     }
   }
+  const bearer = session.current
+  if (stage === "scene" && bearer) {
+    return (
+      <Suspense fallback={<p role="status">Loading scene tracking…</p>}>
+        <SceneStudio
+          endpoint={endpoint}
+          bearer={bearer}
+          guideUrl="/calibration/assembly.html"
+          onBack={chooseTracking}
+          onUnauthorized={() => {
+            if (session.current === bearer)
+              signOut("Your session expired. Sign in again.")
+          }}
+        />
+      </Suspense>
+    )
+  }
+  if (stage === "choose") {
+    return (
+      <TrackingChoice
+        account={webcam.current?.account?.label ?? title}
+        onWebcam={openWebcam}
+        onScene={bearer ? openScene : undefined}
+        onSignOut={() => signOut()}
+      />
+    )
+  }
+  const signInLabel = stage === "key" ? "Connect" : "Sign in"
   const shared = !!grant
   return (
     <>
@@ -351,6 +416,9 @@ function App() {
                         })
                     }}
                   />
+                  {!phone && (
+                    <button onClick={chooseTracking}>Switch tracking</button>
+                  )}
                   <footer>
                     {busy && (
                       <button onClick={() => stopCamera()}>
@@ -408,7 +476,7 @@ function App() {
                   <p>
                     {stage === "key"
                       ? "Use a key from your GazeCore dashboard."
-                      : "Video stays on your device. Only measurements are sent for gaze prediction."}
+                      : privacy}
                   </p>
                   {stage === "welcome" && (
                     <>
@@ -455,11 +523,7 @@ function App() {
                       </>
                     )}
                     <button disabled={pending}>
-                      {pending
-                        ? "Connecting…"
-                        : stage === "key"
-                          ? "Connect"
-                          : "Sign in"}
+                      {pending ? "Connecting…" : signInLabel}
                     </button>
                   </form>
                   <button

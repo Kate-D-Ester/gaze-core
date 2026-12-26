@@ -22,6 +22,13 @@ const EyeTrackingWorkspace = dynamic(
     ),
   { ssr: false, loading: LoadingTracker }
 )
+const SceneStudio = dynamic(
+  () =>
+    import("@/features/scene-rig/scene-studio").then(
+      (module) => module.SceneStudio
+    ),
+  { ssr: false, loading: LoadingTracker }
+)
 const RemoteEyeTracking = dynamic(
   () =>
     import("@/screens/remote-eye-tracking-page").then(
@@ -43,10 +50,19 @@ export function TrackingClient({ mode }: TrackingClientProps) {
   if (loadingSession || !user) {
     return <LoadingTracker />
   }
-  if (mode !== "remote") {
+  if (mode === "scene") {
     return (
-      <EyeTrackingWorkspace key={mode + user.id} sceneMode={mode === "scene"} />
+      <SceneStudio
+        key={user.id}
+        endpoint={getBackendBaseUrl()}
+        onUnauthorized={() =>
+          window.location.replace(signInPath(new URL(window.location.href)))
+        }
+      />
     )
+  }
+  if (mode !== "remote") {
+    return <EyeTrackingWorkspace key={mode + user.id} />
   }
   const account = { id: user.id, label: user.email }
   const endpoint = getBackendBaseUrl()

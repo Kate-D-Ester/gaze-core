@@ -99,3 +99,13 @@ export type RigCV = CV & {
 }
 
 export type Own = <T extends Resource>(value: T) => T
+
+export type Active<T> = { scene: T } & Partial<ByRole<T>>
+export type Observed = {
+  view: Active<RigView>
+  cameraFromFixture: Active<RigPose>
+  sceneFromEye: Partial<EyePoses>
+}
+
+export type StereoAlignment = EyePoses & { rms: number }
+export type RigAlignment = Partial<EyePoses> & { rms: number }

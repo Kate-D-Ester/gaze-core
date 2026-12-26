@@ -5,18 +5,19 @@ import type {
   Vector3,
 } from "../../../apps/web/src/features/eye-tracking/eye-tracking.types"
 import type { CV } from "../../../apps/web/src/features/eye-tracking/opencv.types"
-import {
-  measuredEyeRay,
-  fitWearerHold,
-  validateWearerHold,
-  advanceWearerHold,
-  isNewWearerFrame,
-} from "../../../apps/web/src/features/scene-eye-tracking/rig-wearer"
+import { measuredEyeRay } from "../../../apps/web/src/features/scene-eye-tracking/rig-wearer"
+import type { WearerRig } from "../../../apps/web/src/features/scene-eye-tracking/rig-wearer.types"
 import type {
-  RigWearerSample,
-  WearerRig,
-} from "../../../apps/web/src/features/scene-eye-tracking/rig-wearer.types"
-import { SceneSession } from "../../../apps/web/src/features/scene-eye-tracking/scene-session"
+  SceneFrame,
+  SceneHold,
+} from "../../../apps/web/src/features/scene-rig/scene.types"
+import {
+  fitWearer,
+  projectScene,
+  type Hardware,
+  type Wearer,
+} from "../../../../backend/src/scene/solve"
+import { projectRigPoint } from "../../../apps/web/src/features/scene-eye-tracking/rig-vision-geometry"
 import {
   angle,
   rotate,
@@ -147,36 +148,68 @@ export function simulate(
     }
   }
   if (!lock) return { reason: "Insufficient eye sweep" }
-  function hold(index: number, defaultPoint: Vector3) {
-    const point = fixations?.[index].physical ?? defaultPoint
-    for (let i = 0; i < Math.ceil(fps * 0.9); i++) read(point, true)
-    const samples: RigWearerSample[] = []
-    for (let i = 0; i < fps * 10; i++) {
-      const { rays } = read(point, true)
-      if (!rays) continue
-      const t = (id * 1000) / fps
-      const sample: RigWearerSample = {
-        sceneId: id,
-        sceneTimestamp: t,
-        eyeIds: [id, id],
-        eyeTimestamps: [t, t],
-        target: fixations?.[index].measured ?? point,
-        sampledAt: t + 1,
-        rays,
-        directionOnly: true,
-      }
-      if (!isNewWearerFrame(sample, samples.at(-1) ?? null, t + 1)) continue
-      if (advanceWearerHold(samples, sample) === "steady") return samples
-    }
-    return []
+  const hardware: Hardware = {
+    mode: "both",
+    lenses: rig.lenses,
+    poses: rig.poses,
+    rmsPx: 0,
   }
-  const fit = fitWearerHold(rig, hold(0, target(0, 0)))
-  if (!fit.ok) return { lock, reason: fit.reason }
-  const validation = validateWearerHold(fit.value, hold(1, target(104, -68)))
-  if (!validation.ok) return { lock, reason: validation.reason }
-  const session = new SceneSession()
-  session.setBinocular(true)
-  session.acceptMeasuredWearer(fit.value.model, validation.value)
+  function timed(l: Eye, r: Eye): SceneFrame {
+    const time = (id * 1000) / fps
+    const frame: SceneFrame = {
+      seq: id,
+      now: time + 1,
+      scene: { time, width: 640, height: 480 },
+    }
+    if (l.ray && l.ellipse)
+      frame.left = { time, confidence: l.ellipse.confidence, ...l.ray }
+    if (r.ray && r.ellipse)
+      frame.right = { time, confidence: r.ellipse.confidence, ...r.ray }
+    return frame
+  }
+  function hold(point: Vector3, bearing?: Vector3): SceneHold {
+    const pixel = projectRigPoint(
+      bearing ? rig.lenses.scene : sceneLens,
+      bearing ?? point
+    )
+    if (!pixel) throw Error("Target is outside the scene.")
+    for (let i = 0; i < Math.ceil(fps * 0.9); i++) read(point, true)
+    const frames: SceneFrame[] = []
+    for (let i = 0; i < fps * 10; i++) {
+      const { l, r, rays } = read(point, true)
+      if (!rays) continue
+      const frame = timed(l, r)
+      const previous = frames.at(-1)
+      if (previous && frame.scene.time - previous.scene.time > 350)
+        frames.length = 0
+      frames.push(frame)
+      if (frames.length >= 8 && frame.scene.time - frames[0].scene.time >= 720)
+        return { pixel, frames }
+    }
+    throw Error("Insufficient synchronized frames for a steady hold")
+  }
+  let wearer: Wearer
+  try {
+    // Use the same five training targets and final independent check protocol
+    // as the app. The six live targets below never supply correction data.
+    const first = fixations?.[0]
+    const last = fixations?.[1]
+    const holds = [hold(first?.physical ?? target(0, 0), first?.measured)]
+    for (const [x, y] of [
+      [-105, -83],
+      [106, 81],
+      [-102, 82],
+      [72, -89],
+    ])
+      holds.push(hold(target(x, y)))
+    holds.push(hold(last?.physical ?? target(104, -35), last?.measured))
+    wearer = fitWearer(hardware, holds)
+  } catch (error) {
+    return {
+      lock,
+      reason: error instanceof Error ? error.message : "Calibration failed",
+    }
+  }
   const errors: number[] = []
   const degrees: number[] = []
   const pupilErrors: number[] = []
@@ -190,30 +223,8 @@ export function simulate(
     condition = light,
     other = condition
   ) {
-    const { l, r, rays } = read(point, true, condition, other)
-    const timestamp = (id * 1000) / fps
-    const confidence = Math.min(
-      l.ellipse?.confidence ?? 0,
-      r.ellipse?.confidence ?? 0
-    )
-    session.addEye(
-      {
-        id,
-        timestamp,
-        valid: !!rays,
-        confidence,
-        feature: null,
-        measuredEyeTimes: [timestamp, timestamp],
-        measuredRays: rays ?? undefined,
-      },
-      timestamp + 1
-    )
-    session.measure(
-      { id, timestamp, width: 640, height: 480, generation: 1 },
-      timestamp + 1
-    )
-    const result = session.getSnapshot().measurement
-    const gaze = result?.valid ? result.pixels : null
+    const { l, r } = read(point, true, condition, other)
+    const gaze = projectScene(hardware, wearer, timed(l, r)).pixel
     const reference: Point = [
       cx + (fx * point[0]) / point[2],
       cy + (fy * point[1]) / point[2],
@@ -241,7 +252,8 @@ export function simulate(
   for (let i = 0; i < 5; i++) observe(last, "Recovery")
   return {
     lock,
-    validation: validation.value.angularRmsDegrees,
+    validation: wearer.rmsDegrees,
+    validationWorst: wearer.worstDegrees,
     total,
     shown: errors.length,
     px: rms(errors),

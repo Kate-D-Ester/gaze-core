@@ -10,7 +10,6 @@ type Workspace = "home" | "eye-tracking" | "mjpeg"
 
 export default function App() {
   const [screen, setScreen] = useState<Workspace>("home")
-  const [eyeOpened, setEyeOpened] = useState(false)
   const [mjpegOpened, setMjpegOpened] = useState(false)
 
   async function openWorkspace(target: Exclude<Workspace, "home">) {
@@ -25,9 +24,9 @@ export default function App() {
         showWorkspace(target)
         return
       }
-      const jobLabel = job.mode === "mjpeg"
-        ? "MJPEG streaming"
-        : job.mode === "eye-tracking" && job.recording ? "eye recording" : "eye tracking"
+      let jobLabel = "eye tracking"
+      if (job.mode === "mjpeg") jobLabel = "MJPEG streaming"
+      if (job.mode === "eye-tracking" && job.recording) jobLabel = "eye recording"
       const action = target === "eye-tracking" ? "eye tracking" : "MJPEG streaming"
       Alert.alert(
         `Stop ${jobLabel}?`,
@@ -47,8 +46,7 @@ export default function App() {
   }
 
   function showWorkspace(target: Exclude<Workspace, "home">) {
-    if (target === "eye-tracking") setEyeOpened(true)
-    else setMjpegOpened(true)
+    if (target === "mjpeg") setMjpegOpened(true)
     setScreen(target)
   }
 
@@ -94,11 +92,8 @@ export default function App() {
 
   return (
     <View style={styles.root}>
-      {eyeOpened ? (
-        <View
-          pointerEvents={screen === "eye-tracking" ? "auto" : "none"}
-          style={[styles.workspace, screen === "eye-tracking" ? styles.visible : styles.retained]}
-        >
+      {screen === "eye-tracking" ? (
+        <View style={[styles.workspace, styles.visible]}>
           <SceneApp onBack={() => void leaveEyeWorkspace()} />
         </View>
       ) : null}

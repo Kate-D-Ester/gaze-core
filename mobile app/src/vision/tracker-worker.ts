@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 import { TrackingEngine } from "../../../frontend/apps/web/src/features/eye-tracking/engine"
 import { loadOpenCv } from "../../../frontend/apps/web/src/features/eye-tracking/opencv"
-import { gazeFeature } from "../../../frontend/apps/web/src/features/eye-tracking/calibration"
+import { measuredEyeRay } from "../../../frontend/apps/web/src/features/scene-eye-tracking/rig-wearer"
+import type { RigLens } from "../../../frontend/apps/web/src/features/scene-eye-tracking/rig-vision.types"
 import { getTrackerModelLockStatus } from "../../../frontend/apps/web/src/features/eye-tracking/eye-model"
 import type { Ellipse, FrameSettings } from "../../../frontend/apps/web/src/features/eye-tracking/eye-tracking.types"
 import type { EyeObservation, EyePupil } from "../cameras/types"
@@ -12,7 +13,7 @@ type FrameRequest = {
   data: Uint8ClampedArray
   width: number
   height: number
-  settings: FrameSettings
+  settings: FrameSettings & { lens?: RigLens }
   frameId: number
   timestampNs: number
 }
@@ -54,7 +55,8 @@ function observationFor(request: FrameRequest): FrameObservation | undefined {
   )
   const ellipse = frame.detection.ellipse
   const candidate = frame.detection.candidate
-  const feature = frame.gaze ? gazeFeature(frame.gaze.direction) : null
+  const { lens, radiusMm, locked } = request.settings
+  const gazeRay = lens && locked ? measuredEyeRay(frame, radiusMm, lens, false) : null
   const { roi, previewEllipse } = frame
 
   return {
@@ -71,8 +73,8 @@ function observationFor(request: FrameRequest): FrameObservation | undefined {
     pupil: ellipse ? cameraPupil(ellipse, roi) : null,
     ...(previewEllipse && { previewPupil: cameraPupil(previewEllipse, roi) }),
     candidate: candidate ? cameraPupil(candidate, roi) : null,
-    gazeFeature: feature ? { x: feature[0], y: feature[1] } : null,
-    gazeRay: frame.gaze ? { origin: frame.gaze.origin, direction: frame.gaze.direction } : null,
+    gazeFeature: null,
+    gazeRay,
     roi,
     model: frame.model
       ? {

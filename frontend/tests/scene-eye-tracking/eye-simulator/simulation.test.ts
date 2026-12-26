@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { eyeExposureGain } from "../../../apps/web/src/features/eye-tracking/eye-exposure"
 import { loadOpenCv } from "../../../apps/web/src/features/eye-tracking/opencv"
-import { combined, grayscale } from "./cases"
+import { cases, combined, grayscale } from "./cases"
 import { simulate } from "./run"
 
 test("automatic gain ignores sparse glints, flat shadows and bright crops", () => {
@@ -19,8 +19,7 @@ test("automatic gain ignores sparse glints, flat shadows and bright crops", () =
 })
 for (const setup of [
   grayscale,
-  combined,
-  { ...combined, name: "Noisy hold", seed: 2 },
+  ...cases.filter(({ name }) => name === "Dim" || name === "Mixed mounts"),
 ]) {
   test(
     setup.name +
@@ -32,8 +31,8 @@ for (const setup of [
       expect(result.shown).toBe(30)
       expect(result.pupils).toBe(60)
       expect(result.pupilPx).toBeLessThan(1)
-      expect(result.degrees).toBeLessThan(0.8)
-      expect(result.max).toBeLessThan(1.5)
+      expect(result.degrees).toBeLessThanOrEqual(0.5)
+      expect(result.max).toBeLessThanOrEqual(0.5)
       expect(result.unsafe).toBe(0)
       expect(result.recovered).toBeGreaterThanOrEqual(4)
     },
@@ -52,11 +51,19 @@ test("undersampled eye sensors and noise alone cannot validate an eye model", as
   }
 }, 90000)
 
-test("a weak expanding rim at 240 pixels must not create a large gaze jump", async () => {
-  const { cv } = await loadOpenCv()
-  const result = simulate(cv, { ...grayscale, width: 240, fps: 8 })
-  expect(result.reason).toBeUndefined()
-  expect(result.shown).toBeGreaterThanOrEqual(28)
-  expect(result.max).toBeLessThan(1.5)
-  expect(result.unsafe).toBe(0)
-}, 60000)
+for (const setup of [
+  combined,
+  { ...combined, name: "Noisy hold", seed: 2 },
+  { ...grayscale, name: "240 px", width: 240, fps: 8 },
+]) {
+  test(
+    setup.name + " with excessive eye error cannot produce a gaze point",
+    async () => {
+      const { cv } = await loadOpenCv()
+      const result = simulate(cv, setup)
+      expect(result.reason).toMatch(/^Missed 0\.5°/)
+      expect(result.shown).toBeUndefined()
+    },
+    90000
+  )
+}

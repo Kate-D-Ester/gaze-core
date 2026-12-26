@@ -5,6 +5,7 @@ module.exports = defineConfig([
   expoConfig,
   globalIgnores([
     "android/**",
+    ".tmp/**", "src/domain/scene-client.js",
     "ios/**",
     "modules/**/android/**",
     "modules/**/ios/**",

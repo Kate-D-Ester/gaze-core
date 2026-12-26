@@ -42,6 +42,7 @@ final class AppleCameraRuntime: NSObject {
   private var recordingFinalizing = false
   private var recordingAutomaticStop = false
   private var recordingStopWaiters: [([[String: Any]]) -> Void] = []
+  private var latestSceneNs: Int64 = 0
   private var latestScenePixelBuffer: CVPixelBuffer?
   private var mjpegServer: MjpegServer?
   private var mjpegCaptureEnabled = false
@@ -251,6 +252,17 @@ final class AppleCameraRuntime: NSObject {
         "timestamp": Date().timeIntervalSince1970,
       ])
     }
+  }
+
+  func captureSceneCard() throws -> [String: Any] {
+    snapshotLock.lock()
+    let buffer = latestScenePixelBuffer
+    let time = Double(latestSceneNs) / 1e6
+    snapshotLock.unlock()
+    guard let buffer, abs(ProcessInfo.processInfo.systemUptime * 1000 - time) < 250,
+      let jpeg = imageContext.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer), colorSpace: CGColorSpaceCreateDeviceRGB(), options: [:])
+      else { throw CameraRuntimeError("Wait for a fresh scene frame.") }
+    return ["time": time, "jpeg": jpeg.base64EncodedString()]
   }
 
   func captureSceneSnapshot(sessionId: String) throws -> String {
@@ -893,6 +905,7 @@ final class AppleCameraRuntime: NSObject {
     if role == "scene" {
       snapshotLock.lock()
       latestScenePixelBuffer = pixelBuffer
+      latestSceneNs = timestampNs
       snapshotLock.unlock()
       if let server,
         let jpeg = try? imageContext.jpegRepresentation(
@@ -951,17 +964,8 @@ final class AppleCameraRuntime: NSObject {
 
   private func emitSceneObservation(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64) {
     let now = ProcessInfo.processInfo.systemUptime
-    guard now - lastSceneObservationAt >= 0.125 else { return }
+    guard now - lastSceneObservationAt >= 0.05 else { return }
     lastSceneObservationAt = now
-    let hands: [[String: Any]]
-    do {
-      hands = try AppleSceneDetector.hands(in: pixelBuffer).map { hand in
-        ["handedness": hand.handedness, "landmarks": hand.landmarks, "confidence": hand.confidence]
-      }
-    } catch {
-      hands = []
-      emit(["type": "error", "role": "scene", "code": "HAND_LANDMARKER_FAILED", "message": error.localizedDescription, "recoverable": true])
-    }
     emit([
       "type": "scene-observation",
       "observation": [
@@ -969,8 +973,8 @@ final class AppleCameraRuntime: NSObject {
         "timestampNs": timestampNs,
         "width": CVPixelBufferGetWidth(pixelBuffer),
         "height": CVPixelBufferGetHeight(pixelBuffer),
-        "hands": hands,
-        "marker": AppleSceneDetector.marker(in: pixelBuffer) as Any? ?? NSNull(),
+        "hands": [] as [Any],
+        "marker": NSNull(),
       ],
     ])
   }

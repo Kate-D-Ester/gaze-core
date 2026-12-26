@@ -12,6 +12,7 @@ RUN bun install --frozen-lockfile --production
 COPY backend/tsconfig.json ./
 COPY backend/drizzle.config.ts ./
 COPY backend/migrations/device-code.sql ./migrations/device-code.sql
+COPY backend/migrations/scene-rigs.sql ./migrations/scene-rigs.sql
 COPY backend/src ./src
 # The shared gaze modules resolve @/lib imports using the web app's paths.
 COPY frontend/apps/web/tsconfig.json /app/frontend/apps/web/tsconfig.json

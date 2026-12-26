@@ -22,9 +22,13 @@ import {
   validLens,
 } from "./rig-vision-geometry"
 import type {
+  Active,
+  Observed,
+  StereoAlignment,
+  RigAlignment,
   ByRole,
   EyePoses,
-  ObservedRig,
+  RigRole,
   RigBoard,
   RigFace,
   RigLens,
@@ -44,7 +48,7 @@ export type {
 } from "./rig-vision.types"
 
 const eyeRoles = ["left", "right"] as const
-const allRoles = ["left", "right", "scene"] as const
+
 const span = (xs: number[]) => Math.max(...xs) - Math.min(...xs)
 
 export async function locateRigTarget(
@@ -287,51 +291,69 @@ function meanPose(poses: RigPose[]): RigPose {
   const v = cross(z, x)
   return { translation, rotation: axes(x, v, z) }
 }
-/**
- * Solve each indexed face in its own camera, relate the three via the measured
- * fixture, and verify a single pair of rigid transforms across independent poses.
- * Returned RMS includes all three cameras in native pixels.
- */
-export async function fitRigAlignment(
+// Keep the complete binocular return type for the existing three-camera callers.
+export function fitRigAlignment(
   captures: ByRole<RigView>[],
   boards: ByRole<RigBoard>,
   faces: ByRole<RigFace>,
   lenses: ByRole<RigLens>
+): Promise<StereoAlignment>
+export function fitRigAlignment(
+  captures: Active<RigView>[],
+  boards: Active<RigBoard>,
+  faces: Active<RigFace>,
+  lenses: Active<RigLens>
+): Promise<RigAlignment>
+export async function fitRigAlignment(
+  captures: Active<RigView>[],
+  boards: Active<RigBoard>,
+  faces: Active<RigFace>,
+  lenses: Active<RigLens>
 ) {
   if (captures.length < 4) {
     throw new Error(
       "Capture at least four synchronized fixture views from different positions."
     )
   }
-  const placements = {
-    left: fixtureFromBoard(faces.left, boards.left),
-    right: fixtureFromBoard(faces.right, boards.right),
-    scene: fixtureFromBoard(faces.scene, boards.scene),
+  const eyes = eyeRoles.filter((role) => boards[role])
+  if (!eyes.length) {
+    throw new Error("Select at least one eye camera.")
+  }
+  const allRoles: RigRole[] = ["scene", ...eyes]
+  const placements: Partial<ByRole<RigPose>> = {}
+  for (const role of allRoles) {
+    const face = faces[role]
+    if (!face || !lenses[role]) {
+      throw new Error(`Missing ${role} calibration.`)
+    }
+    placements[role] = fixtureFromBoard(face, boards[role]!)
   }
   const cv = await loadRigCv()
-  const observed: ObservedRig[] = []
+  const observed: Observed[] = []
   let firstFailure = ""
   for (const view of captures) {
     try {
-      const cameraFromFixture = {} as ByRole<RigPose>
-      for (const role of allRoles) {
+      function solveCamera(role: RigRole) {
+        const capture = view[role]
+        if (!capture) {
+          throw new Error(`Missing ${role} view.`)
+        }
         const { pose } = solveBoardPose(
           cv,
-          view[role],
-          boards[role],
-          lenses[role]
+          capture,
+          boards[role]!,
+          lenses[role]!
         )
-        cameraFromFixture[role] = compose(pose, inverse(placements[role]))
+        return compose(pose, inverse(placements[role]!))
       }
-      const sceneFromFixture = cameraFromFixture.scene
-      observed.push({
-        view,
-        cameraFromFixture,
-        sceneFromEye: {
-          left: compose(sceneFromFixture, inverse(cameraFromFixture.left)),
-          right: compose(sceneFromFixture, inverse(cameraFromFixture.right)),
-        },
-      })
+      const cameraFromFixture: Active<RigPose> = { scene: solveCamera("scene") }
+      const sceneFromEye: Partial<EyePoses> = {}
+      for (const role of eyes) {
+        const pose = solveCamera(role)
+        cameraFromFixture[role] = pose
+        sceneFromEye[role] = compose(cameraFromFixture.scene, inverse(pose))
+      }
+      observed.push({ view, cameraFromFixture, sceneFromEye })
     } catch (e) {
       firstFailure ||=
         e instanceof Error ? e.message : "The board pose could not be solved."
@@ -341,38 +363,38 @@ export async function fitRigAlignment(
   if (observed.length < required) {
     throw new Error(firstFailure || "Too few clear simultaneous fixture views.")
   }
-  function check(poses: EyePoses, sample: ObservedRig) {
+  function check(poses: Partial<EyePoses>, sample: Observed) {
     // A distant, front-facing scene board can have high tilt uncertainty even at
     // subpixel corner precision. Try each measured anchor and require one common
-    // fixture pose to explain the pixels in all three cameras.
+    // fixture pose to explain the pixels in all active cameras.
     let best = { sum: Infinity, count: 0, maxRatio: Infinity }
-    const eyeFromScene = {
-      left: inverse(poses.left),
-      right: inverse(poses.right),
+    const eyeFromScene: Partial<EyePoses> = {}
+    for (const role of eyes) {
+      eyeFromScene[role] = inverse(poses[role]!)
     }
     for (const anchor of allRoles) {
       const sceneFromFixture =
         anchor === "scene"
           ? sample.cameraFromFixture.scene
-          : compose(poses[anchor], sample.cameraFromFixture[anchor])
+          : compose(poses[anchor]!, sample.cameraFromFixture[anchor]!)
       let sum = 0
       let count = 0
       let maxRatio = 0
       for (const role of allRoles) {
-        const sceneFromBoard = compose(sceneFromFixture, placements[role])
+        const sceneFromBoard = compose(sceneFromFixture, placements[role]!)
         const cameraFromBoard =
           role === "scene"
             ? sceneFromBoard
-            : compose(eyeFromScene[role], sceneFromBoard)
+            : compose(eyeFromScene[role]!, sceneFromBoard)
         const error = reprojection(
-          sample.view[role],
-          boards[role],
-          lenses[role],
+          sample.view[role]!,
+          boards[role]!,
+          lenses[role]!,
           cameraFromBoard
         )
         sum += error.sum
         count += error.count
-        const limit = errorLimitPx(lenses[role])
+        const limit = errorLimitPx(lenses[role]!)
         maxRatio = Math.max(
           maxRatio,
           error.rms / (limit * 1.5),
@@ -385,21 +407,23 @@ export async function fitRigAlignment(
     }
     return best
   }
-  // Consensus is per synchronized triplet. One mis-timed eye invalidates that triplet for both transforms.
-  let inliers: ObservedRig[] = []
+  // Use a single consensus set across all active cameras.
+  let inliers: Observed[] = []
   let bestSum = Infinity
   for (const candidate of observed) {
     let sum = 0
     const group = observed.filter((other) => {
       if (
-        eyeRoles.some(
+        eyes.some(
           (role) =>
-            poseAngle(candidate.sceneFromEye[role], other.sceneFromEye[role]) >
-              0.07 ||
+            poseAngle(
+              candidate.sceneFromEye[role]!,
+              other.sceneFromEye[role]!
+            ) > 0.07 ||
             Math.hypot(
               ...sub(
-                candidate.sceneFromEye[role].translation,
-                other.sceneFromEye[role].translation
+                candidate.sceneFromEye[role]!.translation,
+                other.sceneFromEye[role]!.translation
               )
             ) > 12
         )
@@ -444,9 +468,9 @@ export async function fitRigAlignment(
       "Move or tilt the entire fixture between captures to verify the alignment in at least three distinct poses."
     )
   }
-  const result = {
-    left: meanPose(inliers.map((v) => v.sceneFromEye.left)),
-    right: meanPose(inliers.map((v) => v.sceneFromEye.right)),
+  const result: Partial<EyePoses> = {}
+  for (const role of eyes) {
+    result[role] = meanPose(inliers.map((v) => v.sceneFromEye[role]!))
   }
   let sum = 0
   let count = 0

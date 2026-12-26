@@ -19,3 +19,5 @@ export type SerializedTrackerPreferences = {
   version: 1
   trackers: TrackerPreferenceMap
 }
+
+export type TrackerRole = "eye" | "second-eye" | "rig-left" | "rig-right"

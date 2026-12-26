@@ -197,6 +197,7 @@ export type CameraRuntime = {
   ): Promise<{ supported: boolean; reason?: string }>
   openPair(input: { eye: CameraSource; eye2?: CameraSource; scene: CameraSource }): Promise<void>
   close(reason?: string): Promise<void>
+  captureSceneCard(): Promise<{ time: number; jpeg: string }>
   captureSceneSnapshot(sessionId: string): Promise<string>
   startRecording(sessionId: string, metadataJson: string): Promise<{ sessionId: string; mimeType: string; startedAtMs?: number; startedAtNs?: number; startedAtWallMs?: number }>
   stopRecording(reason?: string): Promise<VideoArtifact[]>

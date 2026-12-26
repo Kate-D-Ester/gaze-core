@@ -4,6 +4,8 @@ import {
   fixture,
   glasses,
   supports,
+  mode,
+  eyeRoles,
   roles,
   cards,
   targets,
@@ -56,27 +58,32 @@ const views = {
   assembly: [
     -13,
     33,
-    "<b>One card per lens.</b> Aim each small print at its own inward lens. Aim the large print back at the scene camera. Letters mark the backs.",
+    "One card per lens.",
+    "Aim each small print at its own inward lens. Aim the large print back at the scene camera. Letters mark the backs.",
   ],
   top: [
     0,
     89.99,
-    "<b>Looking down, as the wearer.</b> The scene card is ahead, the small cards are behind the rims. The orange base passes under the bridge without touching it.",
+    "Looking down, as the wearer.",
+    "The scene card is ahead, each eye card is behind the rims. The orange base passes under the bridge without touching it.",
   ],
   stand: [
     -8,
     43,
-    "<b>One rigid Y with a single T.</b> Stand the large card across the T. Put each small grid center above its branch. Turn and tilt the clips before locking them. Measure from C.",
+    "One rigid stand with a single T.",
+    "Stand the large card across the T. Put each small grid center above its branch. Turn and tilt the clips before locking them. Measure from C.",
   ],
   eyes: [
     180,
     9,
-    "<b>Looking at the glasses from the front.</b> The wearer’s right is now on your left. Each print faces its own lens. The frame is hidden for clarity.",
+    "Looking at the glasses from the front.",
+    "The wearer’s right is now on your left. Each print faces its own lens. The frame is hidden for clarity.",
   ],
   feeds: [
     0,
     0,
-    "<b>Three simulated views.</b> The scene target can sit off center because the lens is offset. Check for sharp corners in all three real feeds before fixing the stand.",
+    "Simulated camera views.",
+    "The scene target can sit off center because the lens is offset. Check for sharp corners in every real feed before fixing the stand.",
   ],
 }
 const poses = [
@@ -122,7 +129,7 @@ function drawLabels() {
   }
   labels.replaceChildren()
   labels.setAttribute("viewBox", "0 0 " + w + " " + h)
-  const order = ["left", "right"].sort((a, b) => point(a)[0] - point(b)[0])
+  const order = [...eyeRoles].sort((a, b) => point(a)[0] - point(b)[0])
   function caption(x, y, label, target, role, above = false) {
     const fill = role ? hex(role) : "#986134"
     const wd = Math.ceil((small ? 6.1 : 7) * label.length + 24)
@@ -178,8 +185,10 @@ function drawLabels() {
   }
   for (const [i, r] of order.entries()) {
     const p = screen(cards[r].localToWorld(v(0, view === "top" ? 14 : -14, 0)))
-    const x =
-      i === 0 ? Math.min(p[0] - 18, w * 0.32) : Math.max(p[0] + 18, w * 0.68)
+    const onLeft = order.length === 1 ? p[0] < w / 2 : i === 0
+    const x = onLeft
+      ? Math.min(p[0] - 18, w * 0.32)
+      : Math.max(p[0] + 18, w * 0.68)
     caption(x, h - 21, tagNames[r], p, r)
   }
   if (view === "stand" || view === "top") {
@@ -260,7 +269,7 @@ function cameraViews() {
   const canvases = all("#feeds canvas")
   const prior = renderer.getPixelRatio()
   renderer.setPixelRatio(1)
-  renderer.setSize(640, 480, false)
+  renderer.setSize(canvases[0].width, canvases[0].height, false)
   scene.background = new T.Color(0x94999a)
   for (const [i, role] of roles.entries()) {
     const f = role === "scene" ? 430 : 415
@@ -346,12 +355,43 @@ function render() {
   renderer.render(scene, cam)
   drawLabels()
 }
+const help = el("#viewHelp")
+let pinned = false
+function showHelp(visible) {
+  help.setAttribute("aria-expanded", String(visible))
+  el("#viewTip").hidden = !visible
+  if (!visible) pinned = false
+}
+help.onpointerenter = (event) => {
+  if (event.pointerType === "mouse") showHelp(true)
+}
+help.onpointerleave = () => {
+  if (!pinned) showHelp(false)
+}
+help.onfocus = () => {
+  if (help.matches(":focus-visible")) showHelp(true)
+}
+help.onclick = () => {
+  pinned = !pinned
+  showHelp(pinned)
+}
+help.onblur = () => showHelp(false)
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !el("#viewTip").hidden) {
+    event.preventDefault()
+    showHelp(false)
+  }
+})
+document.addEventListener("pointerdown", (event) => {
+  if (!help.contains(event.target)) showHelp(false)
+})
 function setView(name) {
   view = name
   ;[yaw, elevation] = views[name]
   for (const button of all("[data-view]"))
     button.setAttribute("aria-pressed", String(button.dataset.view === view))
-  el("#caption").innerHTML = views[view][2]
+  el("#caption").textContent = views[view][2]
+  el("#viewTip").textContent = views[view][3]
   const sensors = view === "feeds"
   area.hidden = sensors
   feeds.hidden = !sensors
@@ -422,6 +462,21 @@ function applyMounts() {
       "O → X " + edges[position] + "° · tilt " + tilt + "°"
   }
 }
+const theme = new URLSearchParams(location.search).get("theme")
+if (theme === "light" || theme === "dark") {
+  document.documentElement.style.colorScheme = theme
+}
+const selector = el("#mode")
+selector.value = mode
+selector.onchange = () => {
+  const url = new URL(location.href)
+  url.searchParams.set("mode", selector.value)
+  location.assign(url)
+}
+root.classList.toggle("mono", mode !== "both")
+for (const element of all("[data-role]"))
+  if (!roles.includes(element.dataset.role)) element.remove()
+
 function init() {
   applyMounts()
   for (const select of all(".mounts select"))
@@ -490,11 +545,28 @@ try {
 } catch (error) {
   console.error(error)
   el(".mounts").hidden = true
-  el("nav").hidden = true
+  el(".views").hidden = true
+  el(".angles").hidden = true
   el(".poses").hidden = true
   el(".key").hidden = true
-  area.innerHTML =
-    '<svg viewBox="0 0 352 310" style="font:13px system-ui" fill="var(--fg)"><path d="M176 28V172L100 250M176 172L252 250M120 28H232" fill="none" stroke="#bb804b" stroke-width="7"/><path d="M31 274V152H321V274" stroke="currentColor" stroke-width="6" fill="none"/><path d="M125 34H227 M89 257L130 216 M222 216L263 257" fill="none" stroke="#248e85" stroke-width="5"/><path d="M211 128L176 41 M58 161L104 226 M294 161L248 226" stroke="currentColor" stroke-dasharray="5 4" stroke-width="2"/><g text-anchor="middle"><text x="176" y="16">Scene card</text><text x="249" y="122">Scene lens</text><text x="88" y="282">Left eye</text><text x="264" y="282">Right eye</text><text x="176" y="305">Wearer side</text><text x="176" y="197">C</text></g></svg>'
+  area.innerHTML = `<svg viewBox="0 0 352 310" style="font:13px system-ui" fill="var(--fg)" text-anchor="middle">
+      <path d="M176 28V172 M120 28H232" fill="none" stroke="#bb804b" stroke-width="7"/>
+      <path d="M31 274V152H321V274" stroke="currentColor" stroke-width="6" fill="none"/>
+      <path d="M125 34H227" stroke="#248e85" stroke-width="5"/>
+      <path d="M211 128L176 41" stroke="currentColor" stroke-dasharray="5 4" stroke-width="2"/>
+      ${eyeRoles
+        .map((role) => {
+          const left = role === "left"
+          return `<g transform="${left ? "" : "translate(352 0) scale(-1 1)"}">
+          <path d="M176 172L100 250" stroke="#bb804b" stroke-width="7"/>
+          <path d="M89 257L130 216" stroke="#248e85" stroke-width="5"/>
+          <path d="M58 161L104 226" stroke="currentColor" stroke-dasharray="5 4" stroke-width="2"/>
+        </g><text x="${left ? 88 : 264}" y="282">${tagNames[role]}</text>`
+        })
+        .join("")}
+      <text x="176" y="16">Scene card</text><text x="249" y="122">Scene lens</text>
+      <text x="176" y="305">Wearer side</text><text x="176" y="197">C</text>
+    </svg>`
   el("#caption").textContent =
     "Top view. Teal lines mark the printed sides. Open in a WebGL 2 browser to rotate the stand."
 }

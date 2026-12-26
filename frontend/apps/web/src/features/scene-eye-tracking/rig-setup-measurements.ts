@@ -1,3 +1,4 @@
+import type { Active } from "./rig-vision.types"
 import type { Vector3 } from "../eye-tracking/eye-tracking.types"
 import { dot } from "../eye-tracking/geometry"
 import type { RigBoard, RigFace, RigRole, RigView } from "./rig-vision"
@@ -97,7 +98,15 @@ function wireFace(
 export function wireFixtureFaces(
   boards: Record<RigRole, RigBoard>,
   wire: WireFixtureGeometry
-): Record<RigRole, RigFace> {
+): Record<RigRole, RigFace>
+export function wireFixtureFaces(
+  boards: Active<RigBoard>,
+  wire: Pick<WireFixtureGeometry, "scene"> & Partial<WireFixtureGeometry>
+): Active<RigFace>
+export function wireFixtureFaces(
+  boards: Active<RigBoard>,
+  wire: Pick<WireFixtureGeometry, "scene"> & Partial<WireFixtureGeometry>
+): Active<RigFace> {
   const eye = (role: "left" | "right", input: WireEyeCard) => {
     const {
       distanceMm,
@@ -135,7 +144,7 @@ export function wireFixtureFaces(
       normal = radians(edgeDeg - 90)
     }
     return wireFace(
-      boards[role],
+      boards[role]!,
       [distanceMm * Math.sin(angle), heightMm, distanceMm * Math.cos(angle)],
       normal,
       radians(tiltDeg)
@@ -154,13 +163,22 @@ export function wireFixtureFaces(
       "Enter both ESP offsets and the card height. The T center must be ahead of C and the front housing edge."
     )
   }
-  return {
-    left: eye("left", wire.left),
-    right: eye("right", wire.right),
+  const faces: Active<RigFace> = {
     // The ESP leg runs along +Z. The card faces back toward the camera,
     // so the printed face's right edge points toward fixture −X.
     scene: wireFace(boards.scene, [offsetMm, heightMm, distanceMm], Math.PI),
   }
+  for (const role of ["left", "right"] as const) {
+    if (!boards[role]) {
+      continue
+    }
+    const card = wire[role]
+    if (!card) {
+      throw new Error(`Missing ${role} wire measurements.`)
+    }
+    faces[role] = eye(role, card)
+  }
+  return faces
 }
 
 /** Typical square edge on the narrower axis, using adjacent visible grid corners. */

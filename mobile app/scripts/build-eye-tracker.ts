@@ -35,3 +35,11 @@ const assetDirectory = path.join(appRoot, "assets")
 await mkdir(assetDirectory, { recursive: true })
 await writeFile(path.join(assetDirectory, "eye-tracker.html"), html)
 console.log(`Bundled shared web tracker worker (${(Buffer.byteLength(html) / 1_048_576).toFixed(1)} MiB).`)
+
+const client = await Bun.build({
+  entrypoints: [path.join(appRoot, "scripts/scene-client-entry.ts")],
+  target: "browser",
+  format: "cjs",
+})
+if (!client.success) throw new AggregateError(client.logs, "Could not bundle the scene client.")
+await writeFile(path.join(appRoot, "src/domain/scene-client.js"), await client.outputs[0]!.text())

@@ -16,7 +16,7 @@ All three trackers require sign-in. The app root opens the protected dashboard. 
 | --- | --- |
 | Laptop webcam, phone selfie camera or remote IR camera | [Remote setup, profiles and accuracy checks](docs/remote-eye-tracking-v3.md) |
 | Near-eye camera aimed at an eye, gaze mapped to a display | [Screen tracking](docs/eye-tracking-v2.md) |
-| Eye camera and outward-facing camera on a headset | [Scene setup, synchronization, recordings and heatmaps](docs/scene-camera-eye-tracking.md) |
+| One or two eye cameras and an outward-facing camera | [Scene rig setup, 3D guide and wearer calibration](docs/scene-camera-eye-tracking.md) |
 | Two inward lenses and one outward lens | [3D Y stand, compact cards and measured camera setup](docs/three-camera/README.md) |
 | Develop, test or deploy the web app | [Frontend guide](frontend/README.md) |
 
@@ -30,7 +30,7 @@ bun run dev
 
 For a normal webcam, open `http://localhost:4001/trial/remote-eye-tracking`. Allow camera access, follow the five dots and run the independent accuracy check before saving a profile. For a near-eye camera, open `http://localhost:4001/trial/screen-eye-tracking` instead.
 
-Camera access requires localhost or HTTPS and browser permission. USB and network camera frames are processed locally and are not sent to the backend. `bun run dev` starts the app on port 4001; `bun run start` and `bun run preview` require `bun run build` first.
+Camera access requires localhost or HTTPS and browser permission. Live video stays on the device. Scene setup uploads individual card photos when you press capture. Live Scene tracking sends numeric eye rays to the service and draws the returned coordinates. `bun run dev` starts the app on port 4001; `bun run start` and `bun run preview` require `bun run build` first.
 
 On a phone, use a trusted HTTPS origin. See [local HTTPS setup](frontend/README.md#run-locally).
 
@@ -38,7 +38,7 @@ Network cameras connect directly from the browser; there is no camera relay serv
 
 ## Auth and API keys
 
-The dashboard, Google/email authentication, and API-key management use the separate backend service. Follow [the backend setup guide](backend/README.md) to configure its environment and database. All three tracking trials can run without that service.
+The dashboard, Google/email authentication, and API-key management use the separate backend service. Follow [the backend setup guide](backend/README.md) to configure its environment and database. Scene tracking requires that service and PostgreSQL for account-specific rigs, calibration and live projection.
 
 ## Development checks
 

@@ -20,7 +20,7 @@
     "android": "bun run scripts/build-eye-tracker.ts && expo run:android",
     "ios": "bun run scripts/build-eye-tracker.ts && expo run:ios",
     "prebuild": "expo prebuild",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p tsconfig.scene.json && tsc --noEmit",
     "lint": "expo lint",
     "build:android": "bun run scripts/build-eye-tracker.ts && expo run:android --variant release",
     "build:ios": "bun run scripts/build-eye-tracker.ts && expo run:ios --configuration Release"

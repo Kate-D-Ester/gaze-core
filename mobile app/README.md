@@ -1,8 +1,13 @@
 # GazeCore Scene Mobile
 
-An Expo development-build app for the scene-camera eye-tracking flow. It keeps
-calibration profiles, gaze rows, hand observations, and camera recordings on the
-device. The existing web app and backend are not used by this mobile workflow.
+Expo development build for authenticated scene rigs and standalone MJPEG streaming.
+Install the workspace dependencies in `../frontend` for the shared OpenCV worker
+and server client, and in `../backend` for the contract tests. Use frozen Bun lockfiles.
+Set `EXPO_PUBLIC_API_URL` and `EXPO_PUBLIC_SITE_URL` to trusted bare HTTPS origins
+before starting Metro or exporting. Never put credentials in these public values.
+Local development also accepts HTTP loopback and Android emulator host 10.0.2.2.
+Android WebSockets send the API origin. For separate hosts, allow that HTTPS
+origin via the backend's `GAZECORE_MOBILE_ORIGIN` or proxy the API through the site.
 
 ## Setup
 
@@ -83,41 +88,32 @@ removing a USB camera.
 
 ## Calibration and data
 
-The app includes eye/scene source selection, adjustable eye-region detection,
-pupil sample setup, fingertip and printed-marker reference capture, a one-point
-estimate, a five-point accuracy check, saved local profiles, live gaze offset,
-and camera-delay adjustment. Fingertip and marker samples are accepted only when
-the scene and eye frames are fresh and within the configured pairing window.
+1. Approve Better Auth device sign-in in the browser and return to the app.
+   The signed session stays in memory. Leaving Eye tracking clears it locally.
+2. Open a saved rig or choose left, right or stereo. Open the 3D assembly guide,
+   assign cameras and connect. Keep the same lens, resolution and orientation
+   each time. Changing source settings starts a fresh setup.
+3. Upload ten or more varied explicit card captures per lens, then four or more
+   synchronized Y poses. Enter printed square sizes and measured wire geometry.
+   Tap the eye icons for placement help. The server reads these photos in
+   memory and stores the fitted rig in PostgreSQL.
+4. Look around and lock each fitted eye model. Look at a physical dot, tap its
+   position in the preview, then hold steady until saved. Use the center,
+   four corners and a separate check, with at least 2° between targets.
+   Stereo accepts optional axial depth for every target in mm. To reuse a
+   saved fit after locking, record one new hold and tap **Check saved fit**.
+   If the check fails, inspect alignment and fit again with multiple targets.
+5. Once the check passes, start tracking. The app sends timed numeric eye rays and scene
+   dimensions. Only server predictions place the gaze overlay. Backgrounding
+   stops gaze streaming. The standalone MJPEG workspace is separate.
 
-Recording saves separate eye and scene MP4 files, gaze/pupil rows, detected hand
-observations, calibration and validation samples, source metadata, and offsets.
-The MP4 files contain the camera images; screen controls and gaze overlays are
-not burned into the videos. JSON and CSV exports include measurements and loss
-reasons. The heatmap is a dwell-weighted camera-image view, and excludes invalid
-samples and intervals longer than 250 ms. Use the share actions to export files
-from the app-private recording folder.
+## Verification
 
-Local sessions stop at ten minutes, 18,000 gaze rows, or the configured local
-storage limits. Each camera video is bounded to 64 MiB; the combined video limit
-is 128 MiB. Keep the app in the foreground during calibration and recording;
-camera resources are released when it enters the background.
-
-## Platform and verification notes
-
-- Android native: Camera2 built-in sources, USB-host/UVC discovery and capture,
-  Android MediaPipe hand landmarks, pupil-region processing, MJPEG/video URL
-  preview, and local MP4 encoding.
-- iOS/iPadOS native code uses AVFoundation, Vision hand-pose observations,
-  Core Image marker processing, AVPlayer/URLSession stream sources, and
-  AVAssetWriter MP4 encoding. Xcode 27.2 and the iOS 27.2 SDK are installed on
-  the current host. `xcode-select` points to Command Line Tools, so use
-  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for local builds.
-- Pupil detection uses the shared OpenCV tracker bundled in the mobile app.
-  Marker detection is an on-device contrast detector for the printed nested-circle
-  marker. Validate accuracy with the independent check on the intended camera
-  mount before using recorded gaze as valid data.
-- Physical USB cameras, hubs, and simultaneous-camera combinations must be
-  verified on the target hardware; simulator builds cannot confirm them.
+Run `bun run scripts/build-eye-tracker.ts` before direct Expo exports. Run
+`bun run typecheck` to generate declarations from the shared web contract and
+check the app. Run `bun run lint` and `bun test scripts`. Rebuild the installed
+native app for the in-memory scene card API and full-resolution timestamps.
+Verify USB cameras, hubs and simultaneous camera combinations on real hardware.
 
 See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for native USB and vision
 licenses.

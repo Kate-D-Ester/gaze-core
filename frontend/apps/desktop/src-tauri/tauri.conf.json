@@ -48,7 +48,7 @@
           ]
         }
       ],
-      "csp": "default-src 'self'; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self' http://ipc.localhost https://ipc.localhost http://localhost:4000 ws://localhost:4000"
+      "csp": "default-src 'self'; base-uri 'none'; object-src 'none'; frame-src 'self'; form-action 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self' http://ipc.localhost https://ipc.localhost http://localhost:4000 ws://localhost:4000"
     }
   },
   "bundle": {

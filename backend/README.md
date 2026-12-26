@@ -1,6 +1,6 @@
 # GazeCore auth service
 
-The service provides Better Auth, API keys, email verification and optional Remote webcam prediction. The public trial processes gaze locally by default. Preview can send numeric measurements over an authenticated socket. Video stays on-device.
+The service provides Better Auth, API keys, email verification, Remote webcam prediction and signed-in Scene rig calibration and projection. Live video stays on the device. Scene setup uses explicitly captured JPEGs.
 
 ## Configure
 
@@ -23,7 +23,15 @@ The service listens on port `4000` by default. Set `PORT` to override it. Check 
 
 ## Retained data
 
-PostgreSQL stores Better Auth users, sessions, OAuth accounts, verification records, and API keys. The eye-tracking flow does not store data in this database.
+PostgreSQL stores Better Auth users, sessions, OAuth accounts, verification records, and API keys. Each account can also own named Scene rigs. The service stores dimensions, fitted hardware, wearer correction and validation summaries in `scene_rig`. Startup applies [the rig migration](migrations/scene-rigs.sql) if the table is missing. The service does not persist card photos, raw fixation samples or live gaze history.
+
+## Scene tracking
+
+Use a verified user session. Scene routes reject dashboard API keys. See the [setup sequence](../docs/scene-camera-eye-tracking.md) and [request schemas](src/scene/input.ts).
+
+- `POST /api/scene/observe` accepts a camera role and one base64 JPEG of up to 3,000,000 encoded characters. It returns detected grid corners.
+- `GET /api/scene/rigs` lists the account’s rigs. POST to that route to fit a new rig from measurements and observations. Use `/:id/activate` and `/:id/wearer` under that path to select the active rig and fit or check the wearer. DELETE `/:id` removes a rig.
+- `POST /api/scene/ticket` requires the active calibrated rig ID and revision. Send the single-use ticket to `/api/scene/stream` within 15 seconds. The socket accepts up to 4,096 bytes per message and expires after 15 minutes. The service checks the session and current rig revision before projection. Tickets are in memory, so route the ticket and socket to the same process.
 
 ## Checks
 

@@ -1,13 +1,12 @@
 // Exercise the actual guide, detector, sign conventions and solver together.
 // This opt-in check requires Chrome and WebGL 2. It never opens a physical camera.
+import { checkAssemblyModes } from "./assembly-modes"
 import { simulate } from "./eye-simulator/run"
 import { screenFixations } from "./eye-simulator/screen"
 import { loadRigCv } from "../../apps/web/src/features/scene-eye-tracking/rig-vision-cv"
 import { estimateCompactLens } from "./compact-lenses"
 import { chromium, type Page } from "playwright-core"
 import assert from "node:assert/strict"
-import { join } from "node:path"
-import { pathToFileURL } from "node:url"
 import {
   detectRigBoard,
   fitRigAlignment,
@@ -192,7 +191,8 @@ async function check(
         eyeTest.shown &&
           eyeTest.shown >= 27 &&
           eyeTest.degrees != null &&
-          eyeTest.degrees < 1.5 &&
+          eyeTest.max != null &&
+          eyeTest.max <= 0.5 &&
           eyeTest.unsafe === 0
       )
     }
@@ -202,11 +202,10 @@ const browser = await chromium.launch({ channel: "chrome" })
 try {
   const page = await browser.newPage({ reducedMotion: "reduce" })
   await page.goto(
-    pathToFileURL(
-      join(import.meta.dir, "../../apps/web/public/calibration/assembly.html")
-    ).href
+    new URL("../../apps/web/public/calibration/assembly.html", import.meta.url)
+      .href
   )
-  await page.locator('[data-view="feeds"]').click()
+  await checkAssemblyModes(page)
   for (const scene of ["right", "center", "left"] as const) {
     for (const left of mounts)
       for (const right of mounts) await check(page, scene, left, right)

@@ -1,3 +1,4 @@
+import type { TrackerRole } from "./tracker-preferences.types"
 import type { CameraTransform, FrameDimensions } from "./camera-transform.types"
 export type { CameraTransform } from "./camera-transform.types"
 export const DEFAULT_CAMERA_TRANSFORM: CameraTransform = {
@@ -80,7 +81,7 @@ export function drawCameraFrame(
   ctx.restore()
 }
 export function readCameraTransform(
-  role: "eye" | "second-eye" | "scene"
+  role: TrackerRole | "scene"
 ): CameraTransform {
   try {
     const value = JSON.parse(
@@ -100,7 +101,7 @@ export function readCameraTransform(
   return { ...DEFAULT_CAMERA_TRANSFORM }
 }
 export function saveCameraTransform(
-  role: "eye" | "second-eye" | "scene",
+  role: TrackerRole | "scene",
   value: CameraTransform
 ): void {
   try {

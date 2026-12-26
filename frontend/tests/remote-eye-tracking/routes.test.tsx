@@ -176,7 +176,7 @@ test("camera screens load behind a client boundary without server rendering", as
     )
   ).text()
   expect(source).toMatch(/^"use client"/)
-  expect(source.match(/ssr: false/g)).toHaveLength(2)
+  expect(source.match(/ssr: false/g)).toHaveLength(3)
 })
 
 test("resizing before choosing a setup leaves all camera cards available", async () => {
@@ -242,7 +242,7 @@ test.each(cameraChoices)(
   }
 )
 
-test("screen and scene use the local camera workspace before remote service setup", async () => {
+test("scene uses the signed-in rig client while screen stays local and Remote stays isolated", async () => {
   const source = (name: string) =>
     Bun.file(new URL("../../apps/web/src/" + name, import.meta.url)).text()
   const client = await source("components/tracking-client.tsx")
@@ -250,9 +250,13 @@ test("screen and scene use the local camera workspace before remote service setu
   const setup = client.indexOf("configurePreview(")
   expect(local).toBeGreaterThan(0)
   expect(setup).toBeGreaterThan(local)
-  expect(client.slice(local, setup)).toMatch(
-    /return\s*\(\s*<EyeTrackingWorkspace[^>]*sceneMode=\{mode === "scene"\}/
-  )
+  const scene = client.indexOf('if (mode === "scene")')
+  expect(scene).toBeGreaterThan(0)
+  expect(local).toBeGreaterThan(scene)
+  expect(client.slice(scene, local)).toContain("<SceneStudio")
+  expect(client.slice(scene, local)).toContain("getBackendBaseUrl()")
+  expect(client.slice(local, setup)).toContain("<EyeTrackingWorkspace")
+  expect(client).not.toContain("sceneMode=")
   const workspace = await source("screens/eye-tracking-workspace.tsx")
   expect(workspace).toContain("useTracker()")
   for (const path of [

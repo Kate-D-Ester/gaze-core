@@ -1,5 +1,5 @@
-import { relations } from "drizzle-orm";
-import { pgTable, text, timestamp, boolean, integer, index } from "drizzle-orm/pg-core";
+import { relations, sql } from "drizzle-orm";
+import { pgTable, text, timestamp, boolean, integer, index, jsonb, uniqueIndex } from "drizzle-orm/pg-core";
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -139,3 +139,20 @@ export const deviceCode = pgTable("device_code", {
   clientId: text("client_id"),
   scope: text("scope"),
 });
+
+export const sceneRig = pgTable(
+  "scene_rig",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    active: boolean("active").default(false).notNull(),
+    revision: integer("revision").default(1).notNull(),
+    hardware: jsonb("hardware").notNull(),
+    wearer: jsonb("wearer"),
+  },
+  (table) => [
+    index("scene_rig_user").on(table.userId),
+    uniqueIndex("scene_rig_active").on(table.userId).where(sql`${table.active}`),
+  ],
+);

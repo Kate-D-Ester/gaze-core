@@ -120,6 +120,10 @@ class CameraRuntimeModule : Module() {
       clipboard.setPrimaryClip(ClipData.newPlainText("MJPEG stream URL", value))
     }
 
+    AsyncFunction("captureSceneCard") {
+      coordinator?.captureSceneCard() ?: error("Camera runtime is not ready.")
+    }
+
     AsyncFunction("captureSceneSnapshot") { sessionId: String ->
       coordinator?.captureSceneSnapshot(sessionId)
         ?: throw IllegalStateException("Camera runtime is not ready.")

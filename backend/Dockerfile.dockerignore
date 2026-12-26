@@ -7,3 +7,4 @@
 !frontend/apps/web/tsconfig.json
 !frontend/apps/web/src/**
 !backend/migrations/device-code.sql
+!backend/migrations/scene-rigs.sql

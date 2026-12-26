@@ -3,7 +3,7 @@ const build = await Bun.build({
   entrypoints: ["src/index.ts"],
   target: "bun",
   metafile: true,
-  write: false,
+  external: ["sharp", "@techstark/opencv-js"],
 })
 if (!build.metafile) throw new Error("Missing backend dependency graph")
 
@@ -13,3 +13,5 @@ const shared = Object.keys(build.metafile.inputs)
   .sort()
 if (!shared.length) throw new Error("No shared tracker dependencies found")
 console.log(["backend/**", "frontend/apps/web/tsconfig.json", ...shared].join("\n"))
+
+export {}

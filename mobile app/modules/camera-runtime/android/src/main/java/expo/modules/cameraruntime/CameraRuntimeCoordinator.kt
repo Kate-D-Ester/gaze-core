@@ -156,11 +156,7 @@ class CameraRuntimeCoordinator(
     Thread(runnable, "GazeCoreEyeFrames").apply { isDaemon = true }
   }
   private val sceneFrameIds = AtomicLong(0)
-  private val sceneInferenceExecutor = Executors.newSingleThreadExecutor { runnable ->
-    Thread(runnable, "GazeCoreSceneInference").apply { isDaemon = true }
-  }
-  private val sceneInferencePending = AtomicBoolean(false)
-  private val handDetectorErrorSent = AtomicBoolean(false)
+  @Volatile private var latestScene: Pair<Long, ByteArray?>? = null
   private val videoRecorders = java.util.concurrent.ConcurrentHashMap<String, SurfaceFrameRecorder>()
   private val recordingStopRequested = AtomicBoolean(false)
   private val recordingFrameOrigins = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
@@ -171,8 +167,6 @@ class CameraRuntimeCoordinator(
   @Volatile private var recordingStartedAtMs = 0L
   @Volatile private var recordingSessionId: String? = null
   @Volatile private var activityForeground = true
-  private var handLandmarker: HandLandmarkerAdapter? = null
-  private var lastHandTimestampMs = 0L
   private var lastSceneObservationAtNs = 0L
   private val permissionPromises = java.util.concurrent.ConcurrentHashMap<Int, Promise>()
   private val permissionAction = "${context.packageName}.CAMERA_RUNTIME_USB_PERMISSION"
@@ -907,7 +901,7 @@ class CameraRuntimeCoordinator(
     if (mjpegSourceRoles.contains(role)) return
     recordPreviewFrame(role, view)
     if (role == "eye" || role == "eye2") emitEyeFrame(role, view)
-    if (role == "scene") emitSceneObservation(view)
+    if (role == "scene") emitSceneObservation(SystemClock.elapsedRealtimeNanos())
   }
 
   private fun onNativeJpegFrame(role: String, jpeg: ByteArray) {
@@ -923,7 +917,7 @@ class CameraRuntimeCoordinator(
 
     val timestampNs = SystemClock.elapsedRealtimeNanos()
     if (role == "eye" || role == "eye2") emitEyeJpegFrame(role, jpeg, timestampNs)
-    if (role == "scene") emitSceneObservation(jpeg, timestampNs)
+    if (role == "scene") emitSceneObservation(timestampNs, jpeg)
     recordJpegFrame(role, jpeg, timestampNs)
   }
 
@@ -1182,106 +1176,38 @@ class CameraRuntimeCoordinator(
     }
   }
 
-  private fun emitSceneObservation(view: CameraPreviewView) {
-    val timestampNs = SystemClock.elapsedRealtimeNanos()
-    if (timestampNs - lastSceneObservationAtNs < 125_000_000L) return
+  private fun emitSceneObservation(timestampNs: Long, jpeg: ByteArray? = null) {
+    latestScene = timestampNs to jpeg
+    if (timestampNs - lastSceneObservationAtNs < 50_000_000L) return
+    val (width, height) = previewDimensions["scene"] ?: return
     lastSceneObservationAtNs = timestampNs
-    if (!sceneInferencePending.compareAndSet(false, true)) return
-    val bitmap = view.snapshot(320, 240)
-    if (bitmap == null) {
-      sceneInferencePending.set(false)
-      return
-    }
-    sceneInferenceExecutor.execute {
-      try {
-        if (closed) return@execute
-        val nextTimestampMs = maxOf(timestampNs / 1_000_000L, lastHandTimestampMs + 1)
-        lastHandTimestampMs = nextTimestampMs
-        val detector = handLandmarker ?: HandLandmarkerAdapter(context).also { handLandmarker = it }
-        val hands = detector.detect(bitmap, nextTimestampMs).map { hand ->
-          mapOf(
-            "handedness" to hand.handedness,
-            "landmarks" to hand.landmarks,
-            "confidence" to hand.confidence,
-          )
-        }
-        val marker = SceneMarkerDetector.detect(bitmap)
-        sendSceneObservation(timestampNs, bitmap, hands, marker)
-      } catch (error: Throwable) {
-        if (error !is Exception && error !is LinkageError) throw error
-        if (handDetectorErrorSent.compareAndSet(false, true)) {
-          emitError("scene", "HAND_LANDMARKER_FAILED", error.message ?: "Scene hand tracking could not start.")
-        }
-        sendSceneObservation(timestampNs, bitmap, emptyList(), SceneMarkerDetector.detect(bitmap))
-      } finally {
-        bitmap.recycle()
-        sceneInferencePending.set(false)
-      }
-    }
-  }
-
-  private fun emitSceneObservation(jpeg: ByteArray, timestampNs: Long) {
-    if (timestampNs - lastSceneObservationAtNs < 125_000_000L) return
-    lastSceneObservationAtNs = timestampNs
-    if (!sceneInferencePending.compareAndSet(false, true)) return
-    sceneInferenceExecutor.execute {
-      val sourceWidth = previewDimensions["scene"]?.first ?: 640
-      val options = BitmapFactory.Options().apply {
-        inSampleSize = when {
-          sourceWidth >= 2560 -> 8
-          sourceWidth >= 1280 -> 4
-          sourceWidth >= 640 -> 2
-          else -> 1
-        }
-        inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
-      }
-      val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
-      try {
-        if (bitmap == null || closed) return@execute
-        val nextTimestampMs = maxOf(timestampNs / 1_000_000L, lastHandTimestampMs + 1)
-        lastHandTimestampMs = nextTimestampMs
-        val detector = handLandmarker ?: HandLandmarkerAdapter(context).also { handLandmarker = it }
-        val hands = detector.detect(bitmap, nextTimestampMs).map { hand ->
-          mapOf(
-            "handedness" to hand.handedness,
-            "landmarks" to hand.landmarks,
-            "confidence" to hand.confidence,
-          )
-        }
-        val marker = SceneMarkerDetector.detect(bitmap)
-        sendSceneObservation(timestampNs, bitmap, hands, marker)
-      } catch (error: Throwable) {
-        if (error !is Exception && error !is LinkageError) throw error
-        if (handDetectorErrorSent.compareAndSet(false, true)) {
-          emitError("scene", "HAND_LANDMARKER_FAILED", error.message ?: "Scene hand tracking could not start.")
-        }
-        if (bitmap != null) sendSceneObservation(timestampNs, bitmap, emptyList(), SceneMarkerDetector.detect(bitmap))
-      } finally {
-        bitmap?.recycle()
-        sceneInferencePending.set(false)
-      }
-    }
-  }
-
-  private fun sendSceneObservation(
-    timestampNs: Long,
-    bitmap: android.graphics.Bitmap,
-    hands: List<Map<String, Any>>,
-    marker: Map<String, Any?>?,
-  ) {
-    sendEvent(
-      mapOf(
-        "type" to "scene-observation",
-        "observation" to mapOf(
-          "frameId" to sceneFrameIds.incrementAndGet(),
-          "timestampNs" to timestampNs,
-          "width" to bitmap.width,
-          "height" to bitmap.height,
-          "hands" to hands,
-          "marker" to marker,
-        ),
+    sendEvent(mapOf(
+      "type" to "scene-observation",
+      "observation" to mapOf(
+        "frameId" to sceneFrameIds.incrementAndGet(),
+        "timestampNs" to timestampNs,
+        "width" to width, "height" to height,
+        "hands" to emptyList<Any>(), "marker" to null,
       ),
-    )
+    ))
+  }
+
+  fun captureSceneCard(): Map<String, Any> {
+    val view = previews["scene"] ?: error("Keep the scene preview visible.")
+    val (width, height) = previewDimensions["scene"] ?: error("Wait for the scene camera.")
+    val (timestampNs, jpeg) = latestScene ?: error("Wait for the scene camera.")
+    check(SystemClock.elapsedRealtimeNanos() - timestampNs in 0L..250_000_000L) { "Wait for a fresh scene frame." }
+    if (jpeg != null) {
+      return mapOf("time" to timestampNs / 1e6, "jpeg" to Base64.encodeToString(jpeg, Base64.NO_WRAP))
+    }
+    val bitmap = snapshotOnMainThread(view, width, height) ?: error("Wait for the scene preview.")
+    try {
+      val bytes = ByteArrayOutputStream()
+      check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, bytes))
+      return mapOf("time" to timestampNs / 1e6, "jpeg" to Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
+    } finally {
+      bitmap.recycle()
+    }
   }
 
   fun close(reason: String = "camera-disconnected"): Boolean {
@@ -1332,11 +1258,7 @@ class CameraRuntimeCoordinator(
     eyeFrameDemand.clear()
     CameraCaptureHost.releaseEyeTracking()
     sources.forEach { (role, sourceId) -> emitSourceState(role, sourceId, "disconnected") }
-    sceneInferenceExecutor.execute {
-      handLandmarker?.close()
-      handLandmarker = null
-      lastHandTimestampMs = 0L
-    }
+    latestScene = null
     CameraCaptureService.stop(context)
     if (moduleDetached && CameraRuntimeRegistry.current === this) CameraRuntimeRegistry.current = null
     return true

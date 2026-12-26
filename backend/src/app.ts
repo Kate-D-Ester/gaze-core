@@ -1,3 +1,4 @@
+import { sceneRoutes } from "./scene/routes"
 import { releaseRoutes } from "./releases"
 import { pageAccessRoutes } from "./lib/page-access"
 import { trackingRoutes } from "./tracking/routes"
@@ -78,6 +79,7 @@ export function createApp() {
     .use(createAuthPlugin())
     .use(pageAccessRoutes())
     .use(trackingRoutes())
+    .use(sceneRoutes())
     .use(
       openapi({
         path: "/swagger",

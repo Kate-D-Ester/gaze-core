@@ -1,4 +1,6 @@
-# Dual-eye scene tracking
+# Archived dual-eye workspace
+
+The current [Scene setup](../../docs/scene-camera-eye-tracking.md) uses signed-in rigs and server projection. This note describes the retired local workspace. Its data formats remain available for compatibility tests.
 
 The dual-eye workspace uses the web scene calibration and binocular geometry engine, bundled into `src/domain/binocular/web-scene-core.js`. Rebuild that bundle with `bun run scripts/build-binocular-core.ts` after an intentional change to the web engine. This does not modify the web app.
 

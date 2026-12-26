@@ -143,6 +143,11 @@ public final class CameraRuntimeModule: Module {
       UIPasteboard.general.string = value
     }
 
+    AsyncFunction("captureSceneCard") { () throws -> [String: Any] in
+      guard let runtime = self.cameraRuntime else { throw CameraRuntimeError("Camera runtime is not ready.") }
+      return try runtime.captureSceneCard()
+    }
+
     AsyncFunction("captureSceneSnapshot") { (sessionId: String) throws -> String in
       guard let runtime = self.cameraRuntime else {
         throw CameraRuntimeError("Camera runtime is not ready.")

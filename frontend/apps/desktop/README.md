@@ -1,6 +1,6 @@
 # GazeCore Preview
 
-This Tauri app imports the web Remote page and exposes the RGB webcam option. Sign in with Google in the system browser, a verified email account or a valid dashboard API key. Desktop requires the tracking service for gaze output. The web tracker also requires sign-in. The desktop GazeCore menu opens the dashboard in the system browser using its own signed-in session.
+This Tauri app offers webcam and scene tracking. Scene tracking requires Google or email sign-in and includes a local 3D assembly guide. API keys support webcam tracking only. Use **Controls → Switch tracking** to stop the webcam and SDK stream, or go back from scene tracking to choose again. Sign in with Google in the system browser, a verified email account or a valid dashboard API key. Desktop requires the tracking service for gaze output. The web tracker also requires sign-in. The desktop GazeCore menu opens the dashboard in the system browser using its own signed-in session.
 
 **Controls → Bubble size** adjusts only the maximum diameter for both rings. The accuracy check sets the size automatically. The default limit is 300 px. **Controls → Local data** allows single and bulk deletion of saved profiles and recording heatmaps for this account. Exported downloads are separate.
 
@@ -19,9 +19,13 @@ cargo run --features tauri/custom-protocol
 
 The default API is http://localhost:4000. Set VITE_API_URL and VITE_SITE_URL before building for another deployment. Use HTTPS outside loopback. The Preview update feed on 127.0.0.1:4079 is optional. Updates require a matching signing key. Stable releases use their own configuration and identity.
 
+## Scene setup
+
+Follow the [3D assembly and wearer fit](../../../docs/three-camera/README.md). Select an eye icon for details. Account rigs are stored by the service. The local profiles, desktop bubble, recorder and SDK controls below apply to webcam tracking.
+
 ## Using the desktop bubble
 
-1. Sign in, select your camera, then choose **Start camera**. Allow access when prompted.
+1. Sign in, choose **Webcam tracking**, select your camera, then choose **Start camera**. Allow access when prompted.
 2. Leave the window maximized on the target display during calibration. Complete the five targets and the accuracy check.
 3. Enable **Floating bubble** in **Controls** or **Desktop gaze bubble** from the menu bar or tray. Close the main window to keep it running. Use **Open GazeCore** to return.
 4. **Stop camera** stops tracking and closes the current SDK stream. Choose **Sign out** in **Controls** to leave the account. **Quit** ends the app.

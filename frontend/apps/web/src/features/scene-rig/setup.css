@@ -1,0 +1,116 @@
+.rig-capture {
+  display: grid;
+  gap: 1rem;
+  color: var(--rig-ink);
+  min-width: 0;
+}
+.rig-capture fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--rig-line);
+  background: var(--rig-panel);
+  border-radius: 12px;
+  padding: 1rem;
+}
+.rig-capture legend {
+  font-weight: 650;
+  padding-inline: 0.35rem;
+}
+.rig-capture :is(p, small) {
+  display: block;
+  color: var(--rig-muted);
+  line-height: 1.5;
+  margin: 0.35rem 0;
+}
+.rig-capture h4 {
+  margin: 1rem 0 0.5rem;
+}
+.rig-capture-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.rig-capture fieldset .rig-capture-row {
+  border-top: 1px solid var(--rig-line);
+  padding-top: 0.75rem;
+  margin-top: 0.75rem;
+}
+.rig-capture-row > div {
+  flex: 1 1 12rem;
+}
+.rig-capture-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+}
+.rig-capture label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+  min-width: 0;
+}
+.rig-capture :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.rig-capture [role="alert"] {
+  border-inline-start: 3px solid var(--rig-accent);
+  padding-inline: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.rig-capture [role="status"]:empty {
+  display: none;
+}
+.rig-capture :is([role="alert"], [role="status"]) {
+  position: sticky;
+  bottom: 0.5rem;
+  z-index: 1;
+  background: var(--rig-panel);
+  padding-block: 0.6rem;
+  box-shadow: 0 0 0 1px var(--rig-line);
+}
+
+.rig-capture .rig-progress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.rig-capture .rig-progress .rig-button {
+  border: 0;
+  background: transparent;
+  min-height: 2.25rem;
+  padding: 0.2rem 0.45rem;
+}
+.rig-capture .rig-progress [aria-current="step"] {
+  background: var(--rig-panel);
+  color: var(--rig-accent);
+}
+.rig-progress span {
+  width: 1.3rem;
+  height: 1.3rem;
+  display: grid;
+  place-items: center;
+  font-size: 0.76rem;
+  border: 1px solid var(--rig-line);
+  border-radius: 50%;
+}
+.rig-progress [aria-current="step"] span {
+  background: var(--rig-accent);
+  color: var(--rig-on-accent);
+}
+.rig-capture [hidden] {
+  display: none;
+}
+.rig-capture-grid {
+  align-items: end;
+}
+@media (max-width: 520px) {
+  .rig-capture .rig-progress .rig-button:not([aria-current]) {
+    font-size: 0;
+    gap: 0;
+  }
+}

@@ -10,6 +10,7 @@ import type {
   SavedTrackerPreferences,
   SerializedTrackerPreferences,
   TrackerPreferenceMap,
+  TrackerRole,
 } from "./tracker-preferences.types"
 const STORAGE_KEY = "gazecore.eye-tracking.preferences.v1"
 const TRACKER_FORMATS: readonly TrackerFormat[] = ["classic", "spatial"]
@@ -134,7 +135,7 @@ export function parseSavedPreferences(
   return { frameDimensions, settings }
 }
 export function readTrackerPreferences(
-  role: "eye" | "second-eye" = "eye"
+  role: TrackerRole = "eye"
 ): TrackerPreferenceMap {
   try {
     const serialized = globalThis.localStorage?.getItem(preferenceKey(role))
@@ -161,7 +162,7 @@ export function saveTrackerPreferences(
   current: TrackerPreferenceMap,
   settings: FrameSettings,
   frameDimensions: FrameDimensions,
-  role: "eye" | "second-eye" = "eye"
+  role: TrackerRole = "eye"
 ): TrackerPreferenceMap {
   const savedSettings: PersistedFrameSettings = {
     format: settings.format,
@@ -197,10 +198,10 @@ export function saveTrackerPreferences(
   }
   return next
 }
-function preferenceKey(role: "eye" | "second-eye"): string {
+function preferenceKey(role: TrackerRole): string {
   return role === "eye"
     ? STORAGE_KEY
-    : "gazecore.second-eye-tracking.preferences.v1"
+    : `gazecore.${role}-tracking.preferences.v1`
 }
 export function resizeTrackerSettings(
   saved: SavedTrackerPreferences,

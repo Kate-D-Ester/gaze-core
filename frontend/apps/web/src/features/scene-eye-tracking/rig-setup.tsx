@@ -1,3 +1,4 @@
+import type { StereoAlignment } from "./rig-vision.types"
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { EyeButtonStyles, EyeFieldStyles } from "../tracking-ui/control-styles"
 import {
@@ -143,9 +144,7 @@ function RigWizard({
   const [fits, setFits] = useState<Partial<Record<RigRole, LensResult>>>({})
   const [faces, setFaces] = useState<Record<RigRole, RigFace> | null>(null)
   const [wire, setWire] = useState<WireFixtureGeometry | null>(null)
-  const [alignment, setAlignment] = useState<Awaited<
-    ReturnType<typeof fitRigAlignment>
-  > | null>(null)
+  const [alignment, setAlignment] = useState<StereoAlignment | null>(null)
   const [error, setError] = useState("")
   const role = RIG_ROLES[stage - 1]
   const lenses = () => ({

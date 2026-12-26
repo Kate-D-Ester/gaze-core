@@ -1,0 +1,284 @@
+.scene-studio,
+body:has(.scene-studio) > .eye-floating-tooltip {
+  --rig-bg: #1c1917;
+  --rig-panel: #292421;
+  --rig-ink: #fff6e8;
+  --rig-muted: #c6bbb0;
+  --rig-line: #504741;
+  --rig-accent: #f0bc8c;
+  --rig-on-accent: #2f1e11;
+  color-scheme: dark;
+}
+.scene-studio {
+  background: var(--rig-bg);
+  color: var(--rig-ink);
+  height: 100dvh;
+  overflow: auto;
+  width: 100%;
+  font:
+    15px/1.5 system-ui,
+    sans-serif;
+  color-scheme: dark;
+}
+.scene-studio[data-theme="light"],
+body:has(.scene-studio[data-theme="light"]) > .eye-floating-tooltip {
+  --rig-bg: #f6f1eb;
+  --rig-panel: #fffcf8;
+  --rig-ink: #2b221a;
+  --rig-muted: #67584f;
+  --rig-line: #d9cabe;
+  --rig-accent: #824322;
+  --rig-on-accent: #fffaf3;
+  color-scheme: light;
+}
+.scene-studio * {
+  box-sizing: border-box;
+}
+.scene-studio .rig-shell {
+  width: min(1240px, 96%);
+  padding: 1.2rem clamp(0.4rem, 2vw, 2rem) 5rem;
+  margin: auto;
+}
+.scene-studio :is(h1, h2, h3, p) {
+  margin: 0;
+}
+.scene-studio :is(h1, h2) {
+  font-size: clamp(1.15rem, 2vw, 1.5rem);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+.scene-studio h3 {
+  font-size: 1rem;
+  font-weight: 600;
+}
+.scene-studio .rig-home {
+  font-size: 1.05rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  color: var(--rig-accent);
+  border-right: 1px solid var(--rig-line);
+  padding-right: 1rem;
+  margin-right: 0.35rem;
+}
+.scene-studio :is(small, .rig-help, .rig-toolbar span, .rig-wearer p) {
+  font-size: 0.9rem;
+  color: var(--rig-muted);
+}
+.scene-studio .rig-row,
+.scene-studio .rig-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  min-width: 0;
+}
+.scene-studio .rig-row {
+  justify-content: space-between;
+}
+.scene-studio .rig-toolbar {
+  border-block: 1px solid var(--rig-line);
+  margin: 1.1rem 0 0.85rem;
+  padding: 0.9rem 0;
+}
+.scene-studio :is(.rig-button, select, input) {
+  margin: 0;
+  min-height: 2.45rem;
+  max-width: 100%;
+  background: var(--rig-panel);
+  color: var(--rig-ink);
+  border: 1px solid var(--rig-line);
+  border-radius: 8px;
+  line-height: 1.3;
+  font: inherit;
+  font-size: 0.88rem;
+  padding: 0.45rem 0.8rem;
+}
+.scene-studio select {
+  appearance: auto;
+  padding-right: 1.25rem;
+  text-align: left;
+}
+.scene-studio .rig-button {
+  display: inline-flex;
+  justify-content: center;
+  gap: 0.45rem;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 550;
+}
+.scene-studio .rig-button.primary {
+  background: var(--rig-accent);
+  border-color: var(--rig-accent);
+  color: var(--rig-on-accent);
+}
+.scene-studio .rig-button:enabled:hover {
+  border-color: var(--rig-accent);
+  filter: brightness(1.08);
+}
+.scene-studio :disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.scene-studio :focus-visible {
+  outline-offset: 3px;
+  outline: 2px solid var(--rig-accent);
+}
+.scene-studio .rig-feeds {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: minmax(0, 1.9fr) minmax(19rem, 1fr);
+  margin: 1rem 0 1.3rem;
+}
+.scene-studio .rig-eyes {
+  display: grid;
+  gap: 0.75rem;
+  grid-auto-rows: 1fr;
+  min-width: 0;
+}
+.scene-studio .rig-feed {
+  min-width: 0;
+  background: var(--rig-panel);
+  padding: 0.85rem;
+  border-radius: 12px;
+  border: 1px solid var(--rig-line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+.scene-studio .rig-preview {
+  background: #121212;
+  color: #b9b2aa;
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 6.8rem;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.scene-studio .rig-scene .rig-preview {
+  min-height: 15rem;
+}
+.scene-studio .rig-preview > div {
+  display: grid;
+  justify-items: center;
+  gap: 0.5rem;
+  font-size: 0.86rem;
+}
+.scene-studio canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  width: auto;
+  height: auto;
+}
+.scene-studio .rig-scene canvas {
+  width: 100%;
+  max-height: none;
+}
+.scene-studio .rig-eyes canvas {
+  max-height: 23vh;
+}
+.scene-studio .pick {
+  cursor: crosshair;
+}
+.scene-studio .rig-feed :is(input, select) {
+  min-width: 0;
+  flex: 1 1 6.3rem;
+  padding-inline: 0.5rem;
+}
+.scene-studio .rig-feed select:first-child {
+  flex: 1.6 1 7rem;
+}
+.scene-studio .rig-feed select {
+  padding-right: 0.8rem;
+}
+.scene-studio .rig-wearer {
+  display: grid;
+  gap: 0.85rem;
+  border-top: 1px solid var(--rig-line);
+  padding-top: 1.25rem;
+}
+.scene-studio .rig-wearer input {
+  width: 7.25rem;
+}
+.scene-studio [role="alert"] {
+  color: var(--rig-accent);
+  overflow-wrap: anywhere;
+}
+.scene-studio dialog {
+  padding: 1rem;
+  width: min(1380px, 97vw);
+  height: 94dvh;
+  max-width: 98vw;
+  margin: auto;
+  background: var(--rig-bg);
+  color: inherit;
+  border: 1px solid var(--rig-line);
+  border-radius: 14px;
+}
+.scene-studio dialog::backdrop {
+  background: #000a;
+}
+.scene-studio iframe {
+  border: none;
+  width: 100%;
+  height: calc(100% - 3.2rem);
+  display: block;
+  margin-top: 0.75rem;
+}
+@media (max-width: 820px) {
+  .scene-studio .rig-feeds {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .scene-studio .rig-eyes {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  }
+  .scene-studio .rig-scene .rig-preview {
+    min-height: 10rem;
+  }
+  .scene-studio .rig-controls label {
+    max-width: 100%;
+  }
+  .scene-studio .rig-home {
+    padding-right: 0.7rem;
+  }
+}
+
+.scene-studio .rig-eye-help {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--rig-muted);
+  width: 32px;
+  height: 32px;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+}
+.scene-studio .rig-eye-help:is(:hover, [aria-expanded="true"]) {
+  color: var(--rig-accent);
+  border-color: var(--rig-line);
+  background: var(--rig-panel);
+}
+/* The shared tooltip is portalled to body so the scrolling studio cannot clip it. */
+body:has(.scene-studio) > .eye-floating-tooltip {
+  position: fixed;
+  z-index: 1500;
+  max-width: min(19rem, calc(100vw - 16px));
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--rig-line);
+  border-radius: 10px;
+  font:
+    400 14px/1.5 system-ui,
+    sans-serif;
+  color: var(--rig-ink);
+  background: var(--rig-panel);
+  box-shadow: 0 6px 20px #160f0826;
+  pointer-events: none;
+}
+@media (pointer: coarse) {
+  .scene-studio .rig-eye-help {
+    width: 44px;
+    height: 44px;
+  }
+}

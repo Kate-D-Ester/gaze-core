@@ -92,6 +92,7 @@ export const cameraRuntime: CameraRuntime = {
   stopMjpegServer: () => getNativeModule().stopMjpegServer(),
   copyToClipboard: (value) => getNativeModule().copyToClipboard(value),
   close: (reason) => getNativeModule().close(reason),
+  captureSceneCard: () => getNativeModule().captureSceneCard(),
   captureSceneSnapshot: (sessionId) => getNativeModule().captureSceneSnapshot(sessionId),
   startRecording: (sessionId, metadataJson) => getNativeModule().startRecording(sessionId, metadataJson),
   stopRecording: (reason) => getNativeModule().stopRecording(reason ?? "user"),

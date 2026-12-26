@@ -389,7 +389,7 @@
       if (result.reason) {
         const cell = row.insertCell()
         cell.colSpan = 3
-        cell.textContent = "Blocked"
+        cell.textContent = "Blocked · " + result.reason
         cell.className = "blocked"
         cell.setAttribute("aria-label", "Blocked. " + result.reason)
       } else {

@@ -1,3 +1,4 @@
+import type { TrackerRole } from "./tracker-preferences.types"
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
   cameraFrameGeometry,
@@ -89,7 +90,7 @@ async function listVideoInputs(): Promise<MediaDeviceInfo[] | null> {
 
 export function useTracker(
   enabled = true,
-  role: "eye" | "second-eye" = "eye"
+  role: TrackerRole = "eye"
 ): TrackerController {
   const [transform, setTransformState] = useState(() =>
     readCameraTransform(role)
@@ -237,7 +238,8 @@ export function useTracker(
         preferencesRef.current = saveTrackerPreferences(
           preferencesRef.current,
           c.settings,
-          dimensionsRef.current
+          dimensionsRef.current,
+          role
         )
         const saved = preferencesRef.current[next.format]
         const nextDimensions = c.source
@@ -270,7 +272,8 @@ export function useTracker(
         preferencesRef.current = saveTrackerPreferences(
           preferencesRef.current,
           c.settings,
-          dimensionsRef.current
+          dimensionsRef.current,
+          role
         )
       }
       if (invalidate) {
@@ -279,7 +282,7 @@ export function useTracker(
       }
       setSettings(c.settings)
     },
-    [clearFrame]
+    [clearFrame, role]
   )
   const activate = useCallback(
     (

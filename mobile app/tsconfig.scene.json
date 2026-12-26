@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "noUncheckedIndexedAccess": false,
+    "rootDir": "..",
+    "paths": {"@/*": ["../frontend/apps/web/src/*"]},
+    "outDir": ".tmp/scene-types"
+  },
+  "include": ["scripts/scene-client-entry.ts"]
+}

@@ -32,7 +32,7 @@ export function HomeScreen({ onOpenEyeTracking, onOpenMjpeg }: Props) {
             icon="eye"
             index="01"
             title="Eye tracking"
-            detail="Calibrate · track · record"
+            detail="Calibrate a rig · track gaze"
             onPress={onOpenEyeTracking}
           />
           <WorkspaceCard

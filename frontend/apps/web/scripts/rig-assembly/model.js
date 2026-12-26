@@ -2,7 +2,10 @@ import * as T from "three"
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js"
 const patterns = CARD_BITS
 export const v = (...xyz) => new T.Vector3(...xyz)
-export const roles = ["left", "right", "scene"]
+const requested = new URLSearchParams(location.search).get("mode")
+export const mode = ["left", "right"].includes(requested) ? requested : "both"
+export const eyeRoles = mode === "both" ? ["left", "right"] : [mode]
+export const roles = [...eyeRoles, "scene"]
 export const colors = { left: 0x00887f, right: 0xc44a20, scene: 0x4059cb }
 export const cameraCenters = {
   left: v(-53, 40, 7),
@@ -184,7 +187,8 @@ function target(role) {
 for (const role of roles) target(role)
 rail(fixture, v(), v(0, 0, -120), 5, 3.4, gold)
 rail(fixture, v(-38, 0, -120), v(38, 0, -120), 5, 3.4, gold)
-for (const s of [-1, 1]) rail(fixture, v(), v(45 * s, 0, 45), 5, 3.4, gold)
+for (const role of eyeRoles)
+  rail(fixture, v(), v(role === "left" ? -45 : 45, 0, 45), 5, 3.4, gold)
 for (const z of [0, -120]) {
   rod(fixture, v(0, -2.4, z), v(0, 2.3, z), 5.4, copper)
   rod(fixture, v(0, 2.3, z), v(0, 3.2, z), 3, steel)
@@ -261,7 +265,9 @@ for (const s of [-1, 1]) {
   box(supports, v(67 * s, -2, 75), 20, 3, 30, dark, 1.2)
   box(supports, v(67 * s, 48, 75), 10, 3, 16, dark, 0.7)
   // Taped diagonal camera carrier and leads returning to its hinge.
-  const carrier = (carriers[s < 0 ? "left" : "right"] = group(glasses))
+  const role = s < 0 ? "left" : "right"
+  if (!eyeRoles.includes(role)) continue
+  const carrier = (carriers[role] = group(glasses))
   const high = v(s * 66, 56, 1),
     low = v(s * 44, 21, 0)
   rail(carrier, high, low, 6.7, 5.7, dark)

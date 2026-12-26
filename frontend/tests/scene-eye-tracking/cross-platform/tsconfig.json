@@ -1,0 +1,9 @@
+{
+  "extends": "../../../../backend/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["../../../../backend/node_modules/bun-types"],
+    "lib": ["ESNext", "DOM", "DOM.Iterable"]
+  },
+  "include": ["*.ts"]
+}

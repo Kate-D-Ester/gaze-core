@@ -36,7 +36,7 @@ afterEach(async () => {
   root = null
   host?.remove()
 })
-test("scene-camera trial is public and shares both v2 eye formats and its first three steps", async () => {
+test("legacy workspace still renders both eye formats when mounted directly", async () => {
   await render("/trial/scene-camera-eye-tracking")
   expect(host.querySelector("h1")?.textContent).toBe(
     "Scene camera eye tracking"
