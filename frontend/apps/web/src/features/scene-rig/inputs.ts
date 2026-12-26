@@ -1,4 +1,7 @@
-import { measuredEyeRay } from "../scene-eye-tracking/rig-wearer"
+import {
+  measuredEyeRay,
+  type createEyeRayReader,
+} from "../scene-eye-tracking/rig-wearer"
 import type { RigRole } from "../scene-eye-tracking/rig-vision.types"
 import type {
   EyeSide,
@@ -63,7 +66,8 @@ export function readRays(
   inputs: Inputs,
   rig: SceneRig,
   seq: number,
-  now: number
+  now: number,
+  readers?: Record<EyeSide, ReturnType<typeof createEyeRayReader>>
 ) {
   const scene = inputs.scene.latest
   if (
@@ -99,7 +103,8 @@ export function readRays(
       return null
     }
     const { mirrorX, mirrorY } = tracker.transform
-    const ray = measuredEyeRay(
+    const read = readers?.[side] ?? measuredEyeRay
+    const ray = read(
       eye,
       tracker.settings.radiusMm,
       optics,

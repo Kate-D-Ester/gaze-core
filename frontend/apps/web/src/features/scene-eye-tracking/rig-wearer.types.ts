@@ -1,13 +1,26 @@
 import type { Point, Vector3 } from "../eye-tracking/eye-tracking.types"
-import type { BinocularRays } from "../eye-tracking/geometry.types"
+import type { BinocularRays, Ray3D } from "../eye-tracking/geometry.types"
 import type { MeasuredRigProfile } from "./rig-profile"
 import type { SceneProfileRig } from "./calibration-profiles.types"
 import type { SceneSession } from "./scene-session"
 import type { SceneCamera } from "./scene-camera"
 import type { RigLens } from "./rig-vision.types"
 import type { ValidationResult } from "./scene.types"
+import type { fitEyeSweep } from "./rig-eye-distance"
 
 export type WearerRig = Pick<MeasuredRigProfile, "id" | "poses" | "lenses">
+export type PixelBearing = (x: number, y: number) => Vector3 | null
+export type MeasuredEyeRay = Ray3D & { resolutionDegrees?: number }
+export type SweepCache = {
+  key?: string
+  fit?: ReturnType<typeof fitEyeSweep>
+}
+export type PupilCone = {
+  center: Vector3
+  normal: Vector3
+  major: Vector3
+  sinTilt: number
+}
 export type MeasuredGazeModel = {
   rigId: string
   directionOnly?: true

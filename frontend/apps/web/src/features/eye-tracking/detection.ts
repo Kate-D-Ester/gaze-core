@@ -181,15 +181,20 @@ function edgeError(p: Point, e: Ellipse): number {
     ? Math.abs((u / e.major) ** 2 + (v / e.minor) ** 2 - 1) / gradient
     : Infinity
 }
-function validEllipse(e: Ellipse, width: number, height: number): boolean {
+function validEllipse(
+  e: Ellipse,
+  width: number,
+  height: number,
+  lockedRig = false
+): boolean {
   const c = Math.cos(e.angle)
   const s = Math.sin(e.angle)
   const radiusX = Math.hypot(e.major * c, e.minor * s)
   const radiusY = Math.hypot(e.major * s, e.minor * c)
   return (
     finite([...e.center, e.major, e.minor, e.angle]) &&
-    e.minor >= 3 &&
-    e.minor / e.major >= 0.2 &&
+    e.minor >= (lockedRig ? 2.25 : 3) &&
+    e.minor / e.major >= (lockedRig ? 0.13 : 0.2) &&
     radiusX < width * 0.6 &&
     radiusY < height * 0.6 &&
     e.center[0] >= 0 &&
@@ -4008,13 +4013,19 @@ export function detectSpatialPupil(
     let seedEllipse: Ellipse | null = null
     let scaleSeed: Ellipse | null = null
     let scaleSeedScore = 0
+    // Near fixations viewed from a temple can compress a complete pupil
+    // below 1:5. Only accept a full contour at an established pupil scale.
+    const lockedRig = options.sceneRigLocked && options.trackingAnchorConfirmed
     const consider = (
       ellipse: Ellipse,
       index: number,
       points: Point[],
       refined: Point[]
     ) => {
-      if (!validEllipse(ellipse, width, height) || !withinBounds(ellipse)) {
+      if (
+        !validEllipse(ellipse, width, height, lockedRig) ||
+        !withinBounds(ellipse)
+      ) {
         return
       }
       const anchor = options.trackingAnchor
@@ -4268,7 +4279,7 @@ export function detectSpatialPupil(
           !manual &&
           !edgeBased &&
           index === 0 &&
-          validEllipse(fitted, width, height)
+          validEllipse(fitted, width, height, lockedRig)
         ) {
           if (
             normalizedRadius(patch.point, fitted) < 1 &&
@@ -4277,7 +4288,7 @@ export function detectSpatialPupil(
             seedEllipse = fitted
           }
         }
-        const boundary = validEllipse(fitted, width, height)
+        const boundary = validEllipse(fitted, width, height, lockedRig)
           ? boundaryEvidence(gray, width, height, fitted)
           : { support: 0, contrast: 0 }
         const anchor = options.trackingAnchor
@@ -4348,7 +4359,16 @@ export function detectSpatialPupil(
           if (refined.length < 6) {
             continue
           }
-          fitContour(points, refined, area)
+          // contourArea joins boundary pixel centres. For a thin pupil
+          // this significantly undercounts the segmented pixels. Count
+          // boundary and interior lattice points (Pick's theorem) only
+          // for a complete, unsampled CHAIN_APPROX_NONE mask contour.
+          const completeMask =
+            lockedRig && !edgeBased && !manual && points.length === contour.rows
+          const measuredArea = completeMask
+            ? area + points.length / 2 + 1
+            : area
+          fitContour(points, refined, measuredArea)
           if (!manual && !edgeBased) {
             fragments.push({ region, points, refined })
           }

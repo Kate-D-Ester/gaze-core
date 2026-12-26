@@ -60,7 +60,15 @@ import type {
 } from "../domain/scene-client"
 import { RigSetup } from "./RigSetup"
 import { RigHint } from "./RigHint"
-import { rigHelp } from "../domain/scene-client"
+import {
+  checkSummary,
+  depthDetails,
+  guideLink,
+  previewPixel,
+  projectionLabel,
+  rigHelp,
+  sensorPixel,
+} from "../domain/scene-client"
 import { useRigStream } from "./useRigStream"
 
 const sourceLabels: Record<CameraSourceKind, string> = {
@@ -184,6 +192,8 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
     depth,
     setDepth,
     holds,
+    options,
+    switchFit,
     undo,
     prediction,
   } = useRigStream(client, rig, setError)
@@ -563,7 +573,7 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
         const eye = observations[role]
         return !eye || (lens?.width === eye.width && lens.height === eye.height)
       }))
-  const quickCheck = rig?.ready && holds.length === 1
+  const { checking, allowDepth, allowPlane, canVerify } = options
   const gaze = prediction?.pixel
   async function capture(role: SceneCardRole): Promise<Card> {
     if (role === "scene") return cameraRuntime.captureSceneCard()
@@ -585,6 +595,11 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
       setBusy(false)
     }
   }
+  const details = rig && verified ? depthDetails(rig) : ""
+  const checked =
+    rig && rig.worstDegrees != null
+      ? projectionLabel(rig) + " · Worst check " + checkSummary(rig)
+      : ""
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.header}>
@@ -602,7 +617,12 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
           title="3D assembly"
           onPress={() =>
             Linking.openURL(
-              site + "/calibration/assembly.html?mode=" + mode + "&theme=dark",
+              guideLink(
+                site + "/calibration/assembly.html",
+                mode,
+                "dark",
+                !!rig,
+              ),
             ).catch(() => setError("Could not open guide."))
           }
         />
@@ -618,14 +638,22 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
             !live ||
             !matches ||
             !locked ||
+            verified ||
             frozen ||
             holds.length >= 16
           }
           onPress={({ nativeEvent }) =>
             tap([
-              (nativeEvent.locationX * sceneDimensions.width) / sceneSize.width,
-              (nativeEvent.locationY * sceneDimensions.height) /
+              sensorPixel(
+                nativeEvent.locationX,
+                sceneSize.width,
+                sceneDimensions.width,
+              ),
+              sensorPixel(
+                nativeEvent.locationY,
                 sceneSize.height,
+                sceneDimensions.height,
+              ),
             ])
           }
         >
@@ -638,9 +666,18 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
               style={[
                 styles.dot,
                 {
-                  left: (gaze[0] * sceneSize.width) / sceneDimensions.width - 7,
+                  left:
+                    previewPixel(
+                      gaze[0],
+                      sceneSize.width,
+                      sceneDimensions.width,
+                    ) - 7,
                   top:
-                    (gaze[1] * sceneSize.height) / sceneDimensions.height - 7,
+                    previewPixel(
+                      gaze[1],
+                      sceneSize.height,
+                      sceneDimensions.height,
+                    ) - 7,
                 },
               ]}
             />
@@ -660,27 +697,31 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
                 text={rigHelp.lock}
               />
             )}
-            {locked && !tracking && (
+            {locked && !verified && (
               <>
                 <RigHint
                   label="Tap a target and hold still"
-                  text={rigHelp.targets}
+                  text={checking ? rigHelp.check : rigHelp.targets}
                 />
-                {rig.ready && !verified && (
-                  <RigHint
-                    label={
-                      rig.depth
-                        ? "Check one target with depth"
-                        : "Check one target without depth"
-                    }
-                    text={rigHelp.check}
+                {rig.ready && !holds.length && (
+                  <Button
+                    title={checking ? "New fit" : "Use saved fit"}
+                    disabled={busy || frozen}
+                    onPress={() => {
+                      setError("")
+                      switchFit()
+                    }}
                   />
                 )}
-                {mode === "both" && !frozen && (
+                {(allowDepth || allowPlane) && !frozen && (
                   <>
-                    <RigHint label="Stereo depth" text={rigHelp.depth} />
+                    <RigHint
+                      label={options.distanceLabel}
+                      text={allowPlane ? rigHelp.mono : rigHelp.depth}
+                    />
                     <TextInput
-                      placeholder="Axial depth (mm, optional)"
+                      accessibilityLabel={options.distanceLabel}
+                      placeholder={options.placeholder}
                       placeholderTextColor={colors.muted}
                       style={styles.input}
                       value={depth}
@@ -701,23 +742,15 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
                   />
                 )}
                 <Button
-                  title={
-                    quickCheck ? "Check saved fit" : "Calibrate and validate"
-                  }
-                  disabled={
-                    busy ||
-                    frozen ||
-                    !locked ||
-                    (!quickCheck && holds.length < 2)
-                  }
+                  title={checking ? "Check saved fit" : "Verify and save"}
+                  disabled={busy || frozen || !locked || !canVerify}
                   onPress={calibrate}
                 />
               </>
             )}
-            {rig.worstDegrees != null && (
-              <Text style={styles.caption}>
-                Worst validation error {rig.worstDegrees.toFixed(2)}°
-              </Text>
+            {details && <RigHint label={checked} text={details} />}
+            {!!checked && !details && (
+              <Text style={styles.caption}>{checked}</Text>
             )}
             {rig.ready && verified && (
               <Button
@@ -728,6 +761,15 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
                 onPress={tracking ? stop : start}
               />
             )}
+            {verified && !tracking && (
+              <Button
+                title="Check again"
+                onPress={() => {
+                  setError("")
+                  reset()
+                }}
+              />
+            )}
             {tracking && (
               <Text style={styles.caption}>
                 {prediction?.reason ??
@@ -736,7 +778,7 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
             )}
             {prediction?.depthMm != null && (
               <Text style={styles.body}>
-                Depth {Math.round(prediction.depthMm)} mm
+                Depth ≈{Math.round(prediction.depthMm)} mm
               </Text>
             )}
           </View>
@@ -1075,9 +1117,7 @@ export function RigCamera({ client, mode, rig: initial, site, onBack }: Props) {
                         })
                     }}
                   >
-                    <Text style={styles.actionText}>
-                      {sourceLabels[kind]}
-                    </Text>
+                    <Text style={styles.actionText}>{sourceLabels[kind]}</Text>
                   </Pressable>
                 ),
               )}

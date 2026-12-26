@@ -9,6 +9,8 @@ import type {
   SceneFrame,
 } from "./scene.types"
 import { frameTimes, readRays } from "./inputs"
+import { createEyeRayReader } from "../scene-eye-tracking/rig-wearer"
+import { targetOptions } from "./targets"
 
 export function useSceneStream(
   inputs: Inputs,
@@ -21,6 +23,8 @@ export function useSceneStream(
   const [collecting, setCollecting] = useState(false)
   const [verified, setVerified] = useState(false)
   const [holds, setHolds] = useState<SceneHold[]>([])
+  const [refitting, setRefitting] = useState(false)
+  const options = targetOptions(rig, holds, refitting)
   const current = useRef(inputs)
   const channel = useRef<SceneStream | null>(null)
   const generation = useRef(0)
@@ -49,6 +53,7 @@ export function useSceneStream(
     stop()
     setVerified(false)
     setHolds([])
+    setRefitting(false)
   }, [stop])
   useEffect(() => {
     const hidden = () => {
@@ -66,6 +71,7 @@ export function useSceneStream(
     if (!rig || (!collecting && !live)) {
       return
     }
+    const readers = { left: createEyeRayReader(), right: createEyeRayReader() }
     const timer = setInterval(() => {
       const now = performance.now()
       if (collecting && now - started.current >= 10000) {
@@ -78,7 +84,13 @@ export function useSceneStream(
       if (collecting && now - started.current < 900) {
         return
       }
-      const frame = readRays(current.current, rig, seq.current + 1, now)
+      const frame = readRays(
+        current.current,
+        rig,
+        seq.current + 1,
+        now,
+        readers
+      )
       if (!frame) {
         valid.current.clear()
         setPoint(undefined)
@@ -136,7 +148,7 @@ export function useSceneStream(
     setStatus("Look at the real target. Hold still.")
   }
   async function verify() {
-    if (!rig) {
+    if (!rig || !options.canVerify) {
       return
     }
     setVerified(false)
@@ -144,7 +156,7 @@ export function useSceneStream(
     const result = await client.calibrate(rig.id, {
       revision: rig.revision,
       holds,
-      checkOnly: rig.ready && holds.length === 1 ? true : undefined,
+      checkOnly: options.checking ? true : undefined,
     })
     if (id !== generation.current) {
       return
@@ -201,6 +213,11 @@ export function useSceneStream(
     point,
     collecting,
     holds,
+    options,
+    switchFit: () => {
+      reset()
+      setRefitting(options.checking)
+    },
     status,
     start,
     record,

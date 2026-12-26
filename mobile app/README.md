@@ -97,12 +97,14 @@ removing a USB camera.
    synchronized Y poses. Enter printed square sizes and measured wire geometry.
    Tap the eye icons for placement help. The server reads these photos in
    memory and stores the fitted rig in PostgreSQL.
-4. Look around and lock each fitted eye model. Look at a physical dot, tap its
-   position in the preview, then hold steady until saved. Use the center,
-   four corners and a separate check, with at least 2° between targets.
-   Stereo accepts optional axial depth for every target in mm. To reuse a
-   saved fit after locking, record one new hold and tap **Check saved fit**.
-   If the check fails, inspect alignment and fit again with multiple targets.
+4. Remove the stand. Open **3D assembly** on a saved rig to see **Near & far**.
+   Look around and lock each fitted eye model. Enter distances before tapping.
+   Tap the target in the preview, then hold gaze on the physical dot.
+   Tap **Check saved fit** after one or more holds. This leaves the rig unchanged.
+   To replace the fit choose **New fit** before recording. With two holds the
+   first sets the offset and the second tests it. Enter forward distance
+   for each stereo target or a single known working plane with one eye.
+   See [near and far checks](../docs/three-camera/README.md#check-near-and-far).
 5. Once the check passes, start tracking. The app sends timed numeric eye rays and scene
    dimensions. Only server predictions place the gaze overlay. Backgrounding
    stops gaze streaming. The standalone MJPEG workspace is separate.

@@ -204,7 +204,8 @@ export class EyeModelEstimator {
     width: number,
     height: number,
     regionWidth = width,
-    regionHeight = height
+    regionHeight = height,
+    sceneRig = false
   ): EyeModel | null {
     if (e.confidence < 0.85 || !minorAxisLine(e)) {
       return this.latest
@@ -268,7 +269,7 @@ export class EyeModelEstimator {
       regionHeight
     )
     const ready = this.latest?.ready === true || lockStatus.ready
-    const sweepSize = Math.min(12, fit.inliers.length)
+    const sweepSize = Math.min(sceneRig ? 48 : 12, fit.inliers.length)
     this.latest = {
       center,
       radius: this.maximumRadius,

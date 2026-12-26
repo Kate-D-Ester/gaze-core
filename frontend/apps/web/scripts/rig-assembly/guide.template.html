@@ -239,6 +239,83 @@
         margin-bottom: 6px;
         font-size: 13px;
       }
+      #gc .range-controls,
+      #gc .range-controls > div {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 2px;
+      }
+      #gc .range-controls {
+        justify-content: space-between;
+        border-top: 1px solid var(--line);
+        gap: 6px;
+        padding-block: 8px;
+      }
+      #gc.checking .stage {
+        display: grid;
+        grid-template-columns: 1.75fr 1fr;
+        align-items: center;
+      }
+      #gc.checking .drawing {
+        height: clamp(340px, 46vw, 455px);
+        cursor: default;
+        touch-action: auto;
+      }
+      #gc.checking #feeds {
+        min-height: 0;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-content: center;
+      }
+      #gc.checking #feeds figure:last-child {
+        grid-column: span 2;
+        width: 100%;
+      }
+      #gc.checking.mono #feeds {
+        grid-template-columns: 1fr;
+      }
+      #gc.checking.mono #feeds figure {
+        grid-column: auto;
+        width: min(100%, 235px);
+        justify-self: center;
+      }
+      #gc.checking .mounts small {
+        display: none;
+      }
+      @media (max-width: 510px) {
+        #gc .views {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          width: 100%;
+        }
+        #gc .views button {
+          padding-inline: 3px;
+        }
+      }
+      @media (max-width: 760px) {
+        #gc.checking .stage {
+          grid-template-columns: 1fr;
+        }
+        #gc.checking .drawing {
+          height: clamp(215px, 63vw, 340px);
+        }
+        #gc.checking #feeds,
+        #gc.checking.mono #feeds {
+          grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+          padding-block: 6px 12px;
+          gap: 6px;
+        }
+        #gc.checking #feeds figcaption {
+          font-size: 11px;
+        }
+        #gc.checking:not(.mono) #feeds figure:last-child {
+          grid-column: auto;
+          max-width: 100%;
+        }
+        #gc.checking .range-controls {
+          justify-content: center;
+        }
+      }
       #gc [hidden] {
         display: none !important;
       }
@@ -426,6 +503,9 @@
           <button class="btn" data-view="feeds" aria-pressed="false">
             Camera views
           </button>
+          <button class="btn" data-view="distance" aria-pressed="false">
+            Near &amp; far
+          </button>
         </div>
         <div class="angles">
           <button
@@ -440,6 +520,21 @@
           </button>
         </div>
       </nav>
+      <div class="range-controls" hidden>
+        <div role="group" aria-label="Distance from scene lens">
+          <button data-mm="250" aria-pressed="false">25 cm</button>
+          <button data-mm="350" aria-pressed="true">35 cm</button>
+          <button data-mm="1500" aria-pressed="false">1.5 m</button>
+          <button data-mm="3000" aria-pressed="false">3 m</button>
+          <button data-mm="5000" aria-pressed="false">5 m</button>
+          <button data-mm="10000" aria-pressed="false">10 m</button>
+        </div>
+        <div role="group" aria-label="Target direction from wearer">
+          <button data-aim="left" aria-pressed="false">Left</button>
+          <button data-aim="bridge" aria-pressed="true">Ahead of bridge</button>
+          <button data-aim="right" aria-pressed="false">Right</button>
+        </div>
+      </div>
       <div class="stage">
         <div class="drawing">
           <canvas
@@ -597,8 +692,15 @@
           </li>
           <li>
             Remove the stand. Wear the glasses and lock each eye model after a
-            slow sweep. Select real targets in the scene preview, hold your gaze
-            on each and save a separate final target for verification.
+            slow sweep. Start at eye height straight ahead of the bridge. In
+            stereo, try 350 and 1,500 mm forward from the scene lens. Move the
+            closer mark aside to see the farther one. With one eye, use two
+            marks on the same surface.
+          </li>
+          <li>
+            Check saved fit leaves the profile unchanged. Try both distances and
+            the edges of your work area. In a new fit only, the last target
+            checks the correction from the earlier targets.
           </li>
         </ol>
       </details>

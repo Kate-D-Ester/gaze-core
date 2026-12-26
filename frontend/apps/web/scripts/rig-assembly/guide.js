@@ -1,4 +1,5 @@
 import * as T from "three"
+import { createFixation } from "./fixation.js"
 import {
   assembly,
   fixture,
@@ -54,6 +55,8 @@ ground.position.y = -6.3
 ground.receiveShadow = true
 scene.add(ground)
 let renderer
+let fixation
+const assemblyLabel = rig.getAttribute("aria-label")
 const views = {
   assembly: [
     -13,
@@ -84,6 +87,12 @@ const views = {
     0,
     "Simulated camera views.",
     "The scene target can sit off center because the lens is offset. Check for sharp corners in every real feed before fixing the stand.",
+  ],
+  distance: [
+    0,
+    0,
+    "Near and far",
+    "Remove the stand. Look straight ahead from the bridge at eye height. Measure forward from the scene lens. Try each side and watch the pupils. Brackets locate the target. The top marker is enlarged. This view illustrates geometry only.",
   ],
 }
 const poses = [
@@ -269,9 +278,11 @@ function cameraViews() {
   const canvases = all("#feeds canvas")
   const prior = renderer.getPixelRatio()
   renderer.setPixelRatio(1)
+  sensor.far = view === "distance" ? 12000 : 450
   renderer.setSize(canvases[0].width, canvases[0].height, false)
   scene.background = new T.Color(0x94999a)
   for (const [i, role] of roles.entries()) {
+    if (view === "distance") fixation.showSensor(role)
     const f = role === "scene" ? 430 : 415
     sensor.fov = T.MathUtils.radToDeg(2 * Math.atan(240 / f))
     sensor.updateProjectionMatrix()
@@ -281,24 +292,38 @@ function cameraViews() {
     )
     sensor.rotateZ(roll[role])
     renderer.render(scene, sensor)
-    canvases[i].getContext("2d").drawImage(rig, 0, 0)
+    const ctx = canvases[i].getContext("2d")
+    ctx.drawImage(rig, 0, 0)
+    if (view === "distance" && role === "scene") fixation.markScene(ctx, sensor)
   }
   renderer.setPixelRatio(prior)
   scene.background = null
 }
 function render() {
   poseAt(...angle)
+  const checking = view === "distance"
+  if (checking && !fixation) fixation = createFixation(scene)
+  if (fixation) fixation.group.visible = checking
+  fixture.visible = !checking
   const eyes = view === "eyes",
     stand = view === "stand",
     sensors = view === "feeds"
   // Keep the rims in the simulated camera views so they can occlude a target.
   glasses.visible = !stand && !eyes
-  supports.visible = glasses.visible
-  ground.visible = !sensors && !eyes
+  supports.visible = glasses.visible && !checking
+  ground.visible = !sensors && !eyes && !checking
   cards.scene.visible = !eyes
   // Leave only the target faces and their supports in the eye close-up.
   for (const child of fixture.children)
     child.visible = !eyes || child === cards.left || child === cards.right
+  if (checking) {
+    const distance = Number(el('[data-mm][aria-pressed="true"]').dataset.mm)
+    const position = el('[data-aim][aria-pressed="true"]').dataset.aim
+    el("#caption").textContent = fixation.aim(distance, position)
+    cameraViews()
+    fixation.overview(renderer, area, labels)
+    return
+  }
   if (sensors) {
     cameraViews()
     return
@@ -393,12 +418,40 @@ function setView(name) {
   el("#caption").textContent = views[view][2]
   el("#viewTip").textContent = views[view][3]
   const sensors = view === "feeds"
+  const checking = view === "distance"
+  if (checking) {
+    playing = false
+    clearTimeout(holdTimer)
+    cancelAnimationFrame(raf)
+    angle = poses[step].slice(0, 2)
+    updateState()
+  }
+  root.classList.toggle("checking", checking)
+  for (const figure of all("#feeds figure")) {
+    const role = figure.dataset.role
+    const name = role === "scene" ? "Scene" : tagNames[role]
+    figure.querySelector("figcaption").textContent = checking
+      ? name
+      : name + " camera"
+  }
+  el(".poses").hidden = checking
+  el(".range-controls").hidden = !checking
+  rig.setAttribute(
+    "aria-label",
+    checking
+      ? "Simulated gaze rays from the glasses to the selected target"
+      : assemblyLabel
+  )
   area.hidden = sensors
-  feeds.hidden = !sensors
-  el(".key").hidden = sensors
-  el(".angles").hidden = sensors
+  feeds.hidden = !sensors && !checking
+  el(".key").hidden = sensors || checking
+  el(".angles").hidden = sensors || checking
   el("#rays").hidden = view === "stand" || view === "eyes"
   render()
+}
+function selectTarget(button) {
+  for (const option of button.parentElement.children)
+    option.setAttribute("aria-pressed", String(option === button))
 }
 function updateState() {
   for (const button of all("[data-pose]"))
@@ -462,7 +515,8 @@ function applyMounts() {
       "O → X " + edges[position] + "° · tilt " + tilt + "°"
   }
 }
-const theme = new URLSearchParams(location.search).get("theme")
+const params = new URLSearchParams(location.search)
+const theme = params.get("theme")
 if (theme === "light" || theme === "dark") {
   document.documentElement.style.colorScheme = theme
 }
@@ -471,6 +525,11 @@ selector.value = mode
 selector.onchange = () => {
   const url = new URL(location.href)
   url.searchParams.set("mode", selector.value)
+  url.searchParams.set("view", view)
+  for (const key of ["mm", "aim"]) {
+    const active = el(`[data-${key}][aria-pressed="true"]`)
+    url.searchParams.set(key, active.dataset[key])
+  }
   location.assign(url)
 }
 root.classList.toggle("mono", mode !== "both")
@@ -496,6 +555,11 @@ function init() {
   renderer.shadowMap.type = T.PCFShadowMap
   for (const button of all("[data-view]"))
     button.onclick = () => setView(button.dataset.view)
+  for (const button of all("[data-mm], [data-aim]"))
+    button.onclick = () => {
+      selectTarget(button)
+      render()
+    }
   for (const button of all("[data-pose]"))
     button.onclick = () => {
       playing = false
@@ -512,6 +576,7 @@ function init() {
   }
   let pointer
   area.onpointerdown = (e) => {
+    if (view === "distance") return
     area.setPointerCapture(e.pointerId)
     pointer = { x: e.clientX, y: e.clientY, az: yaw, alt: elevation }
   }
@@ -538,7 +603,15 @@ function init() {
   new ResizeObserver(() => {
     if (view !== "feeds") render()
   }).observe(area)
-  setView("assembly")
+  for (const key of ["mm", "aim"]) {
+    const choices = all(`[data-${key}]`)
+    const active = choices.find(
+      (button) => button.dataset[key] === params.get(key)
+    )
+    if (active) selectTarget(active)
+  }
+  const initial = params.get("view")
+  setView(Object.hasOwn(views, initial) ? initial : "assembly")
 }
 try {
   init()

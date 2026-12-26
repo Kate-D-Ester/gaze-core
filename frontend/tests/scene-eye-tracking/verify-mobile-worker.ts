@@ -8,6 +8,22 @@ import {
 } from "../../apps/web/scripts/rig-assembly/eye-camera"
 import { loadOpenCv } from "../../apps/web/src/features/eye-tracking/opencv"
 import type { Vector3 } from "../../apps/web/src/features/eye-tracking/eye-tracking.types"
+import {
+  fitWearer,
+  projectScene,
+  verifyWearer,
+  type Hardware,
+} from "../../../backend/src/scene/solve"
+import { nextFrame, collect } from "../../../mobile app/src/domain/rig-frames"
+import type { EyeObservation } from "../../../mobile app/src/cameras/types"
+import type {
+  EyeSide,
+  SceneFrame,
+  SceneHold,
+  SceneRig,
+} from "../../apps/web/src/features/scene-rig/scene.types"
+import { angle } from "../../apps/web/src/features/scene-eye-tracking/rig-vision-geometry"
+import { pixel, sceneLens } from "./cross-platform/fixtures"
 
 const sharp = require(
   require.resolve("sharp", {
@@ -20,6 +36,106 @@ const url = new URL(
   "../../../mobile app/assets/eye-tracker.html",
   import.meta.url
 )
+
+const targets: Vector3[] = [
+  [0, 5.25, 350],
+  [0, 22.5, 1500],
+  [10, -5, 250],
+  [45, 18, 600],
+  [100, -75, 2000],
+  [-180, 120, 3000],
+  [400, -225, 5000],
+]
+const lens = sceneLens(640)
+const hardware: Hardware = {
+  mode: "both",
+  lenses: { scene: lens },
+  poses: {},
+  rmsPx: 0,
+}
+const clips: Record<EyeSide, EyeObservation[]> = { left: [], right: [] }
+const framesPerTarget = 24
+const settle = 10
+
+function checkDistances() {
+  const rig: SceneRig = {
+    ...hardware,
+    id: "mobile",
+    name: "JPEG",
+    revision: 1,
+    ready: true,
+    active: true,
+    depth: true,
+    worstDegrees: null,
+  }
+  let previous: SceneFrame | undefined
+  const holds = targets.map((target, i) => {
+    const hold: SceneHold = {
+      pixel: pixel(640, target),
+      depthMm: target[2],
+      frames: [],
+    }
+    let complete = false
+    for (let k = settle; k < framesPerTarget; k++) {
+      const index = i * framesPerTarget + k
+      const left = clips.left[index]
+      const right = clips.right[index]
+      const frame = nextFrame(
+        rig,
+        {
+          timestampNs: left.timestampNs,
+          width: lens.width,
+          height: lens.height,
+          frameId: index,
+          hands: [],
+          marker: null,
+        },
+        { left, right },
+        previous
+      )
+      assert.ok(frame, "Missing synchronized JPEG pair at " + target[2] + " mm")
+      previous = frame
+      complete = collect(hold, frame)
+    }
+    assert.ok(complete)
+    return hold
+  })
+  const wearer = fitWearer(hardware, holds.slice(0, 2))
+  const check = verifyWearer(hardware, wearer, [holds[2], holds[4]])
+  let worst = 0
+  for (const [i, target] of targets.entries()) {
+    if (i < 2) continue
+    let distances = 0
+    for (const frame of holds[i].frames) {
+      const point = projectScene(
+        hardware,
+        wearer,
+        frame,
+        check.checkVergenceDegrees
+      )
+      assert.ok(point.pixel)
+      const [x, y] = point.pixel
+      worst = Math.max(
+        worst,
+        angle([(x - lens.cx) / lens.fx, (y - lens.cy) / lens.fy, 1], target)
+      )
+      if (point.depthMm !== null) {
+        assert.ok(Math.abs(point.depthMm / target[2] - 1) < 0.2)
+        distances++
+      }
+    }
+    console.info(
+      target[2],
+      "mm, depth coverage",
+      distances,
+      "/",
+      holds[i].frames.length
+    )
+    if (target[2] <= 600) assert.equal(distances, holds[i].frames.length)
+  }
+  console.info("Mobile JPEG worst angle", worst)
+  assert.ok(worst <= 0.5)
+}
 
 try {
   const page = await browser.newPage()
@@ -61,7 +177,11 @@ try {
       )
     }
     let id = 0
-    async function feed(target: Vector3, black = false) {
+    async function feed(
+      target: Vector3,
+      black = false,
+      timestampNs?: number
+    ): Promise<EyeObservation> {
       const frameId = ++id
       const image = renderEye(cv, cam, target, { black, blur: 0.65 }, id * 79)
       const jpeg = await sharp(Buffer.from(image.data), {
@@ -74,7 +194,7 @@ try {
         {
           type: "frame",
           frameId,
-          timestampNs: id * 66_000_000,
+          timestampNs: timestampNs ?? id * 66_000_000,
           jpegBase64: jpeg.toString("base64"),
         }
       )
@@ -116,7 +236,19 @@ try {
       id,
       "JPEG observations, lock, unit ray, loss and recovery passed"
     )
+    const role = side === -1 ? "left" : "right"
+    hardware.poses[role] = cam.pose
+    hardware.lenses[role] = cam.optics
+    // Replay the two streams independently with the same simulated capture
+    // clock. The actual JPEG decoder and eye worker produce every ray.
+    for (const target of targets) {
+      for (let i = 0; i < framesPerTarget; i++) {
+        const time = 15_000_000_000 + clips[role].length * 66_000_000
+        clips[role].push(await feed(target, false, time))
+      }
+    }
   }
+  checkDistances()
 } finally {
   await browser.close()
 }

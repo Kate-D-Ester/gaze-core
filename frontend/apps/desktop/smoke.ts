@@ -78,7 +78,27 @@ export async function smoke() {
           !guide.contentDocument?.querySelector("#leaders text")
         )
           throw Error("Guide missing for " + mode)
-        await log("Scene guide ready for " + mode)
+        const model = guide.contentDocument
+        model
+          .querySelector<HTMLButtonElement>('[data-view="distance"]')
+          ?.click()
+        for (const mm of [350, 5000]) {
+          model
+            .querySelector<HTMLButtonElement>('[data-mm="' + mm + '"]')
+            ?.click()
+          const status = model.querySelector("#caption")?.textContent ?? ""
+          const angle = mm === 350 ? "8.80°" : "0.68°"
+          const expected = mode === "both" ? angle : "Single eye"
+          if (
+            !status.includes(expected) ||
+            !model.querySelector("#feeds:not([hidden])")
+          ) {
+            throw Error(
+              "Missing fixation view for " + mode + " at " + mm + " mm"
+            )
+          }
+        }
+        await log("Scene assembly and near/far views ready for " + mode)
         click("Close guide")
         await new Promise((resolve) => setTimeout(resolve, 100))
       }

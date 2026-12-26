@@ -108,6 +108,7 @@ export class SceneClient {
     const { ticket } = await this.request<SceneTicket>("/ticket", "POST", {
       id: rig.id,
       revision: rig.revision,
+      checkId: rig.checkId,
     })
     const socket = new WebSocket(this.base.replace(/^http/, "ws") + "/stream")
     return new Promise<SceneStream>((resolve, reject) => {
@@ -200,6 +201,18 @@ export class SceneClient {
               pixel[1] >= rig.lenses.scene.height)
           ) {
             return fail("The scene result is outside the camera frame.")
+          }
+          const depth = message.depthMm
+          if (
+            depth !== null &&
+            (!rig.depth ||
+              rig.mode !== "both" ||
+              !pixel ||
+              !Number.isFinite(depth) ||
+              depth < 80 ||
+              depth > 10000)
+          ) {
+            return fail("Invalid scene depth.")
           }
           onPoint(message)
         } catch {

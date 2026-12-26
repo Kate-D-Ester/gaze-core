@@ -7,6 +7,7 @@ const vector = z.tuple([z.number(), z.number(), z.number()])
 const eye = z.strictObject({
   time,
   confidence: z.number().min(0).max(1),
+  resolutionDegrees: z.number().min(0).max(90).optional(),
   origin: vector,
   direction: vector,
 })
@@ -77,11 +78,17 @@ export const observeSchema = z.strictObject({
 })
 export const idSchema = z.uuid()
 const revision = z.number().int().positive()
-export const ticketSchema = z.strictObject({ id: idSchema, revision })
+const distance = z.number().min(80).max(10000).optional()
+export const ticketSchema = z.strictObject({
+  id: idSchema,
+  revision,
+  checkId: z.uuid().optional(),
+})
 export const helloSchema = z.strictObject({ ticket: z.uuid() })
 const hold = z.strictObject({
   pixel: point,
-  depthMm: z.number().min(80).max(10000).optional(),
+  depthMm: distance,
+  planeMm: distance,
   frames: z.array(frameSchema).min(8).max(150),
 })
 export const calibrationSchema = z.union([
@@ -89,6 +96,6 @@ export const calibrationSchema = z.union([
   z.strictObject({
     revision,
     checkOnly: z.literal(true),
-    holds: z.tuple([hold]),
+    holds: z.array(hold).min(1).max(16),
   }),
 ])

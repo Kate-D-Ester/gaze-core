@@ -45,7 +45,11 @@ export function mobileFrames(
         timestampNs: eye.time * 1e6,
         status: "tracking",
         gazeFeature: null,
-        gazeRay: { origin: eye.origin, direction: eye.direction },
+        gazeRay: {
+          origin: eye.origin,
+          direction: eye.direction,
+          resolutionDegrees: eye.resolutionDegrees,
+        },
         pupil: {
           x: width / 2,
           y: height / 2,

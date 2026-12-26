@@ -110,7 +110,11 @@ for (const auth of ["cookie", "bearer"]) {
         socket.receive(result)
         socket.bufferedAmount = 0
         stream.send({ ...frame, seq: 2 })
-        socket.receive({ ...result, seq: 2, pixel: [640, 100] })
+        if (auth === "cookie") {
+          socket.receive({ ...result, seq: 2, pixel: [640, 100] })
+        } else {
+          socket.receive({ ...result, seq: 2, depthMm: 400 })
+        }
         expect(points).toEqual([result])
         expect(errors).toHaveLength(1)
         expect(socket.readyState).toBe(3)

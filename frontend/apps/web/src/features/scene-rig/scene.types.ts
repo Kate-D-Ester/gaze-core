@@ -30,11 +30,26 @@ export type SceneRig = {
   ready: boolean
   rmsPx: number
   worstDegrees: number | null
+  depthRelativeWorst?: number | null
+  /** Transient results of this session's independent checks. */
+  checkId?: string
+  depthChecks?: SceneDepthCheck[]
+  checkVergenceDegrees?: number
   depth: boolean
+  /** A user-specified surface for one eye, never a measured depth. */
+  planeMm?: number
+}
+export type SceneDepthCheck = {
+  targetMm: number
+  medianMm: number | null
+  worstDegrees: number
+  frames: number
+  reported: number
 }
 export type SceneEye = {
   time: number
   confidence: number
+  resolutionDegrees?: number
   origin: Ray3D["origin"]
   direction: Ray3D["direction"]
 }
@@ -45,7 +60,12 @@ export type SceneFrame = {
   left?: SceneEye
   right?: SceneEye
 }
-export type SceneHold = { pixel: Point; depthMm?: number; frames: SceneFrame[] }
+export type SceneHold = {
+  pixel: Point
+  depthMm?: number
+  planeMm?: number
+  frames: SceneFrame[]
+}
 export type SceneWearer = {
   revision: number
   holds: SceneHold[]

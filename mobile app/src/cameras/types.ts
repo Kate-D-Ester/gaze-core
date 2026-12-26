@@ -92,7 +92,11 @@ export type EyeObservation = {
   previewPupil?: EyePupil
   candidate?: EyePupil | null
   gazeFeature: { x: number; y: number } | null
-  gazeRay?: { origin: [number, number, number]; direction: [number, number, number] } | null
+  gazeRay?: {
+    origin: [number, number, number]
+    direction: [number, number, number]
+    resolutionDegrees?: number
+  } | null
   roi?: { x: number; y: number; width: number; height: number }
   model?: {
     x: number

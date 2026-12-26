@@ -420,23 +420,33 @@ test("reconstructs near and far scene gaze from mirrored pupil pixels with a dis
     cy: 240,
     distortion: [0, 0, 0, 0, 0],
   }
-  const tilt = 0.45
-  const surfaceDepth = depth - radius * Math.cos(tilt)
-  const excursion = (focal * radius * Math.sin(tilt)) / surfaceDepth
-  const pupilSweep = Array.from({ length: 12 }, (_, index) => {
-    const phase = (Math.PI * index) / 6
+  // Project both ends of the tilted pupil diameter. Averaging their
+  // projected coordinates differs from projecting the physical midpoint.
+  function disk(tilt: number, phase: number) {
+    const surfaceDepth = depth - radius * Math.cos(tilt)
+    const lateral = radius * Math.sin(tilt)
+    function edge(r: number) {
+      return (
+        (focal * (lateral + r * Math.cos(tilt))) /
+        (surfaceDepth + r * Math.sin(tilt))
+      )
+    }
+    const excursion = (edge(2) + edge(-2)) / 2
     return {
       center: [
         320 + excursion * Math.cos(phase),
         240 + excursion * Math.sin(phase),
       ] as Point,
-      major: (focal * 2) / surfaceDepth,
-      minor:
-        (focal * 2 * (depth * Math.cos(tilt) - radius)) / surfaceDepth ** 2,
+      major:
+        (focal * 2) / Math.sqrt(surfaceDepth ** 2 - 4 * Math.sin(tilt) ** 2),
+      minor: (edge(2) - edge(-2)) / 2,
       angle: phase + Math.PI / 2,
       confidence: 1,
     }
-  })
+  }
+  const pupilSweep = Array.from({ length: 12 }, (_, index) =>
+    disk(0.45, (Math.PI * index) / 6)
+  )
   const offsetPose = (side: number): RigidTransform3D => ({
     rotation: left.rotation,
     translation: [side + 9, 26, depth - 15],
@@ -450,8 +460,10 @@ test("reconstructs near and far scene gaze from mirrored pupil pixels with a dis
     const cameraX = side + 9 - target[0]
     const cameraY = target[1] - 26
     const cameraZ = -15 - target[2]
-    const scale = radius / Math.hypot(cameraX, cameraY, cameraZ)
-    const pixelScale = (focal * scale) / (depth + cameraZ * scale)
+    const ellipse = disk(
+      Math.atan2(Math.hypot(cameraX, cameraY), -cameraZ),
+      Math.atan2(cameraY, cameraX)
+    )
     const frame = {
       width: 640,
       height: 480,
@@ -470,13 +482,13 @@ test("reconstructs near and far scene gaze from mirrored pupil pixels with a dis
       },
       detection: {
         tracking: "tracking",
-        ellipse: {
-          confidence: 1,
-          center: [
-            reflected ? 319 - cameraX * pixelScale : 320 + cameraX * pixelScale,
-            240 + cameraY * pixelScale,
-          ],
-        },
+        ellipse: reflected
+          ? {
+              ...ellipse,
+              angle: Math.PI - ellipse.angle,
+              center: [639 - ellipse.center[0], ellipse.center[1]],
+            }
+          : ellipse,
       },
     } as TrackingFrame
     return measuredEyeRay(frame, radius, optics, reflected)!

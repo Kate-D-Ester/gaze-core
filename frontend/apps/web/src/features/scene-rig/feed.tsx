@@ -5,6 +5,7 @@ import { isExcludedStreamUrl } from "../eye-tracking/network-source"
 import type { Point } from "../eye-tracking/eye-tracking.types"
 import type { FeedProps } from "./scene.types"
 import { cameraFrame } from "./inputs"
+import { moveTarget, sensorPixel } from "./targets"
 
 const titles = { scene: "Scene", left: "Left eye", right: "Right eye" }
 const sizes = [
@@ -14,7 +15,8 @@ const sizes = [
   { width: 1280, height: 960 },
 ]
 function marker(ctx: CanvasRenderingContext2D, point: Point, color: string) {
-  const [x, y] = point
+  const x = point[0] + 0.5
+  const y = point[1] + 0.5
   const r = Math.max(5, ctx.canvas.width / 85)
   ctx.beginPath()
   ctx.arc(x, y, r, 0, Math.PI * 2)
@@ -148,14 +150,11 @@ export function Feed({
       return
     }
     const rect = out.getBoundingClientRect()
-    const px = Math.min(
-      out.width - 1,
-      Math.max(0, ((x - rect.left) / rect.width) * out.width - 0.5)
-    )
-    const py = Math.min(
-      out.height - 1,
-      Math.max(0, ((y - rect.top) / rect.height) * out.height - 0.5)
-    )
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) {
+      return
+    }
+    const px = sensorPixel(x - rect.left, rect.width, out.width)
+    const py = sensorPixel(y - rect.top, rect.height, out.height)
     onTarget([reflected ? out.width - 1 - px : px, py])
   }
   return (
@@ -178,7 +177,35 @@ export function Feed({
             ref={canvas}
             aria-label={label + " preview"}
             className={onTarget ? "pick" : ""}
-            onClick={(e) => select(e.clientX, e.clientY)}
+            tabIndex={onTarget && !mismatch ? 0 : undefined}
+            aria-description={
+              onTarget
+                ? "Enter to center. Arrows adjust by a quarter pixel. Shift moves five pixels."
+                : undefined
+            }
+            onPointerUp={(e) => {
+              // Click events round down to CSS pixels, which can move a
+              // target several camera pixels on a small preview.
+              if (e.isPrimary && e.button === 0) {
+                select(e.clientX, e.clientY)
+              }
+            }}
+            onKeyDown={(e) => {
+              if (!onTarget || mismatch || e.altKey || e.ctrlKey || e.metaKey) {
+                return
+              }
+              const point = moveTarget(
+                target,
+                e.key,
+                frame,
+                reflected,
+                e.shiftKey
+              )
+              if (point) {
+                e.preventDefault()
+                onTarget(point)
+              }
+            }}
           />
         ) : (
           <div>

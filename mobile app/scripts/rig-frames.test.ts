@@ -36,7 +36,7 @@ function sample(
     ...size,
     timestampNs: (time - lag) * 1e6,
     pupil: { confidence: 0.94 },
-    gazeRay: { origin: [0, 0, 0], direction: [0, 0, 1] },
+    gazeRay: { origin: [0, 0, 0], direction: [0, 0, 1], resolutionDegrees: 0.04 },
     jpegBase64: "PRIVATE",
   } as unknown as EyeObservation
   return nextFrame(rig, scene, { left: eye, right: eye }, previous)
@@ -46,6 +46,7 @@ for (const mode of ["left", "right", "both"] as const) {
     mode + " sends only the required numeric rays and fresh camera stamps",
     () => {
       const frame = sample(mode, 1000)!
+      expect(frame[sides(mode)[0]!]!.resolutionDegrees).toBe(0.04)
       expect(frameSchema.parse(frame)).toEqual(frame)
       expect(Object.keys(frame).sort()).toEqual(
         ["seq", "now", "scene", ...sides(mode)].sort(),

@@ -2,11 +2,7 @@ import { angle } from "../../../apps/web/src/features/scene-eye-tracking/rig-vis
 import { frameSchema } from "../../../../backend/src/scene/input"
 import { calibrationRequest } from "./transport"
 import { mobileFrames } from "./mobile"
-import {
-  fitWearer,
-  projectScene,
-  type Hardware,
-} from "../../../../backend/src/scene/solve"
+import { fitWearer, projectScene } from "../../../../backend/src/scene/solve"
 import { expect, test } from "bun:test"
 import { loadOpenCv } from "../../../apps/web/src/features/eye-tracking/opencv"
 import { detectRigBoard } from "../../../apps/web/src/features/scene-eye-tracking/rig-vision"
@@ -25,7 +21,7 @@ for (const setup of scenarios) {
     setup.name,
     async () => {
       const { cv } = await loadOpenCv()
-      const { holds, sensors, sides } = await capture(cv, setup)
+      const { holds, sensors, sides, hardware } = await capture(cv, setup)
       const errors: number[] = []
       let expected = 0
       let worstCard = 0
@@ -77,17 +73,6 @@ for (const setup of scenarios) {
       expect(worstCard).toBeLessThan(6)
       expect(errors.length / expected).toBeGreaterThanOrEqual(0.95)
       expect(worst).toBeLessThan(5)
-      const hardware: Hardware = {
-        mode: setup.mode,
-        lenses: { scene: sceneLens(setup.sceneWidth) },
-        poses: {},
-        rmsPx: 0,
-      }
-      for (const side of sides) {
-        const { cam } = sensors[side]!
-        hardware.lenses[side] = cam.optics
-        hardware.poses[side] = cam.pose
-      }
       const live = holds.pop()!
       const training = holds.map(({ measured, frames }) => ({
         frames,
@@ -106,22 +91,14 @@ for (const setup of scenarios) {
         })),
       }))
       const mobile = await calibrationRequest("mobile", observations)
-      if (setup.rejection) {
-        const dim = setup.rejection === "accuracy"
-        const reason = dim ? /Missed 0.5°/ : /Unstable depth/
-        expect(() => fitWearer(hardware, web)).toThrow(reason)
-        expect(() => fitWearer(hardware, mobile)).toThrow(reason)
-        if (dim) {
-          console.info("stereo rejected on accuracy")
-          return
-        }
-        console.info("stereo rejected on depth, retesting direction only")
-        for (const hold of [...web, ...mobile]) {
-          delete hold.depthMm
-        }
-      }
       const wearer = fitWearer(hardware, web)
       const mobileWearer = fitWearer(hardware, mobile)
+      expect(wearer.depth).toBe(setup.mode === "both")
+      expect(wearer.worstDegrees).toBeLessThanOrEqual(0.5)
+      if (wearer.depth) {
+        expect(wearer.depthRelativeRms!).toBeLessThanOrEqual(0.1)
+        expect(wearer.depthRelativeWorst!).toBeLessThanOrEqual(0.2)
+      }
       expect(mobileWearer.worstDegrees).toBeCloseTo(wearer.worstDegrees, 6)
       const adapted = mobileFrames(hardware, live.frames, false)
       expect(adapted.length).toBe(setup.drop ? 4 : live.frames.length)
@@ -160,6 +137,7 @@ for (const setup of scenarios) {
         }
         const point = projectScene(hardware, wearer, frame)
         if (wearer.depth) {
+          expect(point.depthMm).not.toBeNull()
           expect(
             Math.abs(point.depthMm! - live.target[2]) / live.target[2]
           ).toBeLessThan(0.2)

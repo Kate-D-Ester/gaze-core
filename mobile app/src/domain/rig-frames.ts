@@ -47,12 +47,13 @@ export function nextFrame(
       return
     const stamp = eye.timestampNs / 1e6
     if (stamp <= (previous?.[side]?.time ?? -1)) return
-    const { origin, direction } = eye.gazeRay
+    const { origin, direction, resolutionDegrees } = eye.gazeRay
     frame[side] = {
       time: stamp,
       origin,
       direction,
       confidence: eye.pupil.confidence,
+      resolutionDegrees,
     }
   }
   const times = stamps(frame)

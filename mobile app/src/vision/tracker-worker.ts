@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import { TrackingEngine } from "../../../frontend/apps/web/src/features/eye-tracking/engine"
 import { loadOpenCv } from "../../../frontend/apps/web/src/features/eye-tracking/opencv"
-import { measuredEyeRay } from "../../../frontend/apps/web/src/features/scene-eye-tracking/rig-wearer"
+import { createEyeRayReader } from "../../../frontend/apps/web/src/features/scene-eye-tracking/rig-wearer"
 import type { RigLens } from "../../../frontend/apps/web/src/features/scene-eye-tracking/rig-vision.types"
 import { getTrackerModelLockStatus } from "../../../frontend/apps/web/src/features/eye-tracking/eye-model"
 import type { Ellipse, FrameSettings } from "../../../frontend/apps/web/src/features/eye-tracking/eye-tracking.types"
@@ -23,6 +23,7 @@ type FrameObservation = EyeObservation & { type: "frame"; generation: number; co
 
 const worker = self as DedicatedWorkerGlobalScope
 let engine: TrackingEngine | null = null
+let readRay = createEyeRayReader()
 
 function cameraPupil(ellipse: Ellipse, roi: FrameSettings["roi"]): EyePupil {
   return {
@@ -43,7 +44,7 @@ function observationFor(request: FrameRequest): FrameObservation | undefined {
     request.data,
     request.width,
     request.height,
-    request.settings,
+    request.settings.lens ? { ...request.settings, sceneRig: true } : request.settings,
     request.frameId,
     request.timestampNs / 1_000_000,
     false
@@ -56,7 +57,7 @@ function observationFor(request: FrameRequest): FrameObservation | undefined {
   const ellipse = frame.detection.ellipse
   const candidate = frame.detection.candidate
   const { lens, radiusMm, locked } = request.settings
-  const gazeRay = lens && locked ? measuredEyeRay(frame, radiusMm, lens, false) : null
+  const gazeRay = lens && locked ? readRay(frame, radiusMm, lens, false) : null
   const { roi, previewEllipse } = frame
 
   return {
@@ -108,6 +109,7 @@ worker.onmessage = (event: MessageEvent<WorkerRequest>) => {
 
   if (request.type === "reset") {
     engine.reset()
+    readRay = createEyeRayReader()
     return
   }
 

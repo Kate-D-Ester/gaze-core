@@ -1,4 +1,5 @@
 import { readRays } from "../../../apps/web/src/features/scene-rig/inputs"
+import type { Hardware } from "../../../../backend/src/scene/solve"
 import {
   camera,
   optics,
@@ -12,7 +13,7 @@ import type {
   Point,
 } from "../../../apps/web/src/features/eye-tracking/eye-tracking.types"
 import type { CV } from "../../../apps/web/src/features/eye-tracking/opencv.types"
-import { measuredEyeRay } from "../../../apps/web/src/features/scene-eye-tracking/rig-wearer"
+import { createEyeRayReader } from "../../../apps/web/src/features/scene-eye-tracking/rig-wearer"
 import { renderBoardPixels } from "../../../apps/web/src/features/scene-eye-tracking/rig-vision-cv"
 import {
   detectRigBoard,
@@ -33,11 +34,12 @@ export type Scenario = {
   mode: SceneMode
   width: number
   sceneWidth: number
+  sceneX?: number
+  eyeWidths?: Partial<Record<EyeSide, number>>
   rates: Rates
   mounts: [Mount, Mount]
   lighting: Partial<Record<keyof Rates, Light>>
   drop?: boolean
-  rejection?: "depth" | "accuracy"
 }
 const clear: Scenario = {
   name: "clear",
@@ -60,20 +62,17 @@ export const scenarios: Scenario[] = [
   {
     ...clear,
     name: "both eyes blurred",
-    rejection: "depth",
     lighting: { left: soft, right: soft },
   },
   {
     ...clear,
     name: "all blurred",
-    rejection: "depth",
     lighting: { left: soft, right: soft, scene: soft },
   },
   { ...clear, name: "clear 5fps", rates: { left: 5, right: 5, scene: 5 } },
   {
     ...clear,
     name: "dim noisy 5fps",
-    rejection: "accuracy",
     rates: { left: 5, right: 5, scene: 5 },
     lighting: { left: dim, right: dim, scene: dim },
   },
@@ -187,13 +186,21 @@ export async function observeCard(
   return locateRigTarget(view, board, sceneLens(setup.sceneWidth))
 }
 
-export function sensor(cv: CV, setup: Scenario, side: EyeSide) {
+export function sensor(
+  cv: CV,
+  setup: Scenario,
+  side: EyeSide,
+  fitted?: Hardware
+) {
   const sign = side === "left" ? -1 : 1
   const mount = setup.mounts[side === "left" ? 0 : 1]
   const roll = { outer: 0, bottom: 45, nose: 90 }[mount]
-  const cam = camera(sign, mount, -sign * roll, setup.width, 0)
+  const widthPx = setup.eyeWidths?.[side] ?? setup.width
+  const cam = camera(sign, mount, -sign * roll, widthPx, setup.sceneX ?? 0)
+  const lens = fitted?.lenses[side] ?? cam.optics
   const { width, height } = cam.optics
   const engine = new TrackingEngine(cv)
+  const readRay = createEyeRayReader()
   const latest: { current?: ReturnType<TrackingEngine["process"]> } = {}
   let id = 0
   function read(
@@ -210,6 +217,7 @@ export function sensor(cv: CV, setup: Scenario, side: EyeSide) {
       {
         roi: { x: 0, y: 0, width, height },
         format: "spatial",
+        sceneRig: true,
         threshold: 0,
         thresholdMode: "auto",
         fov: 75,
@@ -222,7 +230,7 @@ export function sensor(cv: CV, setup: Scenario, side: EyeSide) {
       false
     )
     latest.current = frame
-    const ray = measuredEyeRay(frame, 12, cam.optics, false)
+    const ray = readRay(frame, 12, lens, false)
     if (ray) {
       return { ...ray, time, confidence: frame.detection.ellipse!.confidence }
     }
@@ -232,7 +240,11 @@ export function sensor(cv: CV, setup: Scenario, side: EyeSide) {
     const phase = i * 0.16
     if (
       read(
-        [215 * Math.sin(phase), 22 + 185 * Math.sin(phase * 1.6), 620],
+        [
+          215 * Math.sin(phase) - (setup.sceneX ?? 0),
+          22 + 185 * Math.sin(phase * 1.6),
+          620,
+        ],
         (i + 1) * interval,
         false
       )
@@ -243,12 +255,17 @@ export function sensor(cv: CV, setup: Scenario, side: EyeSide) {
   throw new Error(side + " failed sweep")
 }
 
-export async function capture(cv: CV, setup: Scenario) {
+export async function capture(
+  cv: CV,
+  setup: Scenario,
+  knownTargets?: Vector3[],
+  fitted?: Hardware
+) {
   const sensors: Partial<Record<EyeSide, ReturnType<typeof sensor>>> = {}
   const sides: EyeSide[] =
     setup.mode === "both" ? ["left", "right"] : [setup.mode]
   for (const side of sides) {
-    sensors[side] = sensor(cv, setup, side)
+    sensors[side] = sensor(cv, setup, side, fitted)
   }
   const rig: SceneRig = {
     id: "fixture",
@@ -260,12 +277,12 @@ export async function capture(cv: CV, setup: Scenario) {
     depth: false,
     rmsPx: 0,
     worstDegrees: null,
-    lenses: { scene: sceneLens(setup.sceneWidth) },
+    lenses: { scene: fitted?.lenses.scene ?? sceneLens(setup.sceneWidth) },
   }
   const trackers: Partial<Record<EyeSide, unknown>> = {}
   for (const side of sides) {
     const eye = sensors[side]!
-    rig.lenses[side] = eye.cam.optics
+    rig.lenses[side] = fitted?.lenses[side] ?? eye.cam.optics
     trackers[side] = {
       latest: eye.latest,
       settings: { locked: true, radiusMm: 12 },
@@ -275,12 +292,18 @@ export async function capture(cv: CV, setup: Scenario) {
   }
   const holds = []
   let seq = 0
-  for (const [index, target] of targets.entries()) {
-    const measured = await observeCard(cv, setup, target, index)
+  const sequence = knownTargets ?? targets
+  const readers = { left: createEyeRayReader(), right: createEyeRayReader() }
+  for (const [index, target] of sequence.entries()) {
+    // The studio accepts a selected pixel and a measured axial distance.
+    // Keep this option independent of the separate card-localisation tests.
+    const measured = knownTargets
+      ? target
+      : await observeCard(cv, setup, target, index)
     const frames: SceneFrame[] = []
     const latest: Partial<Record<EyeSide, SceneEye>> = {}
     // Collect synchronous calibration holds, then change cadence during live playback.
-    const live = index === targets.length - 1
+    const live = index === sequence.length - 1
     const rates = setup.drop && !live ? clear.rates : setup.rates
     const step = 30 / rates.scene
     const start = step * Math.ceil(15 / step)
@@ -319,8 +342,10 @@ export async function capture(cv: CV, setup: Scenario) {
           getSnapshot: () => ({ connection: "live" }),
         },
       } as unknown as Inputs
-      const adapted = readRays(inputs, rig, seq, raw.now)
-      const stale = sides.some((side) => time - raw[side]!.time > 100)
+      const adapted = readRays(inputs, rig, seq, raw.now, readers)
+      const stale = sides.some(
+        (side) => !raw[side] || time - raw[side]!.time > 100
+      )
       if (Boolean(adapted) === stale) {
         throw Error(
           "Unexpected web/desktop synchronization decision at " + time
@@ -331,5 +356,14 @@ export async function capture(cv: CV, setup: Scenario) {
     }
     holds.push({ target, measured, frames })
   }
-  return { sensors, sides, holds }
+  const hardware: Hardware = {
+    mode: setup.mode,
+    lenses: rig.lenses,
+    poses: {},
+    rmsPx: 0,
+  }
+  for (const side of sides) {
+    hardware.poses[side] = sensors[side]!.cam.pose
+  }
+  return { sensors, sides, holds, hardware: fitted ?? hardware }
 }

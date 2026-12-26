@@ -14,6 +14,8 @@
     "test": "bun test",
     "test:assembly": "bun apps/web/scripts/rig-assembly/build.ts && bun tests/scene-eye-tracking/verify-assembly.ts",
     "test:eyes": "bun tests/scene-eye-tracking/eye-simulator/bench.ts",
+    "test:distances": "bun tests/scene-eye-tracking/cross-platform/distance-bench.ts",
+    "test:fixture": "bun tests/scene-eye-tracking/verify-setup.ts",
     "prepare:gaze-3d": "bun research/gaze-3d/prepare-runtime.ts"
   },
   "devDependencies": {

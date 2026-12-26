@@ -33,6 +33,12 @@ Use a verified user session. Scene routes reject dashboard API keys. See the [se
 - `GET /api/scene/rigs` lists the account’s rigs. POST to that route to fit a new rig from measurements and observations. Use `/:id/activate` and `/:id/wearer` under that path to select the active rig and fit or check the wearer. DELETE `/:id` removes a rig.
 - `POST /api/scene/ticket` requires the active calibrated rig ID and revision. Send the single-use ticket to `/api/scene/stream` within 15 seconds. The socket accepts up to 4,096 bytes per message and expires after 15 minutes. The service checks the session and current rig revision before projection. Tickets are in memory, so route the ticket and socket to the same process.
 
+On the wearer route, `checkOnly: true` checks 1–16 holds without writing to PostgreSQL. A fit takes 2–16 holds and always reserves the final one. Supply axial `depthMm` on every stereo hold for range, or one shared `planeMm` for a known monocular surface. Omit distances to fit direction only.
+
+After checking a saved fit the shared client sends the returned `checkId` when requesting a ticket. Route the check, ticket and socket to the same process. The service retains the checked plane and convergence limit for up to 15 minutes, bound to the account, rig and revision. A new check is needed after expiry or restart. A ticket without a check ID uses the saved fit as-is. Clients cannot override the plane or convergence limit in the ticket request. Stereo verification returns a transient `depthChecks` summary per check with median displayed range, availability and worst scene angle. Neither target frames nor per-check results are saved in the rig.
+
+Each live eye vector can include `resolutionDegrees`, an estimate of its angular sensitivity. A weak disparity can produce a valid pixel with `depthMm: null`. The two values have different validity conditions. See [the Scene protocol and checks](../docs/scene-camera-eye-tracking.md).
+
 ## Checks
 
 ```bash

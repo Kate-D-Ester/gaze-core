@@ -7,7 +7,10 @@ function squaredNorm(values: number[]): number {
   return values.reduce((sum, value) => sum + value * value, 0)
 }
 /** Partial-pivot elimination for the small, damped normal system. */
-function solveSystem(matrix: number[][], right: number[]): number[] | null {
+export function solveSystem(
+  matrix: number[][],
+  right: number[]
+): number[] | null {
   const rows = matrix.map((row, index) => [...row, right[index]])
   const size = right.length
   for (let column = 0; column < size; column++) {

@@ -38,10 +38,10 @@ Each row below uses the same three holds. Processing order is Gaussian blur (σ 
 
 ## Stereo alignment
 
-The separate assembly check exercises all five guide views and switches modes. For stereo it fits four simultaneous holds for each of 27 mount combinations and three additional roll combinations. Across 30 fits per lens model, maximum alignment RMS and maximum eye-center error were 0.321 px and 0.188 mm with nominal lenses, and 0.322 px and 0.998 mm with fitted lenses. The latter is close to the 1 mm test limit. The simulated gaze check showed 30/30 samples at 0.113° RMS angular error and 0.154° maximum error. No point appeared during loss.
+The separate assembly check exercises all six guide views, including **Near & far**, and switches modes. For stereo it fits four simultaneous holds for each of 27 mount combinations and three additional roll combinations. Across 30 fits per lens model, maximum alignment RMS and maximum eye-center error were 0.321 px and 0.188 mm with nominal lenses, and 0.322 px and 0.998 mm with fitted lenses. The latter is close to the 1 mm test limit. The simulated direction-only check showed 29/30 samples with 0.054° RMS and 0.0925° maximum error. No point appeared during loss and all five recovery samples returned.
 
 ## Server setup from synthetic JPEGs
 
 With dependencies installed in both `backend` and `frontend`, build the guide above, then run `bun tests/scene-eye-tracking/verify-setup.ts` from `frontend`. This test passes individual lens observations and four synchronized poses through the production setup schema and hardware solver. The pose images are JPEGs from the rendered camera views. The server decoder and detector run in process. The grids use 4 mm eye squares and 8 mm scene squares. Both solo eyes and the stereo configuration passed. The largest alignment RMS was 0.287 px and the largest camera center error was 0.881 mm.
 
-These checks use synthetic images. They do not test real lens focus, actual print dimensions, human fixation or live USB timing.
+The same test uses the estimated stereo geometry for a [near and far sweep](platform-tests.md#near-and-far-objects) and a separate sequence straight ahead of the bridge. These checks use synthetic images. Real lens focus, actual print dimensions, human fixation and live USB timing still require physical measurements.

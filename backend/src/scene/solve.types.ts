@@ -24,6 +24,7 @@ export type Correction = {
 
 export type SceneModel = {
   depth: boolean
+  planeMm?: number
   corrections: Partial<Record<EyeSide, Correction>>
 }
 
@@ -37,4 +38,6 @@ export type Wearer = SceneModel & {
   eyeWorstDegrees: Partial<Record<EyeSide, number>>
   depthRelativeRms: number | null
   depthRelativeWorst: number | null
+  /** Older saved fits only have the two per-eye error bounds. */
+  vergenceWorstDegrees?: number
 }

@@ -42,11 +42,9 @@ function check(setup: Case, result: Result) {
       /^(160 px wide|Dim, 160 px|Severe defocus|Clipped 1-bit|Read noise only|Darkness)$/,
       /^Insufficient eye sweep/,
     ],
-    [/^(Soft focus|256 px wide|2 FPS)$/, /^Insufficient synchronized/],
-    [/^Partial lid$/, /^Unstable left eye correction/],
     [
-      /^(Dim, soft, noisy|Noise repeat [1-4]|Slow \+ dim|Moderate blur|Glare|240 px wide)$/,
-      /^Missed 0\.5°/,
+      /^(Soft focus|2 FPS|Dim, soft, noisy|Noise repeat [1-4]|Slow \+ dim|Partial lid|Glare)$/,
+      /^Insufficient synchronized/,
     ],
   ].find(([name]) => name.test(setup.name))
   if (expected) {

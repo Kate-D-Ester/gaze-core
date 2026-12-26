@@ -51,17 +51,23 @@ test("undersampled eye sensors and noise alone cannot validate an eye model", as
   }
 }, 90000)
 
-for (const setup of [
-  combined,
-  { ...combined, name: "Noisy hold", seed: 2 },
-  { ...grayscale, name: "240 px", width: 240, fps: 8 },
-]) {
+test("a 240 px eye at 8 FPS must recover and track the unseen points", async () => {
+  const { cv } = await loadOpenCv()
+  const result = simulate(cv, { ...grayscale, width: 240, fps: 8 })
+  expect(result.reason).toBeUndefined()
+  expect(result.shown).toBeGreaterThanOrEqual(29)
+  expect(result.max).toBeLessThan(0.1)
+  expect(result.unsafe).toBe(0)
+  expect(result.recovered).toBeGreaterThanOrEqual(4)
+}, 90000)
+
+for (const setup of [combined, { ...combined, name: "Noisy hold", seed: 2 }]) {
   test(
-    setup.name + " with excessive eye error cannot produce a gaze point",
+    setup.name + " cannot produce a gaze point without a steady hold",
     async () => {
       const { cv } = await loadOpenCv()
       const result = simulate(cv, setup)
-      expect(result.reason).toMatch(/^Missed 0\.5°/)
+      expect(result.reason).toMatch(/^Insufficient synchronized frames/)
       expect(result.shown).toBeUndefined()
     },
     90000

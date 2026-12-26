@@ -1,5 +1,7 @@
 # GazeCore Preview
 
+For **Scene tracking**, use the shared [near and far checks](../../../docs/three-camera/README.md#check-near-and-far). Choose **Check saved fit** after locking the eyes. A new fit requires an explicit action. The server can return a scene point while withholding a weak stereo range. A single eye can use a supplied working plane and never reports measured depth.
+
 This Tauri app offers webcam and scene tracking. Scene tracking requires Google or email sign-in and includes a local 3D assembly guide. API keys support webcam tracking only. Use **Controls → Switch tracking** to stop the webcam and SDK stream, or go back from scene tracking to choose again. Sign in with Google in the system browser, a verified email account or a valid dashboard API key. Desktop requires the tracking service for gaze output. The web tracker also requires sign-in. The desktop GazeCore menu opens the dashboard in the system browser using its own signed-in session.
 
 **Controls → Bubble size** adjusts only the maximum diameter for both rings. The accuracy check sets the size automatically. The default limit is 300 px. **Controls → Local data** allows single and bulk deletion of saved profiles and recording heatmaps for this account. Exported downloads are separate.
@@ -52,6 +54,8 @@ Open **Tracking FPS** above the preview to see the time spent waiting between fr
 - SDK sharing is optional. An authorized reader can store its own copy of the coordinates. Revocation stops future access.
 
 ## Tests
+
+To exercise the Scene guide in the macOS shell, build the desktop frontend with `VITE_NATIVE_TEST=1` and `VITE_SCENE_TEST=1` against a local mock account service. The test expects a failed login followed by a simulated successful login and an empty rig list. It checks assembly, 35 cm and 5 m in all three layouts, then returns to the chooser. It uses synthetic credentials and never needs camera access.
 
 Run `bun test ./tests/remote-eye-tracking ./apps/desktop/motion.test.ts ./apps/desktop/device.test.ts ./apps/desktop/share.test.ts` from frontend and `cargo test` from src-tauri. To run the native smoke test, build with VITE_NATIVE_TEST=1, then add a disposable local account JSON with email and password as dist/test-login.json before running the debug binary. Optionally build with VITE_FACE_FIXTURE=1 and add dist/test-frame.jpg. The test substitutes a video stream for hardware capture. Rebuild normally and clear debug artifacts before distribution. Never ship test assets.
 

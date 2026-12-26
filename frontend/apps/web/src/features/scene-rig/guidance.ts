@@ -1,3 +1,16 @@
+import type { SceneMode } from "./scene.types"
+
+export function guideLink(
+  path: string,
+  mode: SceneMode,
+  theme: string,
+  hasHardware: boolean
+) {
+  const scheme = theme === "light" ? "light" : "dark"
+  const link = path + "?mode=" + mode + "&theme=" + scheme
+  return hasHardware ? link + "&view=distance" : link
+}
+
 // Both the browser studio and the native scene client use the same instructions.
 export const rigHelp = {
   sources:
@@ -14,12 +27,12 @@ export const rigHelp = {
   swivel:
     "For swivels, measure the O → X edge angle from C → T. Positive tilt points the print down. For fixed clips, choose the camera side while looking along the arm from C.",
   targets:
-    "Look at the real target and hold still. Use the center, four corners and a separate final check. Keep targets at least 2° apart. The last one checks accuracy independently.",
+    "Look at the real target and hold still. For a new fit, the first target sets the offset. The last checks it independently. For stereo, try 350 mm and 1,500 mm. For direction only, move at least 2° across the scene.",
   check:
-    "Check one known target after each new eye lock. This leaves the saved fit unchanged. If it fails, check the camera positions, then record several targets to refit.",
+    "Start at eye height straight ahead of the bridge. For stereo check a near mark, then move it aside to see the far one. Checks keep your saved fit. Choose New fit to replace it.",
   depth:
-    "For stereo depth, enter each target’s forward distance from the scene lens in mm. Measure along the camera axis. Leave every depth blank for direction only.",
-  mono: "One eye tracks direction only. Choose targets near the distance you plan to use. Depth changes can shift the point.",
+    "Measure straight forward from the scene lens to each target’s plane in mm. Enter both distances even if the dots overlap. A missing distance means the rays cannot reliably resolve depth. Leave all fields blank for a new direction-only fit.",
+  mono: "One eye cannot measure distance. For a flat surface, enter its distance straight ahead from the scene lens once. Keep all targets on that plane. Check again to change the distance. Leave blank on a new fit for direction only.",
   privacy:
     "Only the capture buttons upload card photos. The server reads them in memory. Live tracking sends numeric measurements and keeps video on this device.",
 }

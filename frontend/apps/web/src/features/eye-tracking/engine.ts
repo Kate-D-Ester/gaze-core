@@ -18,6 +18,7 @@ import {
 import type { CV } from "./opencv.types"
 import { PupilPreview } from "./pupil-preview"
 import { PupilTracker } from "./pupil-tracker"
+import { refineScenePupil } from "./scene-pupil"
 export class TrackingEngine {
   private readonly model = new EyeModelEstimator()
   private readonly slippage = new EyeSlippageTracker()
@@ -65,6 +66,7 @@ export class TrackingEngine {
       width,
       height,
       settings.format,
+      settings.sceneRig,
       roi,
       settings.threshold,
       settings.thresholdMode,
@@ -115,6 +117,7 @@ export class TrackingEngine {
           timestamp,
           {
             thresholdMode: settings.thresholdMode,
+            sceneRigLocked: settings.sceneRig && settings.locked,
             lowLightTracking: true,
             includePreviewMasks,
             frameShortSide: Math.min(width, height),
@@ -135,6 +138,21 @@ export class TrackingEngine {
           preview.threshold = Math.round(preview.threshold / gain)
         }
       }
+      if (
+        settings.sceneRig &&
+        detection.ellipse &&
+        detection.shapeObserved !== false
+      ) {
+        detection = {
+          ...detection,
+          ellipse: refineScenePupil(
+            gray,
+            roi.width,
+            roi.height,
+            detection.ellipse
+          ),
+        }
+      }
       const e = detection.ellipse
       model =
         settings.locked && restoredModel
@@ -146,7 +164,8 @@ export class TrackingEngine {
           width,
           height,
           roi.width,
-          roi.height
+          roi.height,
+          settings.sceneRig
         )
       }
     } else {

@@ -10,7 +10,13 @@ import type {
   SceneHold,
   SceneMode,
 } from "../../../frontend/apps/web/src/features/scene-rig/scene.types"
-import { assertFrame, fitWearer, projectScene, type Hardware } from "./solve"
+import {
+  assertFrame,
+  fitWearer,
+  projectScene,
+  verifyWearer,
+  type Hardware,
+} from "./solve"
 
 const lens = {
   width: 1280,
@@ -131,12 +137,182 @@ for (const mode of ["left", "right", "both"] as const) {
   })
 }
 
+for (const mode of ["left", "right"] as const) {
+  test(
+    mode +
+      " intersects a known working plane without estimating monocular depth",
+    () => {
+      const hardware = { ...rig, mode }
+      function surface(start: number, x: number, y: number, z: number) {
+        const h = hold(start, [x, y, z], mode, true)
+        return { pixel: h.pixel, frames: h.frames, planeMm: z }
+      }
+      const anchors = [surface(1000, 0, 0, 600), surface(3000, 110, 80, 600)]
+      const wearer = fitWearer(hardware, anchors)
+      expect(wearer.depth).toBe(false)
+      expect(wearer.planeMm).toBe(600)
+      const saved = structuredClone(wearer)
+      for (const z of [250, 600, 5000]) {
+        const target = surface(6000, -0.21 * z, 0.08 * z, z)
+        const check = verifyWearer(hardware, wearer, [target])
+        expect(check.worstDegrees).toBeLessThan(1e-6)
+        expect(check.planeMm).toBe(z)
+        const result = projectScene(
+          hardware,
+          { ...wearer, planeMm: check.planeMm },
+          target.frames[0]
+        )
+        expect(result.pixel?.[0]).toBeCloseTo(target.pixel[0], 5)
+        expect(result.pixel?.[1]).toBeCloseTo(target.pixel[1], 5)
+        expect(result.depthMm).toBeNull()
+        expect(check.depthRelativeWorst).toBeNull()
+      }
+      expect(wearer).toEqual(saved)
+      const far = surface(6000, 0, 0, 5000)
+      expect(() =>
+        verifyWearer(hardware, wearer, [{ ...far, planeMm: 600 }])
+      ).toThrow("0.5°")
+      expect(() => verifyWearer(hardware, wearer, [anchors[0], far])).toThrow(
+        /plane/
+      )
+      expect(() => fitWearer(hardware, [anchors[0], far])).toThrow(/plane/)
+      expect(() => fitWearer(rig, anchors)).toThrow(/plane/)
+      const legacy = fitWearer(hardware, [
+        hold(1000, first, mode),
+        hold(3000, last, mode),
+      ])
+      expect(() => verifyWearer(hardware, legacy, [far])).toThrow(/fit/i)
+    }
+  )
+}
+
 function stereo() {
   return fitWearer(rig, [
     hold(1000, first, "both", true),
     hold(3000, last, "both", true),
   ])
 }
+
+for (const [anchor, check] of [
+  [350, 2500],
+  [2500, 350],
+]) {
+  test(`stereo separates a fixed scene pixel at ${anchor} and ${check} mm without learning the check`, () => {
+    const firstHold = hold(1000, [0, 0, anchor], "both", true)
+    const second = hold(3000, [0, 0, check], "both", true)
+    expect(second.pixel).toEqual(firstHold.pixel)
+    const wearer = fitWearer(rig, [firstHold, second])
+    expect(wearer.worstDegrees).toBeLessThan(1e-6)
+    expect(wearer.depthRelativeWorst!).toBeLessThan(1e-7)
+    const saved = JSON.stringify(wearer)
+    for (const z of [150, 250, 600, 1200, 3000, 5000, 9000]) {
+      const live = hold(6000, [-0.25 * z, 0.18 * z, z], "both", true)
+      expect(verifyWearer(rig, wearer, [live]).worstDegrees).toBeLessThan(1e-6)
+      const point = projectScene(rig, wearer, live.frames[0])
+      expect(point.depthMm).toBeCloseTo(z, 4)
+      expect(point.pixel![0]).toBeCloseTo(live.pixel[0], 5)
+      expect(point.pixel![1]).toBeCloseTo(live.pixel[1], 5)
+    }
+    expect(JSON.stringify(wearer)).toBe(saved)
+    const wrongDepth = { ...second, depthMm: check * 0.7 }
+    expect(() => fitWearer(rig, [firstHold, wrongDepth])).toThrow()
+    expect(() => verifyWearer(rig, wearer, [wrongDepth])).toThrow()
+    expect(JSON.stringify(wearer)).toBe(saved)
+  })
+}
+
+test("motion across camera timestamps hides a mixed near/far pair until stable", () => {
+  const wearer = stereo()
+  function sample(t: number, z: number, delay: number) {
+    const frame = hold(t, [15, 14, z], "both", true).frames[0]
+    frame.left!.time = t
+    frame.right!.time = t - delay
+    return frame
+  }
+  for (const delay of [1, 16, 33, 90]) {
+    const before = sample(5000, 250, delay)
+    const mixed = sample(5100, 5000, delay)
+    mixed.right = { ...before.right!, time: mixed.right!.time }
+    // Both eyes have fresh timestamps. The right eye still sees the near mark.
+    const transient = projectScene(rig, wearer, mixed, 0, before)
+    expect(transient.pixel).toBeNull()
+    expect(transient.depthMm).toBeNull()
+    expect(transient.reason).toMatch(/timing/)
+    const aligned = sample(5200, 5000, 0)
+    expect(projectScene(rig, wearer, aligned, 0, mixed).depthMm).toBeCloseTo(
+      5000,
+      4
+    )
+    const stable = sample(5300, 5000, delay)
+    expect(projectScene(rig, wearer, stable, 0, aligned).depthMm).toBeCloseTo(
+      5000,
+      4
+    )
+  }
+})
+
+test("a correct far cursor cannot hide a wrong range on a saved fit", () => {
+  const wearer = stereo()
+  const saved = structuredClone(wearer)
+  const near = hold(5000, [0, 0, 350], "both", true)
+  const far = hold(7000, [0, 0, 5000], "both", true)
+  const wrongDistance = { ...far, depthMm: 4000 }
+  expect(() => verifyWearer(rig, wearer, [near, wrongDistance])).toThrow(
+    "Target 2. Unstable depth. Cursor worst 0.000°. Distance error 25.0% RMS, 25.0% worst."
+  )
+  const result = verifyWearer(rig, wearer, [near, far])
+  expect(result.worstDegrees).toBeLessThan(1e-6)
+  expect(result.depthChecks?.[1].medianMm).toBeCloseTo(5000, 5)
+  expect(wearer).toEqual(saved)
+})
+
+test("an almost repeated stereo target is not an independent near/far check", () => {
+  const a = hold(1000, [0, 0, 350], "both", true)
+  const b = hold(3000, [0, 0, 355], "both", true)
+  expect(() => fitWearer(rig, [a, b])).toThrow("2°")
+  const repeated = { ...hold(3000, [0, 0, 350], "both", true), depthMm: 3000 }
+  expect(() => fitWearer(rig, [a, repeated])).toThrow()
+})
+
+test("vertical mismatch cannot turn a far fixation into a nearer one", () => {
+  const wearer = stereo()
+  const distant = hold(5000, [15, 14, 5000], "both", true)
+  const frame = distant.frames[0]
+  // Preserve horizontal vergence exactly, adding equal and opposite elevation errors.
+  frame.left = eye("left", frame.left!.time, [32, 5, 5035])
+  frame.right = eye("right", frame.right!.time, [-32, -5, 5035])
+  const point = projectScene(rig, wearer, frame)
+  expect(point.depthMm).toBeCloseTo(5000, 3)
+  expect(point.pixel![0]).toBeCloseTo(distant.pixel[0], 5)
+  expect(point.pixel![1]).toBeCloseTo(distant.pixel[1], 5)
+})
+
+test("a small validated disparity error only supports depth where the rays resolve it", () => {
+  const near = hold(1000, [0, 0, 350], "both", true)
+  const check = hold(3000, [100, 14, 1000], "both", true)
+  for (const frame of check.frames) {
+    frame.left = eye("left", frame.left!.time, [117, 0, 1035], 0.11)
+    frame.right = eye("right", frame.right!.time, [53, 0, 1035], -0.11)
+  }
+  const wearer = fitWearer(rig, [near, check])
+  expect(wearer.corrections).toEqual(
+    fitWearer(rig, [near, hold(3000, [100, 14, 1000], "both", true)])
+      .corrections
+  )
+  const saved = JSON.parse(JSON.stringify(wearer))
+  for (const z of [250, 1000, 5000, 1500]) {
+    const live = hold(6000, [-0.1 * z, 0.09 * z, z], "both", true)
+    const point = projectScene(rig, saved, live.frames[0])
+    expect(point.pixel![0]).toBeCloseTo(live.pixel[0], 5)
+    expect(point.pixel![1]).toBeCloseTo(live.pixel[1], 5)
+    if (z === 5000) {
+      expect(point.depthMm).toBeNull()
+      expect(point.reason).toMatch(/depth/i)
+    } else {
+      expect(point.depthMm).toBeCloseTo(z, 5)
+    }
+  }
+})
 
 test("recovers axial depth and parallax with off-axis eyes and a distorted lens", () => {
   const wearer = stereo()
@@ -154,6 +330,85 @@ test("recovers axial depth and parallax with off-axis eyes and a distorted lens"
     expect(prediction.depthMm).toBeCloseTo(z, 4)
     expect(prediction.pixel![0]).toBeCloseTo(live.pixel[0], 5)
     expect(prediction.pixel![1]).toBeCloseTo(live.pixel[1], 5)
+  }
+})
+
+test("near and far projection uses measured eye spacing and scene offset on each rig", () => {
+  for (const spacing of [52, 60, 68, 72]) {
+    for (const sceneX of [-33, 0, 33]) {
+      const hardware = structuredClone(rig)
+      // The same sensor housings see different centres as the wearer changes.
+      // Their local X axes point in the direction opposite to scene X.
+      hardware.poses.left!.translation[0] = -53 - sceneX
+      hardware.poses.right!.translation[0] = 53 - sceneX
+      function capturePoint(start: number, x: number, z: number) {
+        const target: Vector3 = [x - sceneX, 14, z]
+        const sample = hold(start, target, "both", true)
+        for (const f of sample.frames) {
+          for (const side of ["left", "right"] as const) {
+            const sign = side === "left" ? -1 : 1
+            const centerX = (sign * spacing) / 2
+            const measurement = eye(side, f.scene.time, [
+              x - centerX,
+              0,
+              z + 35,
+            ])
+            measurement.origin[0] = sign * 53 - centerX
+            f[side] = measurement
+          }
+        }
+        return sample
+      }
+      const wearer = fitWearer(hardware, [
+        capturePoint(1000, 0, 350),
+        capturePoint(3000, 0, 1500),
+      ])
+      const near = capturePoint(5000, -20, 250)
+      const far = capturePoint(7000, 250, 5000)
+      const checked = verifyWearer(hardware, wearer, [near, far])
+      expect(checked.worstDegrees).toBeLessThan(0.001)
+      for (const sample of [near, far, capturePoint(9000, -450, 7500)]) {
+        const point = projectScene(
+          hardware,
+          wearer,
+          sample.frames[0],
+          checked.checkVergenceDegrees
+        )
+        expect(point.depthMm).toBeCloseTo(sample.depthMm!, 3)
+        expect(point.pixel![0]).toBeCloseTo(sample.pixel[0], 4)
+        expect(point.pixel![1]).toBeCloseTo(sample.pixel[1], 4)
+      }
+    }
+  }
+})
+
+test("a small overestimate at the far boundary keeps the scene point without clipping depth", () => {
+  const wearer = stereo()
+  const distant = hold(6000, [845, 160, 10500], "both", true)
+  const predicted = projectScene(rig, wearer, distant.frames[0])
+  expect(predicted.depthMm).toBeNull()
+  expect(predicted.pixel?.[0]).toBeCloseTo(distant.pixel[0], 5)
+  expect(predicted.pixel?.[1]).toBeCloseTo(distant.pixel[1], 5)
+  expect(predicted.reason).toMatch(/depth/i)
+  expect(() => verifyWearer(rig, wearer, [distant])).toThrow("10000")
+})
+
+test("shallow forward convergence retains an off-axis bearing without claiming metric depth", () => {
+  const wearer = stereo()
+  for (const distance of [16500, 26000, 100000]) {
+    // A small vergence error at 10 m can put the inferred crossing well
+    // outside the supported range, even when both eyes agree on direction.
+    const distant = hold(
+      7000,
+      [distance * 0.12, -distance * 0.06, distance],
+      "both",
+      true
+    )
+    const result = projectScene(rig, wearer, distant.frames[0])
+    expect(result.depthMm).toBeNull()
+    expect(result.pixel?.[0]).toBeCloseTo(distant.pixel[0], 5)
+    expect(result.pixel?.[1]).toBeCloseTo(distant.pixel[1], 5)
+    expect(result.reason).toMatch(/depth/i)
   }
 })
 
@@ -176,6 +431,27 @@ test("parallel, divergent, skew and outside-image rays yield no estimate", () =>
     pixel: null,
     depthMm: null,
   })
+})
+
+test("limited eye resolution masks unresolved depth and preserves a reliable scene point", () => {
+  const wearer = stereo()
+  const near = hold(1000, [0, 0, 350], "both", true)
+  const far = hold(3000, [0, 0, 5000], "both", true)
+  for (const h of [near, far]) {
+    const frame = h.frames[0]
+    // Opposing horizontal errors add in the disparity even when their
+    // average leaves the cursor centred. No independence assumption.
+    frame.left!.resolutionDegrees = 0.08
+    frame.right!.resolutionDegrees = 0.08
+    const result = projectScene(rig, wearer, frame)
+    expect(result.pixel![0]).toBeCloseTo(h.pixel[0], 5)
+    expect(result.pixel![1]).toBeCloseTo(h.pixel[1], 5)
+    if (h === far) expect(result.depthMm).toBeNull()
+    else expect(result.depthMm).toBeCloseTo(350, 4)
+  }
+  const next = far.frames[1]
+  expect(projectScene(rig, wearer, next).depthMm).toBeCloseTo(5000, 4)
+  expect(projectScene(rig, wearer, next, 0.2).depthMm).toBeNull()
 })
 
 test("reports exact held-out RMS and worst, independent of robust training medians", () => {

@@ -7,8 +7,20 @@ Use the [3D assembly and calibration instructions](three-camera/README.md) for t
 1. Sign in with a verified account. In desktop, choose **Scene tracking** after signing in. In the mobile app, approve device sign-in in the browser. A webcam API key cannot manage scene rigs.
 2. Choose a saved rig or make one for the current camera mounts. Choose the eye from the wearer's perspective. One eye uses one rear branch. Both eyes use the Y. Open **3D assembly** to inspect the camera views. Mobile opens the guide on the configured site.
 3. Follow the [capture order](three-camera/README.md#capture-in-order). The server fits the optics and relative poses. A saved hardware rig still needs a wearer fit.
-4. For each fresh eye lock, verify a saved fit against a known target or record a new multi-target calibration. The last target checks the correction independently. The live point is hidden when a necessary ray disappears or a result goes stale.
-5. Check several new targets across the field at the intended working distances. Repeat after reseating the glasses. If a camera moved, capture the hardware setup again.
+4. Remove the stand before wearing the glasses. Sweep and lock each eye. Open **3D assembly → Near & far**. For stereo, start straight ahead of the bridge at eye height, 350 mm then 1,500 mm forward from the scene lens. Move the near dot aside and select the far dot in the image.
+5. Record one or more known targets and choose **Check saved fit**. Open the eye button beside the result for stereo frame counts and the median distances reported. Choose **Check again** after reseating the glasses. To replace the correction, choose **New fit** before recording. For a new two-target fit the first sets the offset and the second checks it independently. If a camera moved, capture the hardware setup again.
+
+### Which distance to enter
+
+| Setup | Input | Live result |
+| --- | --- | --- |
+| Two eyes with known targets | Enter forward distance for each hold, measured along the scene lens axis | Scene pixel plus estimated forward distance when the eye rays resolve it |
+| One eye with a flat work surface | Enter **Working plane** once for the surface. Check a new surface before changing distance | Scene pixel on that specified plane. No range measurement |
+| No ruler | Leave the fields blank on a new fit | Direction only. A change in distance can move the cursor off target |
+
+A valid direction can survive a weak distance estimate. The app hides the range in that case. Missing, stale or inconsistent rays hide the point. A rapid change between camera exposures can mix two different fixations. The server suppresses suspicious pairs until the measurements agree again. See [near and far checks](three-camera/README.md#check-near-and-far) before relying on a new setup.
+
+The server keeps each successful saved-fit check for 15 minutes, tied to the account, rig and revision. The client uses its check ID when starting the live stream. This keeps a changed working plane or a stricter stereo limit local to the checked session. A restart or expired check requires a fresh check to use those values. Only **New fit** can replace an existing wearer correction.
 
 ## Where data goes
 

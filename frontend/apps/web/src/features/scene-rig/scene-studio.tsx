@@ -18,7 +18,14 @@ import type {
   StudioWorkspaceProps,
 } from "./scene.types"
 import { SceneHelp } from "./scene-help"
-import { rigHelp } from "./guidance"
+import { guideLink, rigHelp } from "./guidance"
+import {
+  checkSummary,
+  depthDetails,
+  isValidDepth,
+  makeTarget,
+  projectionLabel,
+} from "./targets"
 import "./scene.css"
 
 function describe(error: unknown) {
@@ -260,8 +267,8 @@ export function SceneStudio({
         </div>
         {showGuide && (
           <iframe
-            title="Card placement and wire fixture"
-            src={guideUrl + "?mode=" + mode + "&theme=" + theme}
+            title="Card placement and gaze checks"
+            src={guideLink(guideUrl, mode, theme, !!rig)}
           />
         )}
       </dialog>
@@ -316,14 +323,17 @@ function Session({
         eye.frame.height === lens.height
       )
     })
-  const quickCheck = rig?.ready && stream.holds.length === 1
+  const { checking, allowDepth, allowPlane, requireDepth, canVerify } =
+    stream.options
+  let heading = "Wearer calibration"
+  if (checking) {
+    heading = "Check gaze"
+  }
+  if (stream.verified) {
+    heading = stream.live ? "Live gaze" : "Ready to track"
+  }
   const active = stream.collecting || stream.live || saving
-  const allowDepth =
-    mode === "both" &&
-    (!stream.holds.length || stream.holds[0].depthMm !== undefined)
-  const requireDepth = allowDepth && stream.holds.length > 0
-  const canRecord =
-    (!depth && !requireDepth) || (Number(depth) >= 80 && Number(depth) <= 10000)
+  const canRecord = isValidDepth(depth, requireDepth)
   function reset() {
     stream.reset()
     setVersion((n) => n + 1)
@@ -351,6 +361,7 @@ function Session({
     }
   }
   const point = stream.point
+  const details = stream.verified && rig ? depthDetails(rig) : ""
   return (
     <>
       {!locked && (
@@ -370,7 +381,7 @@ function Session({
           role="scene"
           rig={rig}
           target={stream.live ? undefined : target}
-          onTarget={rig && !active ? setTarget : undefined}
+          onTarget={rig && !active && !stream.verified ? setTarget : undefined}
           result={point}
           onChange={reset}
         />
@@ -399,14 +410,21 @@ function Session({
         <section className="rig-wearer">
           <div className="rig-row">
             <div className="rig-controls">
-              <h2>{stream.verified ? "Live gaze" : "Wearer calibration"}</h2>
-              <SceneHelp label="How to fit gaze" text={rigHelp.targets} />
+              <h2>{heading}</h2>
+              {!stream.verified && (
+                <SceneHelp
+                  label="How to fit gaze"
+                  text={checking ? rigHelp.check : rigHelp.targets}
+                />
+              )}
             </div>
             {rig.ready && (
-              <span>
-                {rig.depth ? "Stereo depth" : "Direction only"} ·{" "}
-                {rig.worstDegrees?.toFixed(3)}° worst on last check
-              </span>
+              <div className="rig-controls rig-result">
+                <span>
+                  {projectionLabel(rig)} · Worst check {checkSummary(rig)}
+                </span>
+                {details && <SceneHelp label="Target results" text={details} />}
+              </div>
             )}
           </div>
           {stream.verified && (
@@ -421,29 +439,36 @@ function Session({
               >
                 {stream.live ? "Stop tracking" : "Start tracking"}
               </button>
+              {!stream.live && (
+                <button className="rig-button" onClick={reset}>
+                  Check again
+                </button>
+              )}
               {point?.pixel && (
                 <output>
                   {point.pixel.map((n) => n.toFixed(1)).join(", ")} px{" "}
                   {point.depthMm !== null &&
-                    "· " + Math.round(point.depthMm) + " mm"}
+                    "· ≈" + Math.round(point.depthMm) + " mm"}
+                  {point.reason && "· " + point.reason}
                 </output>
               )}
             </div>
           )}
-          {!stream.live && (
+          {!stream.verified && (
             <>
-              {rig.ready && !stream.verified && (
-                <div className="rig-controls">
-                  <p>
-                    {rig.depth
-                      ? "Check one target with depth."
-                      : "Check one target without depth."}
-                  </p>
-                  <SceneHelp
-                    label="Why check the saved fit"
-                    text={rigHelp.check}
-                  />
-                </div>
+              {rig.ready && stream.holds.length === 0 && (
+                <button
+                  className="rig-button"
+                  disabled={active}
+                  onClick={() => {
+                    setMessage("")
+                    setDepth("")
+                    setTarget(undefined)
+                    stream.switchFit()
+                  }}
+                >
+                  {checking ? "New fit" : "Use saved fit"}
+                </button>
               )}
               <div className="rig-controls">
                 <span>
@@ -452,14 +477,14 @@ function Session({
                     : "Pick a target in the scene"}{" "}
                   · {stream.holds.length} holds
                 </span>
-                {allowDepth && (
+                {(allowDepth || allowPlane) && (
                   <label>
-                    Axial depth (mm){" "}
+                    {stream.options.distanceLabel}{" "}
                     <input
                       type="number"
                       min={80}
                       max={10000}
-                      placeholder={requireDepth ? "Required" : "Optional"}
+                      placeholder={stream.options.placeholder}
                       value={depth}
                       disabled={active}
                       onChange={(e) => setDepth(e.target.value)}
@@ -484,11 +509,8 @@ function Session({
                       return
                     }
                     setMessage("")
-                    stream.record({
-                      pixel: target,
-                      frames: [],
-                      depthMm: depth ? Number(depth) : undefined,
-                    })
+                    stream.record(makeTarget(target, depth, stream.options))
+                    setDepth("")
                     setTarget(undefined)
                   }}
                 >
@@ -506,14 +528,10 @@ function Session({
                 </button>
                 <button
                   className="rig-button primary"
-                  disabled={
-                    active ||
-                    !locked ||
-                    (!quickCheck && stream.holds.length < 2)
-                  }
+                  disabled={active || !locked || !canVerify}
                   onClick={calibrate}
                 >
-                  {quickCheck ? "Check saved fit" : "Verify and save"}
+                  {checking ? "Check saved fit" : "Verify and save"}
                 </button>
               </div>
             </>

@@ -5,5 +5,5 @@
     "types": ["../../../../backend/node_modules/bun-types"],
     "lib": ["ESNext", "DOM", "DOM.Iterable"]
   },
-  "include": ["*.ts"]
+  "include": ["*.ts", "../verify-mobile-worker.ts", "../verify-setup.ts"]
 }

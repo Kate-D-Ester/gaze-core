@@ -299,3 +299,152 @@ test("new eye locks must pass a held-out check without replacing the saved fit",
   row.wearer = null
   await expect(validate(target)).rejects.toThrow("Fit the wearer")
 })
+
+test("a verified one-eye surface applies only to that session and never returns range", async () => {
+  const { client, row, post } = serve()
+  const onPlane = (time: number, x: number, z: number) => ({
+    ...hold(time, (x + 17) / (z + 35)),
+    pixel: [320 + (500 * x) / z, 240 + (500 * 14) / z] as [number, number],
+    planeMm: z,
+  })
+  expect(
+    (await post("ticket", { id: row.id, revision: 1, planeMm: 500 })).status
+  ).toBe(400)
+  const saved = await client.calibrate(row.id, {
+    revision: 1,
+    holds: [onPlane(1000, 0, 600), onPlane(3000, 90, 600)],
+  })
+  expect(saved.planeMm).toBe(600)
+  const checked = await client.calibrate(row.id, {
+    revision: saved.revision,
+    checkOnly: true,
+    holds: [onPlane(5500, 30, 250)],
+  })
+  expect(checked.planeMm).toBe(250)
+  expect(checked.checkId).toBeString()
+  // Only the server can attach a checked plane to a session.
+  expect(
+    (
+      await post("ticket", {
+        id: row.id,
+        revision: saved.revision,
+        planeMm: 450,
+      })
+    ).status
+  ).toBe(400)
+  expect(
+    (
+      await post("ticket", {
+        id: row.id,
+        revision: saved.revision,
+        checkId: crypto.randomUUID(),
+      })
+    ).status
+  ).toBe(409)
+  const received = Promise.withResolvers<ScenePrediction>()
+  const stream = await client.connect(
+    { ...checked, planeMm: 450 },
+    received.resolve,
+    received.reject
+  )
+  try {
+    const target = onPlane(7000, -40, 250)
+    stream.send(target.frames[0])
+    const point = await received.promise
+    expect(point.pixel?.[0]).toBeCloseTo(target.pixel[0], 5)
+    expect(point.depthMm).toBeNull()
+    expect((await client.list())[0].planeMm).toBe(600)
+  } finally {
+    stream.close()
+  }
+})
+
+test("checking two distances uses the saved fit for both and never writes it back", async () => {
+  const { client, row } = serve()
+  const stereo: Hardware = {
+    ...hardware,
+    mode: "both",
+    lenses: { scene: lens, left: lens, right: lens },
+    poses: {
+      ...hardware.poses,
+      right: { ...hardware.poses.left!, translation: [47, 14, 25] },
+    },
+  }
+  function measured(start: number, z: number, mismatch = 0): SceneHold {
+    const sample = hold(start, 0)
+    sample.depthMm = z
+    sample.pixel = [320, 240 + (500 * 14) / z]
+    for (const f of sample.frames) {
+      f.left = frame(f.now - 15, 17 / (z + 35) + mismatch).left
+      f.right = frame(f.now - 15, -47 / (z + 35) - mismatch).left
+    }
+    return sample
+  }
+  row.hardware = stereo
+  row.wearer = fitWearer(stereo, [measured(1000, 300), measured(3000, 1200)])
+  const before = structuredClone(row)
+  const verify = (holds: SceneHold[]) =>
+    client.calibrate(row.id, { revision: 1, checkOnly: true, holds })
+  const near = measured(5000, 350)
+  const far = measured(7000, 2500, 0.0005)
+  const result = await verify([near, far])
+  expect(result.revision).toBe(1)
+  expect(result.depthRelativeWorst!).toBeGreaterThan(0.03)
+  expect(result.depthRelativeWorst!).toBeLessThan(0.05)
+  expect(result.depthChecks).toHaveLength(2)
+  expect(result.depthChecks![0].targetMm).toBe(350)
+  expect(result.depthChecks![0].medianMm!).toBeCloseTo(350, 5)
+  expect(result.depthChecks![1].targetMm).toBe(2500)
+  expect(result.depthChecks![1].medianMm!).toBeLessThan(2420)
+  expect(result.depthChecks![1].reported).toBe(far.frames.length)
+  expect((await client.list())[0].depthChecks).toBeUndefined()
+  const lowResolution = measured(9000, 5000)
+  for (const frame of lowResolution.frames) {
+    frame.left!.resolutionDegrees = 0.1
+    frame.right!.resolutionDegrees = 0.1
+  }
+  const masked = await verify([near, lowResolution])
+  expect(masked.depthChecks![1]).toMatchObject({
+    targetMm: 5000,
+    medianMm: null,
+    reported: 0,
+  })
+  expect(result.checkVergenceDegrees!).toBeGreaterThan(0.05)
+  // This check meets the near hold's depth limit. Its discrepancy is too
+  // large for a reliable far prediction on the same stream.
+  const limited = await verify([measured(5000, 350, 0.002)])
+  expect(limited.checkVergenceDegrees!).toBeGreaterThan(0.2)
+  let received = Promise.withResolvers<ScenePrediction>()
+  const stream = await client.connect(
+    { ...limited, checkVergenceDegrees: 0 },
+    (result) => received.resolve(result),
+    (error) => received.reject(error)
+  )
+  function send(frame: SceneFrame) {
+    received = Promise.withResolvers<ScenePrediction>()
+    stream.send(frame)
+    return received.promise
+  }
+  try {
+    const point = await send(measured(8000, 5000).frames[0])
+    expect(point.pixel?.[0]).toBeCloseTo(320, 4)
+    expect(point.depthMm).toBeNull()
+    expect(point.reason).toMatch(/depth/i)
+    const mixed = measured(8034, 250).frames[0]
+    mixed.right = measured(8017, 5000).frames[0].right
+    const missing = await send(mixed)
+    expect(missing.pixel).toBeNull()
+    expect(missing.depthMm).toBeNull()
+    const stable = await send(measured(8068, 250).frames[0])
+    expect(stable.depthMm).toBeCloseTo(250, 4)
+  } finally {
+    stream.close()
+  }
+  await expect(verify([near, measured(7000, 2500, 0.005)])).rejects.toThrow(
+    "depth"
+  )
+  await expect(verify([measured(5000, 350, 0.02), far])).rejects.toThrow()
+  await expect(verify([near, measured(7000, 350)])).rejects.toThrow("2°")
+  await expect(verify([far, near])).rejects.toThrow("ordered")
+  expect(row).toEqual(before)
+})

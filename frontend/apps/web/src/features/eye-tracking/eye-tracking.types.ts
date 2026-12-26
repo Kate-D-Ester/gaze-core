@@ -58,6 +58,8 @@ export type Detection = {
   reason: string
 }
 export type FrameSettings = {
+  /** Only the inward eye cameras used with a calibrated scene lens. */
+  sceneRig?: boolean
   format: TrackerFormat
   roi: Rect
   threshold: number

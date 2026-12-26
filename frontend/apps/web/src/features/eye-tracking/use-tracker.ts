@@ -630,7 +630,8 @@ export function useTracker(
       setError,
       setFrame,
     },
-    enabled
+    enabled,
+    role === "rig-left" || role === "rig-right"
   )
   return {
     transform,

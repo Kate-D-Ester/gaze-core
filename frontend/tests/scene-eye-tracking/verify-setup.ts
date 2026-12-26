@@ -11,6 +11,13 @@ import type {
   SceneSetup,
 } from "../../apps/web/src/features/scene-rig/scene.types"
 import { compactViews } from "./compact-lenses"
+import {
+  measureBridgeLine,
+  measureDistances,
+} from "./cross-platform/distance-measures"
+import { scenarios } from "./cross-platform/fixtures"
+import { loadOpenCv } from "../../apps/web/src/features/eye-tracking/opencv"
+import { optics } from "../../apps/web/scripts/rig-assembly/eye-camera"
 
 // Load the same native libvips as the backend JPEG decoder.
 const sharp = require(
@@ -90,6 +97,31 @@ async function check(page: Page, mode: SceneMode) {
     )
     console.log(mode, side, "RMS px", fitted.rmsPx, "center error mm", error)
     assert.ok(error < 1)
+  }
+  if (mode === "both") {
+    // Keep the recovered optics and poses for the complete pupil sweep,
+    // two references and live stream. Only the renderer knows the truth.
+    const { cv } = await loadOpenCv()
+    const setup = { ...scenarios[0], width: 640, sceneWidth: 640, sceneX: 33 }
+    const results = await measureDistances(cv, setup, fitted, optics(640, 430))
+    console.log(JSON.stringify({ name: "JPEG fixture", mode, results }))
+    for (const { z, total, angle, depth } of results) {
+      assert.ok((angle.worst ?? 0) < 0.5, "gaze at " + z)
+      assert.ok((depth.worst ?? 0) < 0.2, "distance at " + z)
+      if (z >= 250 && z <= 5000) {
+        assert.ok(angle.shown >= total / 2, "gaze coverage at " + z)
+        assert.ok(depth.shown >= total / 2, "depth coverage at " + z)
+      }
+    }
+    const line = await measureBridgeLine(cv, setup, fitted)
+    console.log(JSON.stringify({ name: "Bridge line", mode, results: line }))
+    for (const { z, total, angle, depth } of line) {
+      assert.equal(angle.shown, total, "lost central target at " + z)
+      assert.ok((angle.worst ?? Infinity) <= 0.5, "central angle at " + z)
+      assert.ok((depth.worst ?? 0) <= 0.2, "central depth at " + z)
+      if (z <= 3000)
+        assert.equal(depth.shown, total, "central depth coverage at " + z)
+    }
   }
 }
 const browser = await chromium.launch({ channel: "chrome" })

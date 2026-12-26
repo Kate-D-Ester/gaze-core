@@ -8,6 +8,7 @@ import {
 } from "../db/scene-rigs"
 import { fitHardware } from "./hardware"
 import {
+  depthCheck,
   fitWearer,
   verifyWearer,
   projectScene,
@@ -35,8 +36,11 @@ type Grant = {
   id: string
   revision: number
   until: number
+  checkVergenceDegrees?: number
+  planeMm?: number
 }
 type Connection = { grant: Grant; last?: SceneFrame; busy: boolean }
+type CheckedSession = Omit<Grant, "access"> & { owner: string }
 const allowed = (request: Request) => {
   const origin = request.headers.get("origin")
   return !origin || clientOrigins().includes(origin)
@@ -54,7 +58,9 @@ function summary(row: SceneRigRow): SceneRig {
     rmsPx: hardware.rmsPx,
     ready: !!wearer,
     worstDegrees: wearer?.worstDegrees ?? null,
+    depthRelativeWorst: wearer?.depthRelativeWorst ?? null,
     depth: wearer?.depth ?? false,
+    planeMm: wearer?.planeMm,
   }
 }
 function calibrationError(error: unknown) {
@@ -80,6 +86,9 @@ export function sceneRoutes(
   store: SceneRigStore = sceneRigStore
 ) {
   const tickets = new Map<string, Grant>()
+  // A measured working plane and any tighter uncertainty limit belong
+  // only to this checked session. Never read overrides from a ticket request.
+  const checks = new Map<string, CheckedSession>()
   const streams = new Map<string, Connection>()
   const api = new Elysia({ prefix: "/api/scene" })
     .onError(({ code, status }) => {
@@ -172,9 +181,23 @@ export function sceneRoutes(
           const check = verifyWearer(
             row.hardware as Hardware,
             row.wearer as Wearer,
-            input.data.holds[0]
+            input.data.holds
           )
-          return { ...summary(row), worstDegrees: check.worstDegrees }
+          const now = Date.now()
+          for (const [id, session] of checks)
+            if (session.until <= now) checks.delete(id)
+          if (checks.size >= 512)
+            return status(429, { error: "Please retry later." })
+          const checkId = crypto.randomUUID()
+          checks.set(checkId, {
+            owner,
+            id: row.id,
+            revision: row.revision,
+            until: now + 900000,
+            planeMm: check.planeMm,
+            checkVergenceDegrees: check.checkVergenceDegrees,
+          })
+          return { ...summary(row), ...check, checkId }
         }
         wearer = fitWearer(row.hardware as Hardware, input.data.holds)
       } catch (e) {
@@ -183,25 +206,55 @@ export function sceneRoutes(
       const saved = await store.saveWearer(owner, row.id, row.revision, wearer)
       if (!saved)
         return status(409, { error: "The rig changed. Reload and try again." })
-      return summary(saved)
+      const result = summary(saved)
+      if (wearer.depth) {
+        result.depthChecks = [
+          depthCheck(
+            row.hardware as Hardware,
+            wearer,
+            input.data.holds.at(-1)!,
+            wearer.worstDegrees
+          ),
+        ]
+      }
+      return result
     })
     .post("/ticket", async ({ owner, access, body, status }) => {
       const input = ticketSchema.safeParse(body)
       if (!input.success)
         return status(400, { error: "Select a calibrated rig." })
-      const { id, revision } = input.data
+      const { id, revision, checkId } = input.data
       const row = await store.get(owner, id)
       if (!row?.active || row.revision !== revision || !row.wearer)
         return status(409, {
           error: "Reload the active rig and verify its calibration.",
         })
       const now = Date.now()
+      const check = checkId ? checks.get(checkId) : undefined
+      if (
+        checkId &&
+        (!check ||
+          check.owner !== owner ||
+          check.id !== id ||
+          check.revision !== revision ||
+          check.until <= now)
+      )
+        return status(409, {
+          error: "Check the active rig again before tracking.",
+        })
       for (const [key, grant] of tickets)
         if (grant.until <= now) tickets.delete(key)
       if (tickets.size >= 512)
         return status(429, { error: "Please retry later." })
       const ticket = crypto.randomUUID()
-      tickets.set(ticket, { access, id, revision, until: now + 15000 })
+      tickets.set(ticket, {
+        access,
+        id,
+        revision,
+        until: now + 15000,
+        planeMm: check?.planeMm,
+        checkVergenceDegrees: check?.checkVergenceDegrees,
+      })
       return { ticket }
     })
   return new Elysia().use(api).ws("/api/scene/stream", {
@@ -258,10 +311,14 @@ export function sceneRoutes(
           return
         }
         if (streams.get(ws.id) !== connection) return
+        const saved = row.wearer as Wearer
+        const planeMm = connection.grant.planeMm ?? saved.planeMm
         const prediction = projectScene(
           row.hardware as Hardware,
-          row.wearer as Wearer,
-          frame
+          { ...saved, planeMm },
+          frame,
+          connection.grant.checkVergenceDegrees,
+          connection.last
         )
         connection.last = frame
         ws.send(prediction)

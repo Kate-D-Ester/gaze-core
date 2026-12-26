@@ -47,6 +47,7 @@ function eyeView(
   const settings: FrameSettings = {
     roi: { x: 0, y: 0, width, height },
     format: "spatial",
+    sceneRig: true,
     threshold: 0,
     thresholdMode: "auto",
     fov: 75,

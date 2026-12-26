@@ -9,6 +9,7 @@ import type {
   SceneStream,
 } from "../domain/scene-client"
 import { collect } from "../domain/rig-frames"
+import { isValidDepth, makeTarget, targetOptions } from "../domain/scene-client"
 
 export function useRigStream(
   client: SceneClient,
@@ -21,6 +22,8 @@ export function useRigStream(
   const [verified, setVerified] = useState(false)
   const [holds, setHolds] = useState<SceneHold[]>([])
   const [depth, setDepth] = useState("")
+  const [refitting, setRefitting] = useState(false)
+  const options = targetOptions(rig, holds, refitting)
   const stream = useRef<SceneStream | null>(null)
   const hold = useRef<SceneHold | null>(null)
   const generation = useRef(0)
@@ -40,6 +43,8 @@ export function useRigStream(
     stop()
     setVerified(false)
     setHolds([])
+    setDepth("")
+    setRefitting(false)
   }, [stop])
   useEffect(() => {
     const state = AppState.addEventListener("change", (value) => {
@@ -83,13 +88,13 @@ export function useRigStream(
     }
   }, [])
   async function verify() {
-    if (!rig) return
+    if (!rig || !options.canVerify) return
     setVerified(false)
     const id = generation.current
     const result = await client.calibrate(rig.id, {
       revision: rig.revision,
       holds,
-      checkOnly: rig.ready && holds.length === 1 ? true : undefined,
+      checkOnly: options.checking ? true : undefined,
     })
     if (id !== generation.current) return
     reset()
@@ -126,33 +131,12 @@ export function useRigStream(
     }
   }
   function tap(pixel: SceneHold["pixel"]) {
-    if (!rig || tracking || capturing) return
-    if (
-      holds.some(
-        (h) => Math.hypot(h.pixel[0] - pixel[0], h.pixel[1] - pixel[1]) < 1,
-      )
-    ) {
-      report("Choose a different target.")
+    if (!rig || verified || tracking || capturing) return
+    if (!isValidDepth(depth, options.requireDepth)) {
+      report("Enter a distance between 80 and 10000 mm.")
       return
     }
-    const target: SceneHold = { pixel, frames: [] }
-    if (depth.trim()) {
-      if (
-        rig.mode !== "both" ||
-        !(Number(depth) >= 80 && Number(depth) <= 10000)
-      ) {
-        report("Use axial depth between 80 and 10000 mm.")
-        return
-      }
-      target.depthMm = Number(depth)
-    }
-    if (
-      holds.length &&
-      Boolean(holds[0]?.depthMm) !== Boolean(target.depthMm)
-    ) {
-      report("Enter depth for all targets or leave it blank for all.")
-      return
-    }
+    const target = makeTarget(pixel, depth, options)
     last.current = Date.now()
     report("")
     setVerified(false)
@@ -164,6 +148,11 @@ export function useRigStream(
     tracking,
     capturing,
     holds,
+    options,
+    switchFit: () => {
+      reset()
+      setRefitting(options.checking)
+    },
     depth,
     setDepth,
     stop,

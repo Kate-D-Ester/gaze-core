@@ -10,6 +10,8 @@ export type CvOwnedObject = {
 }
 
 export type PupilDetectionOptions = {
+  /** A locked Scene eye can validate foreshortening against its 3D sphere. */
+  sceneRigLocked?: boolean
   thresholdMode?: "auto" | "manual"
   /** Near-eye IR opt-in; other tracker clients keep the existing recovery behavior. */
   lowLightTracking?: boolean

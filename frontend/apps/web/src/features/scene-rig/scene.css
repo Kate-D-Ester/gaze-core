@@ -181,6 +181,10 @@ body:has(.scene-studio[data-theme="light"]) > .eye-floating-tooltip {
 .scene-studio .pick {
   cursor: crosshair;
 }
+.scene-studio .pick:focus-visible {
+  outline: 2px solid #ffbf75;
+  outline-offset: -2px;
+}
 .scene-studio .rig-feed :is(input, select) {
   min-width: 0;
   flex: 1 1 6.3rem;
@@ -200,6 +204,13 @@ body:has(.scene-studio[data-theme="light"]) > .eye-floating-tooltip {
 }
 .scene-studio .rig-wearer input {
   width: 7.25rem;
+}
+.scene-studio .rig-result {
+  flex-wrap: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.scene-studio .rig-result button {
+  flex-shrink: 0;
 }
 .scene-studio [role="alert"] {
   color: var(--rig-accent);
@@ -263,6 +274,7 @@ body:has(.scene-studio[data-theme="light"]) > .eye-floating-tooltip {
 /* The shared tooltip is portalled to body so the scrolling studio cannot clip it. */
 body:has(.scene-studio) > .eye-floating-tooltip {
   position: fixed;
+  white-space: pre-line;
   z-index: 1500;
   max-width: min(19rem, calc(100vw - 16px));
   padding: 0.75rem 0.9rem;

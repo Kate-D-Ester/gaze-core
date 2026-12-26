@@ -16,7 +16,8 @@ export function useTrackerWorker(
   runtime: TrackerRuntime,
   sourceCanvas: MutableRefObject<HTMLCanvasElement | null>,
   callbacks: UseTrackerWorkerCallbacks,
-  enabled = true
+  enabled = true,
+  sceneRig = false
 ): void {
   const workerInputs = useRef({ runtime, sourceCanvas, callbacks })
   useEffect(() => {
@@ -266,7 +267,7 @@ export function useTrackerWorker(
         data: ctx.getImageData(0, 0, canvas.width, canvas.height).data,
         width: canvas.width,
         height: canvas.height,
-        settings: c.settings,
+        settings: sceneRig ? { ...c.settings, sceneRig } : c.settings,
         id: ++c.sequence,
         timestamp,
         generation: c.generation,
@@ -301,5 +302,5 @@ export function useTrackerWorker(
         URL.revokeObjectURL(c.url)
       }
     }
-  }, [enabled, workerInputs])
+  }, [enabled, sceneRig, workerInputs])
 }

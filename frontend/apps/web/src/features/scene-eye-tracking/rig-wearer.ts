@@ -19,9 +19,12 @@ import {
 } from "./calibration"
 import { angle, projectRigPoint, rigPixelRay, sub } from "./rig-vision-geometry"
 import { fitEyeSweep } from "./rig-eye-distance"
+import { pupilCone } from "./rig-pupil-cone"
 import type { RigLens } from "./rig-vision.types"
 import type {
   HoldResult,
+  SweepCache,
+  MeasuredEyeRay,
   MeasuredGazeModel,
   RigWearerSample,
   RigWearerValidation,
@@ -45,13 +48,26 @@ const MIN_DEPTH_MM = 80
 const MAX_DEPTH_MM = 10000
 const eyes = ["left", "right"] as const
 
+/** One reader per eye and session. A worker message clones the lens and
+ * sweep, so object identity alone cannot identify the same locked eye. */
+export function createEyeRayReader() {
+  const cache: SweepCache = {}
+  return (
+    frame: TrackingFrame,
+    radiusMm: number,
+    lens: RigLens,
+    reflected: boolean
+  ) => measuredEyeRay(frame, radiusMm, lens, reflected, cache)
+}
+
 /** Locate the fitted eye in calibrated camera coordinates and intersect the pupil bearing. */
 export function measuredEyeRay(
   frame: TrackingFrame,
   radiusMm: number,
   lens: RigLens,
-  reflected: boolean
-): Ray3D | null {
+  reflected: boolean,
+  cache?: SweepCache
+): MeasuredEyeRay | null {
   const { model, detection, roi } = frame
   const pupil = detection.ellipse
   if (
@@ -79,13 +95,25 @@ export function measuredEyeRay(
     return null
   }
   let distance: number
+  let sweepError = 0
   if (model.pupilSweep) {
-    const sweep = fitEyeSweep(model.pupilSweep, axis, radiusMm, bearing)
+    const key =
+      cache &&
+      JSON.stringify([model.pupilSweep, axis, radiusMm, lens, reflected])
+    let sweep = cache?.fit
+    if (!cache || cache.key !== key) {
+      sweep = fitEyeSweep(model.pupilSweep, axis, radiusMm, bearing)
+      if (cache) {
+        cache.key = key
+        cache.fit = sweep
+      }
+    }
     if (!sweep) {
       return null
     }
     axis = sweep.axis
     distance = sweep.distance
+    sweepError = sweep.relativeError
   } else {
     // Older locked models have only a projected rim estimate.
     let angularSum = 0
@@ -112,23 +140,66 @@ export function measuredEyeRay(
     axis[2] * distance,
   ]
   const slip = frame.slippage?.offset ?? [0, 0]
-  const pupilRay = bearing(
+  const center: Point = [
     pupil.center[0] + roi.x - slip[0],
-    pupil.center[1] + roi.y - slip[1]
-  )
+    pupil.center[1] + roi.y - slip[1],
+  ]
+  const cone = model.pupilSweep
+    ? pupilCone({ ...pupil, center }, axis, bearing)
+    : null
+  if (model.pupilSweep && !cone) {
+    return null
+  }
+  const pupilRay = cone?.center ?? bearing(...center)
   const hit =
     pupilRay && raySphereIntersection([0, 0, 0], pupilRay, origin, radiusMm)
   const direction = hit && normalize(sub(hit, origin))
-  if (!direction || !pupilRay) {
+  if (!direction || !pupilRay || !hit) {
     return null
   }
   // Grazing intersections amplify small center errors. Require a wider
   // margin from the silhouette when only a partial rim was observed.
   const minimumIncidence = detection.shapeObserved === false ? 0.3 : 0.12
-  if (Math.abs(dot(direction, pupilRay)) < minimumIncidence) {
+  const incidence = Math.abs(dot(direction, pupilRay))
+  if (incidence < minimumIncidence) {
     return null
   }
-  return { origin, direction }
+  // A clipped outline can fit a confident ellipse at the wrong position.
+  // Check its orientation and foreshortening against the locked sphere.
+  if (cone && detection.shapeObserved !== false) {
+    const transverseError =
+      (Math.abs(dot(cone.major, origin)) * cone.sinTilt) / radiusMm
+    const radialError = Math.abs(incidence + dot(cone.normal, pupilRay))
+    // Two estimates of the surface normal should agree to about a
+    // degree. Defocus widens a thin rim first along its minor axis.
+    // Limit relative error to 7% as the minor radius approaches zero.
+    // On small sensors a quarter-pixel of quantization alone can exceed
+    // this fraction. Cap that allowance even on very small pupils.
+    const tolerance = Math.sin(1 / DEG)
+    const quantization = Math.min(0.025, 0.25 / pupil.major)
+    const allowed = Math.max(
+      quantization,
+      Math.min(tolerance, 0.07 * incidence)
+    )
+    if (transverseError > tolerance || radialError > allowed) {
+      return null
+    }
+  }
+  if (!cone) {
+    return { origin, direction }
+  }
+  // Angular sensitivity grows towards the silhouette. Estimate how much
+  // one subpixel outline error and the sweep scatter can perturb a ray.
+  // This is a quality indicator, not a measured gaze accuracy.
+  const range = Math.hypot(...hit)
+  const angularPixel = 1 / (Math.min(lens.fx, lens.fy) * pupil.major)
+  const resolutionDegrees =
+    (DEG * Math.hypot((range * angularPixel) / radiusMm, sweepError)) /
+    incidence
+  if (!Number.isFinite(resolutionDegrees) || resolutionDegrees > 90) {
+    return null
+  }
+  return { origin, direction, resolutionDegrees }
 }
 
 const angles = ([x, y, z]: Vector3): Point => [
