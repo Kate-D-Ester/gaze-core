@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { GlobalRegistrator } from "../../apps/web/node_modules/@happy-dom/global-registrator"
 import { projectedCard } from "./projected-card"
 import * as rig from "../../apps/web/src/features/scene-eye-tracking/rig-vision"
 import {
@@ -17,6 +18,9 @@ import type {
   RigRole,
   RigView,
 } from "../../apps/web/src/features/scene-eye-tracking/rig-vision"
+
+// Exercise both ImageData constructors, including the existing RGBA buffer form.
+if (typeof document === "undefined") GlobalRegistrator.register()
 
 type V = [number, number, number]
 const board: RigBoard = { columns: 7, rows: 5, squareMm: 16 }
@@ -115,121 +119,98 @@ const captures = Array.from({ length: 10 }, (_, i) => ({
 const sceneViews = Array.from({ length: 15 }, (_, i) => snapshot("scene", i))
 
 test("generated ChArUco raster decodes with physical top-left corner IDs, including when rotated", async () => {
-  // Bun has typed arrays and WebAssembly, but no browser ImageData constructor.
-  const original = globalThis.ImageData
-  if (!original)
-    Object.defineProperty(globalThis, "ImageData", {
-      configurable: true,
-      value: class {
-        data: Uint8ClampedArray
-        constructor(
-          public width: number,
-          public height: number
-        ) {
-          this.data = new Uint8ClampedArray(width * height * 4)
-        }
-      },
-    })
-  try {
-    const img = await rig.renderRigBoard(board)
-    const wearer = { columns: 7, rows: 5, squareMm: 16 }
-    const card = await rig.renderRigBoard(wearer)
-    const sq = card.width / wearer.columns
-    const mounted = new ImageData(card.width + 2 * sq, card.height + 2 * sq)
-    mounted.data.fill(255)
-    for (let y = 0; y < card.height; y++) {
-      mounted.data.set(
-        card.data.subarray(y * card.width * 4, (y + 1) * card.width * 4),
-        ((y + sq) * mounted.width + sq) * 4
+  const img = await rig.renderRigBoard(board)
+  const wearer = { columns: 7, rows: 5, squareMm: 16 }
+  const card = await rig.renderRigBoard(wearer)
+  const sq = card.width / wearer.columns
+  const mounted = new ImageData(card.width + 2 * sq, card.height + 2 * sq)
+  mounted.data.fill(255)
+  for (let y = 0; y < card.height; y++) {
+    mounted.data.set(
+      card.data.subarray(y * card.width * 4, (y + 1) * card.width * 4),
+      ((y + sq) * mounted.width + sq) * 4
+    )
+  }
+  for (let dy = -5; dy <= 5; dy++)
+    for (let dx = -5; dx <= 5; dx++) {
+      if (Math.hypot(dx, dy) <= sq / 24)
+        mounted.data.set(
+          [225, 20, 35, 255],
+          ((mounted.height / 2 + dy) * mounted.width + mounted.width / 2 + dx) *
+            4
+        )
+    }
+  const wearerView = await rig.detectRigBoard(mounted, wearer)
+  expect(wearerView.ids.length).toBeGreaterThan(18)
+  const firstCard = { ...board, role: "wearer-first" } as const
+  const firstImage = await rig.renderRigBoard(firstCard)
+  expect((await rig.detectRigBoard(firstImage, firstCard)).ids.length).toBe(24)
+  await expect(
+    rig.detectRigBoard(firstImage, { ...board, role: "wearer-second" })
+  ).rejects.toThrow()
+  const leftBoard = { ...board, role: "left" } as const
+  const left = await rig.renderRigBoard(leftBoard)
+  expect((await rig.detectRigBoard(left, leftBoard)).ids.length).toBe(24)
+  await expect(
+    rig.detectRigBoard(left, { ...board, role: "right" })
+  ).rejects.toThrow()
+  const v = await rig.detectRigBoard(img, board)
+  expect(v.ids.length).toBe(24)
+  const p = v.points[v.ids.indexOf(0)]
+  expect(Math.abs(p[0] - img.width / 7)).toBeLessThan(1)
+  expect(Math.abs(p[1] - img.height / 5)).toBeLessThan(1)
+  const rotated = new ImageData(img.width, img.height)
+  for (let i = 0; i < img.data.length; i += 4)
+    rotated.data.set(img.data.subarray(i, i + 4), img.data.length - i - 4)
+  const r = await rig.detectRigBoard(rotated, board)
+  expect(r.points[r.ids.indexOf(0)][0]).toBeCloseTo(img.width - 1 - p[0], 0)
+  const reflected = new ImageData(img.width, img.height)
+  for (let y = 0; y < img.height; y++)
+    for (let x = 0; x < img.width; x++) {
+      const offset = (y * img.width + x) * 4
+      reflected.data.set(
+        img.data.subarray(offset, offset + 4),
+        (y * img.width + img.width - 1 - x) * 4
       )
     }
-    for (let dy = -5; dy <= 5; dy++)
-      for (let dx = -5; dx <= 5; dx++) {
-        if (Math.hypot(dx, dy) <= sq / 24)
-          mounted.data.set(
-            [225, 20, 35, 255],
-            ((mounted.height / 2 + dy) * mounted.width +
-              mounted.width / 2 +
-              dx) *
-              4
-          )
-      }
-    const wearerView = await rig.detectRigBoard(mounted, wearer)
-    expect(wearerView.ids.length).toBeGreaterThan(18)
-    const firstCard = { ...board, role: "wearer-first" } as const
-    const firstImage = await rig.renderRigBoard(firstCard)
-    expect((await rig.detectRigBoard(firstImage, firstCard)).ids.length).toBe(
-      24
-    )
-    await expect(
-      rig.detectRigBoard(firstImage, { ...board, role: "wearer-second" })
-    ).rejects.toThrow()
-    const leftBoard = { ...board, role: "left" } as const
-    const left = await rig.renderRigBoard(leftBoard)
-    expect((await rig.detectRigBoard(left, leftBoard)).ids.length).toBe(24)
-    await expect(
-      rig.detectRigBoard(left, { ...board, role: "right" })
-    ).rejects.toThrow()
-    const v = await rig.detectRigBoard(img, board)
-    expect(v.ids.length).toBe(24)
-    const p = v.points[v.ids.indexOf(0)]
-    expect(Math.abs(p[0] - img.width / 7)).toBeLessThan(1)
-    expect(Math.abs(p[1] - img.height / 5)).toBeLessThan(1)
-    const rotated = new ImageData(img.width, img.height)
-    for (let i = 0; i < img.data.length; i += 4)
-      rotated.data.set(img.data.subarray(i, i + 4), img.data.length - i - 4)
-    const r = await rig.detectRigBoard(rotated, board)
-    expect(r.points[r.ids.indexOf(0)][0]).toBeCloseTo(img.width - 1 - p[0], 0)
-    const reflected = new ImageData(img.width, img.height)
-    for (let y = 0; y < img.height; y++)
-      for (let x = 0; x < img.width; x++) {
-        const offset = (y * img.width + x) * 4
-        reflected.data.set(
-          img.data.subarray(offset, offset + 4),
-          (y * img.width + img.width - 1 - x) * 4
+  await expect(rig.detectRigBoard(reflected, board)).rejects.toThrow()
+  const screenLens = {
+    ...lens,
+    width: 360,
+    height: 240,
+    fx: 540,
+    fy: 540,
+    cx: 179.5,
+    cy: 119.5,
+    distortion: [0, 0, 0, 0, 0],
+  }
+  for (const stage of ["wearer-first", "wearer-second"] as const) {
+    const display = await renderScreenCard(stage)
+    expect([display.width, display.height]).toEqual([900, 500])
+    const image = new ImageData(screenLens.width, screenLens.height)
+    image.data.fill(255)
+    for (let row = 0; row < 150; row++) {
+      for (let column = 0; column < 270; column++) {
+        const index =
+          4 * (Math.floor(row / 0.3) * display.width + Math.floor(column / 0.3))
+        image.data.set(
+          display.data.subarray(index, index + 4),
+          4 * ((row + 45) * image.width + column + 45)
         )
       }
-    await expect(rig.detectRigBoard(reflected, board)).rejects.toThrow()
-    const screenLens = {
-      ...lens,
-      width: 360,
-      height: 240,
-      fx: 540,
-      fy: 540,
-      cx: 179.5,
-      cy: 119.5,
-      distortion: [0, 0, 0, 0, 0],
     }
-    for (const stage of ["wearer-first", "wearer-second"] as const) {
-      const display = await renderScreenCard(stage)
-      const image = new ImageData(screenLens.width, screenLens.height)
-      image.data.fill(255)
-      for (let row = 0; row < 150; row++) {
-        for (let column = 0; column < 270; column++) {
-          const index =
-            4 *
-            (Math.floor(row / 0.3) * display.width + Math.floor(column / 0.3))
-          image.data.set(
-            display.data.subarray(index, index + 4),
-            4 * ((row + 45) * image.width + column + 45)
-          )
-        }
-      }
-      const observed = await locateScreenDot(image, screenLens, stage, 270)
-      const expected = stage === "wearer-first" ? [0, 0, 540] : [120, -60, 540]
-      expect(
-        Math.hypot(...observed.map((value, index) => value - expected[index]))
-      ).toBeLessThan(3)
-      const other = stage === "wearer-first" ? "wearer-second" : "wearer-first"
-      await expect(locateScreenDot(image, screenLens, other)).rejects.toThrow(
-        /red dot/
-      )
-      await expect(
-        locateScreenDot(image, { ...screenLens, fx: 1200, fy: 1200 }, stage)
-      ).rejects.toThrow(/closer/)
-    }
-  } finally {
-    if (!original) Reflect.deleteProperty(globalThis, "ImageData")
+    const observed = await locateScreenDot(image, screenLens, stage, 270)
+    const expected = stage === "wearer-first" ? [0, 0, 540] : [120, -60, 540]
+    expect(
+      Math.hypot(...observed.map((value, index) => value - expected[index]))
+    ).toBeLessThan(3)
+    const other = stage === "wearer-first" ? "wearer-second" : "wearer-first"
+    await expect(locateScreenDot(image, screenLens, other)).rejects.toThrow(
+      /red dot/
+    )
+    await expect(
+      locateScreenDot(image, { ...screenLens, fx: 1200, fy: 1200 }, stage)
+    ).rejects.toThrow(/closer/)
   }
 })
 test("scene optics require edge coverage and hold out an off-center view", async () => {

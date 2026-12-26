@@ -294,88 +294,64 @@ test("the wire fixture uses the ESP housing edge and computes upright cards alon
 })
 
 test("automatic capture accepts distinct stationary real checkerboards, rejects repeated views and cancels an obsolete fit", async () => {
-  const native = globalThis.ImageData
-  if (!native) {
-    Object.defineProperty(globalThis, "ImageData", {
-      configurable: true,
-      value: class {
-        data: Uint8ClampedArray
-        constructor(
-          public width: number,
-          public height: number
-        ) {
-          this.data = new Uint8ClampedArray(width * height * 4)
-        }
-      },
+  const board: RigBoard = { role: "left", rows: 5, columns: 7, squareMm: 2 }
+  const raster = await renderRigBoard(board)
+  function shifted(offset: number) {
+    const img = new ImageData(raster.width + 240, raster.height + 100)
+    img.data.fill(255)
+    for (let y = 0; y < raster.height; y++) {
+      img.data.set(
+        raster.data.subarray(y * raster.width * 4, (y + 1) * raster.width * 4),
+        ((y + 50) * img.width + offset) * 4
+      )
+    }
+    return img
+  }
+  let frame = shifted(20)
+  let signal: AbortSignal | undefined
+  let finish: (() => void) | undefined
+  const fit = async (_: unknown, s: AbortSignal) => {
+    signal = s
+    await new Promise<void>((resolve) => {
+      finish = resolve
     })
   }
-  try {
-    const board: RigBoard = { role: "left", rows: 5, columns: 7, squareMm: 2 }
-    const raster = await renderRigBoard(board)
-    function shifted(offset: number) {
-      const img = new ImageData(raster.width + 240, raster.height + 100)
-      img.data.fill(255)
-      for (let y = 0; y < raster.height; y++) {
-        img.data.set(
-          raster.data.subarray(
-            y * raster.width * 4,
-            (y + 1) * raster.width * 4
-          ),
-          ((y + 50) * img.width + offset) * 4
-        )
-      }
-      return img
-    }
-    let frame = shifted(20)
-    let signal: AbortSignal | undefined
-    let finish: (() => void) | undefined
-    const fit = async (_: unknown, s: AbortSignal) => {
-      signal = s
-      await new Promise<void>((resolve) => {
-        finish = resolve
+  const props = {
+    roles: ["left"] as const,
+    boards: { left: board, right: board, scene: board },
+    getImages: (roles: readonly string[]) =>
+      roles?.join(",") === "left" ? { left: frame } : null,
+    minimum: 3,
+    onFit: fit,
+  }
+  await act(async () => root.render(createElement(RigSetupCapture, props)))
+  const button = (name: string) =>
+    [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes(name)
+    )!
+  async function waitFor(text: string) {
+    const until = performance.now() + 3500
+    while (!host.textContent?.includes(text) && performance.now() < until) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 80))
       })
     }
-    const props = {
-      roles: ["left"] as const,
-      boards: { left: board, right: board, scene: board },
-      getImages: (roles: readonly string[]) =>
-        roles?.join(",") === "left" ? { left: frame } : null,
-      minimum: 3,
-      onFit: fit,
-    }
-    await act(async () => root.render(createElement(RigSetupCapture, props)))
-    const button = (name: string) =>
-      [...host.querySelectorAll("button")].find((b) =>
-        b.textContent?.includes(name)
-      )!
-    async function waitFor(text: string) {
-      const until = performance.now() + 3500
-      while (!host.textContent?.includes(text) && performance.now() < until) {
-        await act(async () => {
-          await new Promise((r) => setTimeout(r, 80))
-        })
-      }
-      expect(host.textContent).toContain(text)
-    }
-    await waitFor("Board detected")
-    await act(async () => button("Start automatic capture").click())
-    await waitFor("1 / 3")
-    await waitFor("Pose already captured")
-    frame = shifted(100)
-    await waitFor("2 / 3")
-    frame = shifted(190)
-    await waitFor("3 / 3")
-    await act(async () => button("Check fit").click())
-    await act(async () =>
-      root.render(createElement(RigSetupCapture, { ...props, disabled: true }))
-    )
-    expect(signal?.aborted).toBe(true)
-    await act(async () => finish?.())
-  } finally {
-    if (!native) {
-      Reflect.deleteProperty(globalThis, "ImageData")
-    }
+    expect(host.textContent).toContain(text)
   }
+  await waitFor("Board detected")
+  await act(async () => button("Start automatic capture").click())
+  await waitFor("1 / 3")
+  await waitFor("Pose already captured")
+  frame = shifted(100)
+  await waitFor("2 / 3")
+  frame = shifted(190)
+  await waitFor("3 / 3")
+  await act(async () => button("Check fit").click())
+  await act(async () =>
+    root.render(createElement(RigSetupCapture, { ...props, disabled: true }))
+  )
+  expect(signal?.aborted).toBe(true)
+  await act(async () => finish?.())
 }, 16000)
 
 test("the alignment stage waits for the missing role instead of processing a partial triplet", async () => {
