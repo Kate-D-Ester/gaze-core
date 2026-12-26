@@ -1,7 +1,11 @@
+import { prepareRigAssembly } from "./rig-assembly/build"
 import { cp, mkdir } from "node:fs/promises"
+import { prepareCalibrationCards } from "./prepare-calibration-cards"
 import path from "node:path"
 import { prepareNativeGazeRuntime } from "../../../research/gaze-3d/prepare-runtime"
 const root = path.resolve(import.meta.dir, "..")
+await prepareCalibrationCards(path.join(root, "public/calibration"))
+await prepareRigAssembly(path.join(root, "public/calibration"))
 const destination = path.join(root, "public/vision-runtime")
 const packageRoot = path.dirname(
   require.resolve("@mediapipe/tasks-vision/package.json")

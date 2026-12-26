@@ -17,6 +17,8 @@ export type Intrinsics = { fx: number; fy: number; cx: number; cy: number }
 export type Sphere = { center: Vector3; radius: number }
 export type Gaze = { origin: Vector3; direction: Vector3; pupil: Vector3 }
 export type EyeModel = {
+  /** Full-frame pupil ellipses sampled across the fitted eye movement. */
+  pupilSweep?: Ellipse[]
   center: Point
   radius: number
   residual: number

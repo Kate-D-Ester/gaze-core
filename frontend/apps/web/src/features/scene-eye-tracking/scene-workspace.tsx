@@ -1,4 +1,14 @@
-import { CircleDot, Clock3, Eye, Hand, Monitor, Wifi } from "lucide-react"
+import {
+  Box,
+  Download,
+  X,
+  CircleDot,
+  Clock3,
+  Eye,
+  Hand,
+  Monitor,
+  Wifi,
+} from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import type { GazeBubbleOverlaySnapshot } from "../gaze-bubble/gaze-bubble-overlay.types"
@@ -6,7 +16,14 @@ import { CameraTransformControls } from "../eye-tracking/components/camera-trans
 import { CameraResolutionControls } from "../eye-tracking/components/camera-source-type"
 import { SetupStepPanel } from "../eye-tracking/components/setup-step-panel"
 import { NETWORK_CONNECTION_LABELS } from "../eye-tracking/network-camera"
-import { EyeButtonStyles, EyeFieldStyles } from "../tracking-ui/control-styles"
+import {
+  EyeButtonStyles,
+  EyeFieldStyles,
+  WorkspaceToolStyles,
+  TrackingDialogStyles,
+  TrackingDialogHeaderStyles,
+  TrackingDialogBodyStyles,
+} from "../tracking-ui/control-styles"
 import {
   SceneDelaySettingsStyles,
   SceneMainPreviewStyles,
@@ -21,6 +38,15 @@ import { CalibrationEyePreview } from "./calibration-eye-preview"
 import { CalibrationProfileControls } from "./calibration-profile-controls"
 import { sceneEyeEvidence } from "./eye-evidence"
 import { matchScreenGaze, MIN_SCREEN_MARKERS } from "./marker-detector"
+import { RigSetup } from "./rig-setup"
+import { RigWearer, WearerCardKit } from "./rig-wearer-controls"
+import {
+  measuredEyeEvidence,
+  rigCameraModes,
+  readRigImages,
+  readWearerSnapshot,
+} from "./rig-camera-input"
+import type { MeasuredRigProfile } from "./rig-profile"
 import type { ScreenSurfaceLayout } from "./marker-detector.types"
 import { RecordingControls } from "./recording-controls"
 import {
@@ -42,15 +68,21 @@ import {
   ScreenGazeDisplay,
 } from "./screen-calibration-marker"
 import { useCameraIdentity } from "../tracking-calibration/use-camera-identity"
+import type { SceneProfileRig } from "./calibration-profiles.types"
 import { useCalibrationProfiles } from "./use-calibration-profiles"
 import { useHandTracker } from "./use-hand-tracker"
+import { useWearerMemory } from "./use-wearer-memory"
 import { useMarkerTracker } from "./use-marker-tracker"
 import { useSceneCamera } from "./use-scene-camera"
 import {
   captureSceneProfileRig,
   restoreSceneProfileRig,
 } from "./scene-profile-rig"
-import { stableSceneSetupKey, useSceneSession } from "./use-scene-session"
+import {
+  stableSceneCameraKey,
+  stableSceneSetupKey,
+  useSceneSession,
+} from "./use-scene-session"
 export type { SceneStatus } from "./scene-workspace.types"
 const NAMES = ["Scene camera", "Calibration", "Live scene gaze"]
 export function SceneWorkspace({
@@ -61,9 +93,18 @@ export function SceneWorkspace({
   onStatus,
   eyeRevision,
   startupProfiles,
+  sceneActions,
+  onEnableRigCameras,
+  onFitWearer,
   availableSecondTracker,
   onRestoreCameraCount,
 }: SceneWorkspaceProps) {
+  const [selectedRig, setSelectedRig] = useState<MeasuredRigProfile | null>(
+    null
+  )
+  const [benchOpen, setBenchOpen] = useState(false)
+  const benchDialog = useRef<HTMLDialogElement | null>(null)
+  const [benchVisited, setBenchVisited] = useState(false)
   const [correctionRequest, setCorrectionRequest] = useState(0)
   const requestCorrection = () => setCorrectionRequest((value) => value + 1)
   const [recording, setRecording] = useState(false)
@@ -77,7 +118,7 @@ export function SceneWorkspace({
   const gazePreview = useRef<GazeBubbleOverlaySnapshot | null>(null)
   const [eyeClock, setEyeClock] = useState(0)
   useEffect(() => {
-    if (step < 0) {
+    if (step < -1) {
       return
     }
     const tick = () => setEyeClock(performance.now())
@@ -135,11 +176,85 @@ export function SceneWorkspace({
     combinedKey =
       setupKey && secondKey ? JSON.stringify([setupKey, secondKey]) : null
   }
-  const identity = JSON.stringify([eyeRevision, combinedKey])
+  const cameraTriple =
+    secondTracker &&
+    tracker.connection === "live" &&
+    secondTracker.connection === "live" &&
+    scene.connection === "live" &&
+    scene.frame &&
+    tracker.source &&
+    secondTracker.source &&
+    scene.source
+      ? JSON.stringify([
+          ...[tracker, secondTracker].map((eye) => [
+            stableSceneCameraKey(eye.source, eye.dimensions),
+            eye.dimensions,
+            eye.transform,
+          ]),
+          [
+            stableSceneCameraKey(scene.source, scene.frame),
+            scene.frame.width,
+            scene.frame.height,
+            scene.transform,
+          ],
+        ])
+      : ""
+  const cameraKey = useCameraIdentity(cameraTriple)
+  const rig =
+    selectedRig && selectedRig.cameraKey === cameraKey ? selectedRig : null
+  if (selectedRig && selectedRig.cameraKey !== cameraKey) {
+    setSelectedRig(null)
+  }
+  const identity = JSON.stringify([eyeRevision, combinedKey, rig?.id ?? null])
   const fingerprint = useCameraIdentity(combinedKey ?? "")
-  const state = useSceneSession(tracker, scene.camera, identity, secondTracker)
+  const state = useSceneSession(
+    tracker,
+    scene.camera,
+    identity,
+    secondTracker,
+    rig
+  )
   const modelsLocked =
     tracker.settings.locked && (!secondTracker || secondTracker.settings.locked)
+  const setupBusy =
+    recording ||
+    !!state.capture ||
+    tracker.busy ||
+    !!secondTracker?.busy ||
+    scene.busy
+  const captureSetup = () =>
+    captureSceneProfileRig(
+      tracker,
+      model,
+      scene.camera,
+      secondTracker,
+      secondModel
+    )
+  async function restoreSetup(setup: SceneProfileRig) {
+    const right = setup.secondEye
+      ? (secondTracker ?? availableSecondTracker)
+      : secondTracker
+    await restoreSceneProfileRig(setup, tracker, scene.camera, right)
+    onRestoreCameraCount?.(!!setup.secondEye)
+  }
+  const [remember, setRemember] = useState(false)
+  const memory = useWearerMemory({
+    cameraKey,
+    rig,
+    session: state.session,
+    ready:
+      modelsLocked &&
+      !!currentSetupKey &&
+      !!currentSecondKey &&
+      !!tracker.frame?.model?.ready &&
+      !!secondTracker?.frame?.model?.ready &&
+      !!state.binocular,
+    disabled: setupBusy,
+    capture: captureSetup,
+    onSelect: setSelectedRig,
+    onLive: () => onStepChange(2),
+    restore: restoreSetup,
+  })
   const profiles = useCalibrationProfiles({
     session: state.session,
     state,
@@ -159,12 +274,7 @@ export function SceneWorkspace({
       !!tracker.frame?.model?.ready &&
       (!secondTracker || !!secondTracker.frame?.model?.ready) &&
       !!fingerprint,
-    disabled:
-      recording ||
-      !!state.capture ||
-      tracker.busy ||
-      !!secondTracker?.busy ||
-      scene.busy,
+    disabled: setupBusy || !!memory.pending || !!rig,
     onLoaded: (needsAccuracyCheck, rig) => {
       if (rig) {
         setSceneFov(rig.horizontalFov?.toString() ?? "")
@@ -172,41 +282,31 @@ export function SceneWorkspace({
       onStepChange(needsAccuracyCheck ? 1 : 2)
     },
     captureRig: async () => {
-      const rig = await captureSceneProfileRig(
-        tracker,
-        model,
-        scene.camera,
-        secondTracker,
-        secondModel
-      )
+      const rig = await captureSetup()
       const degrees = Number(sceneFov)
       return rig && degrees > 5 && degrees < 150
         ? { ...rig, horizontalFov: degrees }
         : rig
     },
-    restoreRig: async (rig) => {
-      const right = rig.secondEye
-        ? (secondTracker ?? availableSecondTracker)
-        : secondTracker
-      await restoreSceneProfileRig(rig, tracker, scene.camera, right)
-      onRestoreCameraCount?.(!!rig.secondEye)
-    },
+    restoreRig: restoreSetup,
   })
+  const wearerCheck =
+    state.measuredWearer &&
+    state.validation &&
+    "depthRelativeRms" in state.validation
+      ? state.validation
+      : null
+  const mapping = state.measuredWearer ?? state.calibration
   const isMarker = state.method === "marker"
   const canOpenScreen =
-    step === 2 &&
-    scene.connection === "live" &&
-    !!state.calibration &&
-    !state.capture
+    step === 2 && scene.connection === "live" && !!mapping && !state.capture
   const screenTracking = canOpenScreen && screenOpen
   const verified = hasCurrentAccuracyCheck(state)
-  const hands = useHandTracker(
-    scene.camera,
-    step >= 0 && !!scene.source && !isMarker
-  )
+  const manualCalibration = !benchOpen && !rig && step >= 0 && !!scene.source
+  const hands = useHandTracker(scene.camera, manualCalibration && !isMarker)
   const markers = useMarkerTracker(
     scene.camera,
-    screenTracking || (step >= 0 && !!scene.source && isMarker && !screenOpen),
+    screenTracking || (manualCalibration && isMarker && !screenOpen),
     screenTracking ? "screen" : "calibration"
   )
   const screenGaze = useMemo(
@@ -234,7 +334,7 @@ export function SceneWorkspace({
   let screenStatus = `${markerStatus}. Show at least three clear markers to start tracking.`
   if (markers.error) {
     screenStatus = markers.error
-  } else if (!state.calibration) {
+  } else if (!mapping) {
     screenStatus = "Go back to complete scene calibration."
   } else if (scene.connection !== "live") {
     screenStatus = "Waiting for the scene camera"
@@ -270,35 +370,156 @@ export function SceneWorkspace({
   }, [hands.hand, isMarker, markers.marker, state.session])
   const calibrated = canUseSceneCalibration(state)
   const eyeGeometry = verified ? state.calibration?.geometry : undefined
+  const measuredEyesReady =
+    !!rig &&
+    !!secondTracker &&
+    step === -1 &&
+    measuredEyeEvidence(
+      tracker,
+      rig.lenses.left,
+      Math.max(eyeClock, tracker.latest.current?.timestamp ?? 0),
+      true
+    ).ready &&
+    measuredEyeEvidence(
+      secondTracker,
+      rig.lenses.right,
+      Math.max(eyeClock, secondTracker.latest.current?.timestamp ?? 0),
+      true
+    ).ready
   useEffect(() => {
     onStatus({
       connected: !!scene.source,
       calibrated,
+      measuredRig: !!rig,
+      measuredEyesReady,
       deviceId: scene.source?.deviceId,
       url: scene.source?.url,
       recording,
       eyeGeometry,
     })
-  }, [onStatus, recording, scene.source, calibrated, eyeGeometry])
+  }, [
+    onStatus,
+    recording,
+    scene.source,
+    calibrated,
+    eyeGeometry,
+    rig,
+    measuredEyesReady,
+  ])
   const canCapture =
     !!scene.source &&
     scene.connection === "live" &&
     modelsLocked &&
     referenceTracker.status === "ready"
   const active = Math.max(0, step)
-  const showEye = step >= 0 && (active === 1 || !!state.capture)
-  const eyeEvidence = sceneEyeEvidence(
-    tracker.frame,
-    tracker.settings.locked,
-    Math.max(eyeClock, tracker.frame?.timestamp ?? 0)
+  const live = active === 2 && !state.capture
+  const measurement = state.measurement
+  const maxAge = MAX_FRAME_AGE_MS + Math.abs(state.delayMs)
+  const livePoint =
+    scene.connection === "live" &&
+    (measurement?.valid || measurement?.preview) &&
+    measurement.eyeTimestamp !== null &&
+    eyeClock - measurement.eyeTimestamp <= maxAge &&
+    measurement.sceneTimestamp !== null &&
+    eyeClock - measurement.sceneTimestamp <= maxAge
+      ? measurement.position
+      : null
+  let signal = "Waiting for gaze"
+  if (livePoint) {
+    signal = `X ${(livePoint[0] * 100).toFixed(1)}%   Y ${(livePoint[1] * 100).toFixed(1)}%`
+  }
+  const checked = verified && !measurement?.preview
+  let checkLabel = "Accuracy not verified"
+  if (checked && state.validation) {
+    checkLabel = `Check · ${state.validation.pixelRms.toFixed(1)} px RMS`
+  } else if (measurement?.estimated) {
+    checkLabel = "Estimate · not verified"
+  }
+  const cameraSettings = (
+    <>
+      {!rig && active >= 1 && !state.capture && (
+        <details className="mt-3 text-xs">
+          <summary className="cursor-pointer text-neutral-400">
+            Camera field of view (optional)
+          </summary>
+          <label className={`eye-field ${EyeFieldStyles}`}>
+            Scene camera horizontal field of view (degrees)
+            <input
+              type="number"
+              min={secondTracker ? 6 : 1}
+              max={secondTracker ? 149 : 179}
+              step="any"
+              value={sceneFov}
+              disabled={recording}
+              onChange={(event) => {
+                const value = event.target.value
+                setSceneFov(value)
+                const degrees = Number(value)
+                state.session.setHorizontalFov(
+                  value &&
+                    degrees > (secondTracker ? 5 : 0) &&
+                    degrees < (secondTracker ? 150 : 180)
+                    ? degrees
+                    : undefined
+                )
+              }}
+            />
+          </label>
+          <small>
+            Enter this before the accuracy check to report error in degrees. Use
+            the horizontal field of view of the oriented camera image. Angular
+            error is an estimate and does not correct lens distortion.
+          </small>
+        </details>
+      )}
+      {!rig && active >= 1 && (
+        <details className={`scene-delay-settings ${SceneDelaySettingsStyles}`}>
+          <summary title="Adjust timing if the network scene stream arrives later than the eye stream">
+            <Clock3 size={14} aria-hidden="true" /> Timing
+          </summary>
+          <label className={`eye-field ${EyeFieldStyles}`}>
+            Delay · ms
+            <input
+              type="number"
+              aria-label="Scene arrival delay relative to eye (ms)"
+              title="Positive when the scene stream arrives later than the eye stream. Changes require recalibration."
+              min={-500}
+              max={500}
+              step={10}
+              disabled={recording || !!state.capture}
+              value={state.delayMs}
+              onChange={(e) => state.session.setDelay(Number(e.target.value))}
+            />
+          </label>
+        </details>
+      )}
+    </>
   )
+  const showEye = step >= 0 && (active === 1 || !!state.capture)
+  const eyeEvidence = rig
+    ? measuredEyeEvidence(
+        tracker,
+        rig.lenses.left,
+        Math.max(eyeClock, tracker.frame?.timestamp ?? 0)
+      )
+    : sceneEyeEvidence(
+        tracker.frame,
+        tracker.settings.locked,
+        Math.max(eyeClock, tracker.frame?.timestamp ?? 0)
+      )
   const secondEyeEvidence =
     secondTracker &&
-    sceneEyeEvidence(
-      secondTracker.frame,
-      secondTracker.settings.locked,
-      Math.max(eyeClock, secondTracker.frame?.timestamp ?? 0)
-    )
+    (rig
+      ? measuredEyeEvidence(
+          secondTracker,
+          rig.lenses.right,
+          Math.max(eyeClock, secondTracker.frame?.timestamp ?? 0)
+        )
+      : sceneEyeEvidence(
+          secondTracker.frame,
+          secondTracker.settings.locked,
+          Math.max(eyeClock, secondTracker.frame?.timestamp ?? 0)
+        ))
   let eyeCaptureHint: string | undefined
   if (!eyeEvidence.ready) {
     eyeCaptureHint = secondEyeEvidence
@@ -369,7 +590,9 @@ export function SceneWorkspace({
     secondTracker
       ? "Connect the outward scene camera. Keep it and both eye cameras fixed on the headset."
       : "Choose USB or an MJPEG / video stream URL. Mount both cameras together and keep them fixed relative to your eye.",
-    calibrationDescription,
+    rig
+      ? "Keep both eyes visible. The first dot aligns gaze. The second only checks it."
+      : calibrationDescription,
     "Map gaze to camera-image coordinates and check its accuracy.",
   ][active]
   const targetReady = isMarker
@@ -385,13 +608,280 @@ export function SceneWorkspace({
   if (state.depthSweep) {
     previewTarget = null
   }
+  const sourceControls = (bench: boolean) => (
+    <SceneSourceControls
+      camera={scene.camera}
+      state={scene}
+      eyeDeviceId={
+        secondTracker
+          ? [
+              tracker.source?.deviceId ?? "",
+              secondTracker.source?.deviceId ?? "",
+            ]
+          : tracker.source?.deviceId
+      }
+      eyeUrls={
+        secondTracker
+          ? [tracker.source?.url ?? "", secondTracker.source?.url ?? ""].filter(
+              Boolean
+            )
+          : undefined
+      }
+      onConnected={() => {
+        if (!bench) {
+          onStepChange(1)
+        }
+      }}
+      active={!bench && step === 0 && modelsLocked}
+    />
+  )
+  const resolutionControls = (
+    <CameraResolutionControls
+      label="Scene camera"
+      track={scene.cameraTrack}
+      dimensions={scene.source?.captureSize}
+      network={scene.source?.kind === "network"}
+      disabled={recording || scene.busy || !!state.capture}
+      onApplied={() => {
+        state.session.invalidate()
+        if (step > 0) {
+          onStepChange(1)
+          benchDialog.current?.close()
+        }
+      }}
+    />
+  )
+  const hardwareStation = (
+    <>
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        className={WorkspaceToolStyles}
+        onClick={() => {
+          setBenchVisited(true)
+          setBenchOpen(true)
+          benchDialog.current?.showModal()
+        }}
+      >
+        <Box size={16} aria-hidden="true" />
+        Rig setup
+      </button>
+      <dialog
+        ref={benchDialog}
+        aria-label="Hardware rig setup and printable cards"
+        onClose={() => setBenchOpen(false)}
+        className={`rig-station ${TrackingDialogStyles} sm:max-w-3xl`}
+      >
+        <div className={TrackingDialogHeaderStyles}>
+          <div>
+            <h2>One-time rig setup</h2>
+            <p className="mt-1 text-xs text-[var(--dim)]">
+              {rig
+                ? `Selected rig: ${rig.name}`
+                : "Measure the headset and save each eye-camera mount setting."}
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Close hardware rig setup"
+            className="grid size-10 shrink-0 place-items-center rounded-md border border-[var(--border)] hover:bg-[var(--muted)]"
+            onClick={() => benchDialog.current?.close()}
+          >
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+        {benchVisited && (
+          <div className={`${TrackingDialogBodyStyles} grid gap-4 text-sm`}>
+            {!secondTracker && (
+              <section className="rig-intro grid gap-2 rounded-lg border border-[var(--border)] p-4">
+                <h3 className="font-semibold">Enable both eye cameras</h3>
+                <p className="text-xs text-[var(--dim)]">
+                  The measured rig uses two inward-facing eye cameras and one
+                  outward-facing scene camera. You can prepare the cards before
+                  connecting any cameras.
+                </p>
+                <button
+                  type="button"
+                  className={`eye-button ${EyeButtonStyles} primary w-fit`}
+                  disabled={!onEnableRigCameras || recording || !!state.capture}
+                  onClick={() => onEnableRigCameras?.()}
+                >
+                  Enable two eye cameras
+                </button>
+              </section>
+            )}
+            {secondTracker && (!tracker.source || !secondTracker.source) && (
+              <button
+                type="button"
+                className={`${WorkspaceToolStyles} w-fit`}
+                onClick={() => {
+                  benchDialog.current?.close()
+                  onStepChange(-3)
+                }}
+              >
+                Go to eye camera connections
+              </button>
+            )}
+            {secondTracker && (step < 0 || !scene.source) && (
+              <details
+                open={
+                  !scene.source && !!tracker.source && !!secondTracker.source
+                }
+              >
+                <summary className="cursor-pointer font-medium">
+                  Connect the scene camera
+                </summary>
+                <p className="my-2">
+                  Connect the left and right eye cameras on the Camera step.
+                  Then connect the outward-facing ESP here. Keep the glasses on
+                  a stand for rig measurement.
+                </p>
+                {sourceControls(true)}
+                {resolutionControls}
+              </details>
+            )}
+            <RigSetup
+              cameraKey={cameraKey || null}
+              cameraModes={rigCameraModes(tracker, secondTracker, scene.camera)}
+              getImages={(roles) =>
+                readRigImages(tracker, secondTracker, scene.camera, roles)
+              }
+              onSelect={(chosen) => {
+                if (!benchOpen) {
+                  return
+                }
+                setSelectedRig(chosen)
+                if (chosen) {
+                  benchDialog.current?.close()
+                  onFitWearer?.()
+                }
+              }}
+              disabled={!benchOpen || recording || !!state.capture}
+            />
+            <details>
+              <summary className="cursor-pointer font-medium">
+                Printable targets
+              </summary>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <a
+                  href="/calibration/gazecore-compact-fixture-cards.pdf"
+                  download
+                  className={WorkspaceToolStyles}
+                >
+                  <Download size={16} aria-hidden="true" /> Print compact
+                  Y-fixture cards
+                </a>
+                <a
+                  href="/calibration/gazecore-calibration-cards.pdf"
+                  download
+                  className={WorkspaceToolStyles}
+                >
+                  Full-size card kit
+                </a>
+                <a
+                  href="/calibration/gazecore-wide-camera-targets.pdf"
+                  download
+                  className={WorkspaceToolStyles}
+                >
+                  Wide-camera targets
+                </a>
+              </div>
+              <p className="mt-2 text-xs text-[var(--dim)]">
+                Cut one left eye, one right eye and one ESP card from the
+                compact sheet. Use larger targets at longer distances.
+              </p>
+            </details>
+            <WearerCardKit />
+          </div>
+        )}
+      </dialog>
+    </>
+  )
+  const nicknameField = (
+    <label className={`eye-field ${EyeFieldStyles}`}>
+      Nickname (optional)
+      <input
+        maxLength={40}
+        value={memory.nickname}
+        placeholder="Number automatically"
+        onChange={(event) => memory.setNickname(event.target.value)}
+      />
+    </label>
+  )
   const startupProfilePicker =
-    startupProfiles && profiles.startup.profiles.length > 0
+    startupProfiles && (profiles.startup.profiles.length > 0 || memory.saved)
       ? createPortal(
-          <CalibrationProfileControls
-            controller={profiles.startup}
-            restoreSetupOnly
-          />,
+          <>
+            {memory.saved && (
+              <section
+                className="mb-4 grid gap-2 text-sm"
+                aria-label="Saved glasses"
+              >
+                {memory.wearers.length > 1 ? (
+                  <label className={`eye-field ${EyeFieldStyles}`}>
+                    Saved wearer
+                    <select
+                      disabled={setupBusy || !!memory.pending || memory.saving}
+                      value={memory.saved.name}
+                      onChange={(event) => memory.select(event.target.value)}
+                    >
+                      {memory.wearers.map(({ name, rig }) => (
+                        <option key={name} value={name}>
+                          {name} · {rig.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <strong>
+                    {memory.saved.name} · {memory.saved.rig.name}
+                  </strong>
+                )}
+                <p className="text-xs">
+                  Same wearer and mount marks? Left:{" "}
+                  {memory.saved.rig.mounts.left} · Right:{" "}
+                  {memory.saved.rig.mounts.right}
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={setupBusy || !!memory.pending || memory.saving}
+                    className={`eye-button ${EyeButtonStyles} primary`}
+                    onClick={() => void memory.resume()}
+                  >
+                    Use saved fit
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!!memory.pending || setupBusy || memory.saving}
+                    className="text-xs underline"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Forget ${memory.saved?.name} on this device?`
+                        )
+                      ) {
+                        memory.forget()
+                      }
+                    }}
+                  >
+                    Forget wearer
+                  </button>
+                </div>
+                {memory.message && (
+                  <p role="status" className="text-xs">
+                    {memory.message}
+                  </p>
+                )}
+              </section>
+            )}
+            {!!profiles.startup.profiles.length && !rig && (
+              <CalibrationProfileControls
+                controller={profiles.startup}
+                restoreSetupOnly
+              />
+            )}
+          </>,
           startupProfiles
         )
       : null
@@ -399,6 +889,7 @@ export function SceneWorkspace({
     <section
       className={[
         `scene-workspace ${SceneWorkspaceStyles}`,
+        live && "scene-results",
         showEye && "with-eye-preview",
         showEye && isMarker && "with-screen-marker",
       ]
@@ -408,6 +899,7 @@ export function SceneWorkspace({
       aria-label="Scene camera workspace"
     >
       {startupProfilePicker}
+      {sceneActions && createPortal(hardwareStation, sceneActions)}
       {screenOpen && step === 2 && (
         <ScreenGazeDisplay
           layout={screenLayout}
@@ -434,32 +926,40 @@ export function SceneWorkspace({
                   : `status-light ${StatusLightStyles}`
               }
             />
-            <span>Scene camera</span>
+            <span>{live ? "Live gaze" : "Scene camera"}</span>
           </div>
-          <CameraTransformControls
-            label="Scene camera"
-            value={scene.transform}
-            disabled={recording}
-            onChange={(next) => {
-              if (
-                next.rotation === scene.transform.rotation &&
-                next.mirrorX === scene.transform.mirrorX &&
-                next.mirrorY === scene.transform.mirrorY
-              ) {
-                return
-              }
-              if (state.capture) {
-                state.session.cancelCapture()
-              }
-              scene.camera.setTransform(next)
-              if (active >= 1) {
-                setOrientationNotice(
-                  "Scene camera orientation changed. Start calibration again."
-                )
-                onStepChange(1)
-              }
-            }}
-          />
+          {live && recording && (
+            <span role="status" className="recording-indicator">
+              Recording session
+            </span>
+          )}
+          {live && <span className="scene-signal">{signal}</span>}
+          {!live && (
+            <CameraTransformControls
+              label="Scene camera"
+              value={scene.transform}
+              disabled={recording}
+              onChange={(next) => {
+                if (
+                  next.rotation === scene.transform.rotation &&
+                  next.mirrorX === scene.transform.mirrorX &&
+                  next.mirrorY === scene.transform.mirrorY
+                ) {
+                  return
+                }
+                if (state.capture) {
+                  state.session.cancelCapture()
+                }
+                scene.camera.setTransform(next)
+                if (active >= 1) {
+                  setOrientationNotice(
+                    "Scene camera orientation changed. Start calibration again."
+                  )
+                  onStepChange(1)
+                }
+              }}
+            />
+          )}
         </div>
         <ScenePreview
           canvasRef={scenePreview}
@@ -481,7 +981,7 @@ export function SceneWorkspace({
               ? (state.validation?.pixelRms ?? null)
               : null,
             verified,
-            resetKey: state.calibration,
+            resetKey: mapping,
             correction:
               state.calibration && !state.capture && !recording
                 ? {
@@ -501,6 +1001,11 @@ export function SceneWorkspace({
           connection={scene.connection}
         />
         <div className={`scene-status-strip ${SceneStatusStripStyles}`}>
+          {live && (
+            <strong className="scene-verification" data-checked={checked}>
+              {checkLabel}
+            </strong>
+          )}
           <span
             title={NETWORK_CONNECTION_LABELS[scene.connection]}
             aria-label={NETWORK_CONNECTION_LABELS[scene.connection]}
@@ -531,6 +1036,7 @@ export function SceneWorkspace({
             ]
               .filter(Boolean)
               .join(" ")}
+            hidden={!!rig}
             title={targetDetails}
             aria-label={targetDetails}
           >
@@ -558,99 +1064,95 @@ export function SceneWorkspace({
         </div>
       )}
       <SetupStepPanel
-        stepName={NAMES[active]}
+        stepName={rig && active === 1 ? "Align gaze" : NAMES[active]}
         description={description}
-        error={scene.error || referenceTracker.error}
+        error={scene.error || (!rig && referenceTracker.error) || ""}
         message={
-          state.validation && !state.validation.passed
+          (state.validation && !state.validation.passed) ||
+          (live &&
+            state.notice === "One-point estimate · accuracy not measured.")
             ? ""
             : state.notice ||
               (!state.capture && !state.calibration ? orientationNotice : "")
         }
         stage={
-          isMarker && showEye ? (
+          !rig && isMarker && showEye ? (
             <ScreenCalibrationMarker capturing={!!state.capture} />
           ) : undefined
         }
       >
-        {active >= 0 && !state.capture && (
+        {step === 0 && sourceControls(false)}
+        <div hidden={!live} className="scene-session-actions">
+          <RecordingControls
+            preview={{ scene: scenePreview, gaze: gazePreview }}
+            camera={scene.camera}
+            tracker={tracker}
+            state={state}
+            hand={hands.hand}
+            identity={identity}
+            onRecordingChange={setRecording}
+          />
+        </div>
+        {!rig && !live && !state.capture && (
           <CalibrationProfileControls controller={profiles} />
         )}
-        {!state.capture && (
-          <CameraResolutionControls
-            label="Scene camera"
-            track={scene.cameraTrack}
-            dimensions={scene.source?.captureSize}
-            network={scene.source?.kind === "network"}
-            disabled={recording || scene.busy}
-            onApplied={() => {
-              state.session.invalidate()
-              if (active >= 1) {
-                onStepChange(1)
-              }
-            }}
-          />
+        {!state.capture &&
+          !live &&
+          (!rig || active === 0) &&
+          resolutionControls}
+        {active === 0 && rig && scene.connection === "live" && (
+          <button
+            type="button"
+            className={EyeButtonStyles}
+            onClick={() => onStepChange(1)}
+          >
+            Continue to wearer calibration
+          </button>
         )}
-        {active >= 1 && !state.capture && (
-          <details className="mt-3 text-xs">
-            <summary className="cursor-pointer text-neutral-400">
-              Camera field of view (optional)
-            </summary>
-            <label className={`eye-field ${EyeFieldStyles}`}>
-              Scene camera horizontal field of view (degrees)
+        {rig && active === 1 && tracker.settings.format !== "spatial" && (
+          <p role="status">
+            Select Auto tracking at the top to fit both eyes for the measured
+            rig.
+          </p>
+        )}
+        {rig && active === 1 && (
+          <>
+            <label className="flex items-center gap-2 py-2 text-xs">
               <input
-                type="number"
-                min={secondTracker ? 6 : 1}
-                max={secondTracker ? 149 : 179}
-                step="any"
-                value={sceneFov}
-                disabled={recording}
-                onChange={(event) => {
-                  const value = event.target.value
-                  setSceneFov(value)
-                  const degrees = Number(value)
-                  state.session.setHorizontalFov(
-                    value &&
-                      degrees > (secondTracker ? 5 : 0) &&
-                      degrees < (secondTracker ? 150 : 180)
-                      ? degrees
-                      : undefined
-                  )
-                }}
+                type="checkbox"
+                checked={remember}
+                onChange={(event) => setRemember(event.target.checked)}
               />
+              Remember this wearer on this device
             </label>
-            <small>
-              Enter this before the accuracy check to report error in degrees.{" "}
-              Use the horizontal field of view of the oriented camera image.
-              Angular error is an estimate and does not correct lens distortion.
-            </small>
-          </details>
+            {remember && nicknameField}
+            <RigWearer
+              key={identity + modelsLocked}
+              camera={scene.camera}
+              profile={rig}
+              readSample={() =>
+                readWearerSnapshot(tracker, secondTracker, scene.camera, rig)
+              }
+              onReset={memory.reset}
+              disabled={
+                !modelsLocked ||
+                tracker.settings.format !== "spatial" ||
+                secondTracker?.settings.format !== "spatial" ||
+                recording ||
+                benchOpen
+              }
+              onVerified={(wearer, validation) => {
+                state.session.acceptMeasuredWearer(wearer, validation)
+                if (remember) {
+                  void memory.save()
+                  setRemember(false)
+                }
+                onStepChange(2)
+              }}
+            />
+          </>
         )}
-        {active === 0 && (
-          <SceneSourceControls
-            camera={scene.camera}
-            state={scene}
-            eyeDeviceId={
-              secondTracker
-                ? [
-                    tracker.source?.deviceId ?? "",
-                    secondTracker.source?.deviceId ?? "",
-                  ]
-                : tracker.source?.deviceId
-            }
-            eyeUrls={
-              secondTracker
-                ? [
-                    tracker.source?.url ?? "",
-                    secondTracker.source?.url ?? "",
-                  ].filter(Boolean)
-                : undefined
-            }
-            onConnected={() => onStepChange(1)}
-            active={step === 0 && modelsLocked}
-          />
-        )}
-        {(active === 1 || state.capture) && (
+        {!rig && (active === 1 || state.capture) && (
           <FingerControls
             onCorrect={requestCorrection}
             session={state.session}
@@ -662,7 +1164,7 @@ export function SceneWorkspace({
             onLive={() => onStepChange(2)}
           />
         )}
-        {active === 2 && !state.capture && (
+        {!rig && active === 2 && !state.capture && (
           <SceneLiveControls
             onCorrect={requestCorrection}
             session={state.session}
@@ -679,50 +1181,100 @@ export function SceneWorkspace({
             }}
           />
         )}
-        {active === 2 && !state.capture && (
-          <button
-            type="button"
-            className={`eye-button ${EyeButtonStyles} secondary mt-2`}
-            disabled={!canOpenScreen}
-            onClick={() => setScreenOpen(true)}
-          >
-            <Monitor size={16} aria-hidden="true" /> Open marked screen
-          </button>
+        {rig && active === 2 && (
+          <div className="scene-fit-result space-y-2 text-sm">
+            {wearerCheck && verified ? (
+              <>
+                <h3 className="font-semibold">{rig.name}</h3>
+                <p className="text-xs">
+                  Check passed · {wearerCheck.angularRmsDegrees?.toFixed(1)}° at
+                  the second dot.{" "}
+                  {wearerCheck.depthRelativeRms === null && "2D gaze only."}
+                </p>
+                <details className="scene-group">
+                  <summary className="cursor-pointer">Diagnostics</summary>
+                  <p>
+                    Scene error {wearerCheck.pixelRms.toFixed(1)} px RMS (
+                    {wearerCheck.angularRmsDegrees?.toFixed(2)}°). Left eye{" "}
+                    {wearerCheck.leftAngularRmsDegrees.toFixed(2)}°, right eye{" "}
+                    {wearerCheck.rightAngularRmsDegrees.toFixed(2)}° RMS.
+                  </p>
+                  {wearerCheck.depthRelativeRms !== null && (
+                    <p>
+                      Depth error{" "}
+                      {(wearerCheck.depthRelativeRms * 100).toFixed(1)}% RMS
+                      across {wearerCheck.pairs} readings at this target and
+                      distance.
+                    </p>
+                  )}
+                </details>
+                {memory.currentSaved ? (
+                  <p role="status" className="text-xs">
+                    {memory.currentSaved} saved on this device.
+                  </p>
+                ) : (
+                  !memory.saving && (
+                    <details className="text-xs" open={!!memory.message}>
+                      <summary className="cursor-pointer py-1">
+                        Remember this wearer
+                      </summary>
+                      {nicknameField}
+                      <button
+                        type="button"
+                        className={EyeButtonStyles}
+                        disabled={setupBusy}
+                        onClick={() => void memory.save()}
+                      >
+                        Save fit
+                      </button>
+                    </details>
+                  )
+                )}
+                {memory.message && (
+                  <p role="status" className="text-xs">
+                    {memory.message}
+                  </p>
+                )}
+              </>
+            ) : (
+              <p>
+                {state.reusedCalibration
+                  ? `${rig.name} · Saved fit, not rechecked. ${state.measuredWearer?.directionOnly ? "2D gaze only. " : ""}Align again if the glasses have shifted.`
+                  : "Complete the two wearer fixations."}
+              </p>
+            )}
+            <button
+              type="button"
+              disabled={recording}
+              className={`eye-button ${EyeButtonStyles} secondary`}
+              onClick={() => {
+                state.session.invalidate("")
+                onStepChange(1)
+              }}
+            >
+              Align again
+            </button>
+          </div>
         )}
-        {active >= 1 && (
-          <details
-            className={`scene-delay-settings ${SceneDelaySettingsStyles}`}
-          >
-            <summary title="Adjust timing if the network scene stream arrives later than the eye stream">
-              <Clock3 size={14} aria-hidden="true" /> Timing
-            </summary>
-            <label className={`eye-field ${EyeFieldStyles}`}>
-              Delay · ms
-              <input
-                type="number"
-                aria-label="Scene arrival delay relative to eye (ms)"
-                title="Positive when the scene stream arrives later than the eye stream. Changes require recalibration."
-                min={-500}
-                max={500}
-                step={10}
-                disabled={recording || !!state.capture}
-                value={state.delayMs}
-                onChange={(e) => state.session.setDelay(Number(e.target.value))}
-              />
-            </label>
+        {live && (
+          <details className="scene-group">
+            <summary>Tools</summary>
+            {!rig && !recording && (
+              <CalibrationProfileControls controller={profiles} />
+            )}
+            {!rig && resolutionControls}
+            {cameraSettings}
+            <button
+              type="button"
+              className={`eye-button ${EyeButtonStyles} secondary mt-2`}
+              disabled={!canOpenScreen}
+              onClick={() => setScreenOpen(true)}
+            >
+              <Monitor size={16} aria-hidden="true" /> Open marked screen
+            </button>
           </details>
         )}
-        <div hidden={active !== 2}>
-          <RecordingControls
-            preview={{ scene: scenePreview, gaze: gazePreview }}
-            camera={scene.camera}
-            tracker={tracker}
-            state={state}
-            hand={hands.hand}
-            identity={identity}
-            onRecordingChange={setRecording}
-          />
-        </div>
+        {!live && cameraSettings}
       </SetupStepPanel>
     </section>
   )

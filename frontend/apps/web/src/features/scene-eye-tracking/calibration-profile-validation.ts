@@ -5,6 +5,7 @@ import { parseSavedPreferences } from "../eye-tracking/tracker-preferences"
 import type { RigidTransform3D } from "../eye-tracking/geometry.types"
 import type {
   SceneCalibrationProfile,
+  SceneProfileRig,
   SceneProfileSetup,
 } from "./calibration-profiles.types"
 import type { SceneCalibration } from "./scene.types"
@@ -84,6 +85,26 @@ function isSavedEye(
     isNumber(model.coverage) &&
     model.coverage >= 0 &&
     model.coverage <= 1
+  )
+}
+export function isWearerCameraSetup(value: unknown): value is SceneProfileRig {
+  if (
+    !isRecord(value) ||
+    !isSavedCamera(value.scene) ||
+    !isSavedCamera(value.eye) ||
+    !isSavedCamera(value.secondEye)
+  ) {
+    return false
+  }
+  const cameras = new Set([
+    value.scene.sourceKey,
+    value.eye.sourceKey,
+    value.secondEye.sourceKey,
+  ])
+  return (
+    cameras.size === 3 &&
+    isSavedEye(value.eye, "spatial") &&
+    isSavedEye(value.secondEye, "spatial")
   )
 }
 function isSetup(value: unknown): value is SceneProfileSetup {

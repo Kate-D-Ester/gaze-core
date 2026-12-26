@@ -1,3 +1,4 @@
+import type { MeasuredGazeModel, RigWearerValidation } from "./rig-wearer.types"
 import type { Point } from "../eye-tracking/eye-tracking.types"
 import type { CalibrationFitResult } from "./calibration"
 import type {
@@ -19,6 +20,7 @@ export type FailedSceneCandidate = {
 }
 
 export type SceneSessionSnapshot = {
+  measuredWearer?: MeasuredGazeModel | null
   depthSweep?: "ready" | "recording" | null
   depthSweepSamples?: number
   depthSweepReady?: boolean
@@ -29,7 +31,7 @@ export type SceneSessionSnapshot = {
   failedCandidate?: FailedSceneCandidate | null
   method: CalibrationMethod
   calibration: SceneCalibration | null
-  validation: ValidationResult | null
+  validation: ValidationResult | RigWearerValidation | null
   capture: Collector["mode"] | null
   collection: CollectionResult | null
   notice: string
@@ -38,7 +40,10 @@ export type SceneSessionSnapshot = {
   measurement: GazeMeasurement | null
   trace: GazeMeasurement[]
   fitFailure:
-    | (CalibrationFitResult & { holds: CalibrationHold[]; sweep?: CalibrationPair[] })
+    | (CalibrationFitResult & {
+        holds: CalibrationHold[]
+        sweep?: CalibrationPair[]
+      })
     | null
   reusedCalibration?: boolean
 }

@@ -1,0 +1,5 @@
+export const DEFAULT_EYE_SQUARE_MM = 3
+export const DEFAULT_FIXTURE_SCENE_SQUARE_MM = 6
+export const DEFAULT_SCENE_SQUARE_MM = 25
+export const DEFAULT_SCREEN_CARD_MM = 60
+export const FIXATION_DOT_SQUARE_RATIO = 1 / 6

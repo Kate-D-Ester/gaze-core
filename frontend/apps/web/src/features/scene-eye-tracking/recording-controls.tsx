@@ -229,7 +229,7 @@ export function RecordingControls({
   let recordDisabledReason = ""
   if (recording.finalizing) {
     recordDisabledReason = "Wait for the previous recording to finish saving."
-  } else if (!state.calibration) {
+  } else if (!state.calibration && !state.measuredWearer) {
     recordDisabledReason = "Complete a calibration before recording."
   } else if (state.capture) {
     recordDisabledReason = "Finish or cancel point collection before recording."
@@ -246,7 +246,7 @@ export function RecordingControls({
   }, [identity, recorder])
   useEffect(() => {
     void recorder.stop("Calibration changed. The recording was finalized.")
-  }, [state.calibration, recorder])
+  }, [state.calibration, state.measuredWearer, recorder])
   useEffect(() => {
     if (state.capture) {
       void recorder.stop(
@@ -333,6 +333,9 @@ export function RecordingControls({
     } else if (state.method === "one-point") {
       accuracy = "one-point-estimate"
     }
+    const measuredMethod = state.measuredWearer?.directionOnly
+      ? "measured-rig-screen-direction"
+      : "measured-rig-two-point"
     recorder.start(
       sceneCanvas.current,
       eyeCanvas.current,
@@ -348,7 +351,16 @@ export function RecordingControls({
         settings: tracker.settings,
         eyeModel: tracker.frame?.model,
         calibration: state.calibration,
-        calibrationMethod: state.method,
+        ...(state.measuredWearer
+          ? {
+              measuredRigMapping: state.measuredWearer,
+              geometryCoordinates: state.measuredWearer.directionOnly
+                ? "Scene image only; screen size and depth not measured"
+                : "millimetres relative to scene camera optical center: x right, y down, z forward in the measured camera frame",
+            }
+          : {}),
+        calibrationMethod: state.measuredWearer ? measuredMethod : state.method,
+
         accuracy,
         videoContent:
           "Rendered scene gaze and pupil overlays with gaze coordinates",

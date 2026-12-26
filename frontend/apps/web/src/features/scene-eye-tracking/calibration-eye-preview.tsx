@@ -20,7 +20,10 @@ export function CalibrationEyePreview({
     evidence.confidence !== null && Number.isFinite(evidence.confidence)
       ? `${Math.round(evidence.confidence * 100)}%`
       : "—"
-  const direction = tracker.frame?.gaze?.direction
+  const direction =
+    "measuredDirection" in evidence
+      ? evidence.measuredDirection
+      : tracker.frame?.gaze?.direction
   const details = [
     evidence.hint,
     tracker.frame?.detection.reason,

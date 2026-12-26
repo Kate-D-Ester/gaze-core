@@ -27,6 +27,8 @@ import {
   validateSceneCalibration,
 } from "./calibration"
 import type { SceneProfileCalibration } from "./calibration-profiles.types"
+import { projectMeasuredGaze } from "./rig-wearer"
+import type { MeasuredGazeModel, RigWearerValidation } from "./rig-wearer.types"
 import { fitOnePointCalibration } from "./one-point-calibration"
 import type {
   SceneCaptureOptions,
@@ -57,7 +59,7 @@ export function hasCurrentAccuracyCheck(state: SceneSessionSnapshot) {
 }
 export function canUseSceneCalibration(state: SceneSessionSnapshot) {
   return (
-    !!state.calibration &&
+    (!!state.calibration || !!state.measuredWearer) &&
     (hasCurrentAccuracyCheck(state) ||
       state.method === "one-point" ||
       !!state.reusedCalibration)
@@ -230,7 +232,10 @@ export class SceneSession {
   invalidate(
     reason = "Camera or eye setup changed. Load a saved profile or calibrate."
   ) {
-    const hadMapping = !!this.snapshot.calibration || !!this.snapshot.capture
+    const hadMapping =
+      !!this.snapshot.calibration ||
+      !!this.snapshot.measuredWearer ||
+      !!this.snapshot.capture
     this.collector = null
     this.nearHolds = []
     this.depthSweepPairs = []
@@ -247,6 +252,7 @@ export class SceneSession {
     this.captureBaseline = null
     this.eyeMovementSince = null
     this.update({
+      measuredWearer: null,
       calibration: null,
       validation: null,
       capture: null,
@@ -265,6 +271,28 @@ export class SceneSession {
       offset: [0, 0],
       reusedCalibration: false,
     })
+  }
+  acceptMeasuredWearer(
+    model: MeasuredGazeModel,
+    validation: RigWearerValidation
+  ) {
+    if (!this.snapshot.binocular || !validation.passed) {
+      return
+    }
+    this.invalidate("")
+    this.update({
+      measuredWearer: model,
+      validation,
+      delayMs: 0,
+      notice: "Second fixation checked.",
+    })
+  }
+  resumeMeasuredWearer(model: MeasuredGazeModel) {
+    if (!this.snapshot.binocular) {
+      return
+    }
+    this.invalidate("")
+    this.update({ measuredWearer: model, reusedCalibration: true, delayMs: 0 })
   }
   restoreCalibration(profile: SceneProfileCalibration) {
     if (
@@ -1107,7 +1135,8 @@ export class SceneSession {
         .slice(-180)
     }
     const calibration = this.snapshot.calibration
-    if (!calibration) {
+    const measured = this.snapshot.measuredWearer
+    if (!calibration && !measured) {
       return
     }
     const newestEye = this.eyes.at(-1)
@@ -1125,11 +1154,18 @@ export class SceneSession {
       )
     }
     const time = (scene?.timestamp ?? now) - this.snapshot.delayMs
+    const skew = (e: EyeObservation) => {
+      if (!measured) {
+        return Math.abs(e.timestamp - time)
+      }
+      if (!e.measuredEyeTimes) {
+        return Infinity
+      }
+      const [left, right] = e.measuredEyeTimes
+      return Math.max(time, left, right) - Math.min(time, left, right)
+    }
     const eye = this.eyes.reduce<EyeObservation | null>(
-      (best, e) =>
-        !best || Math.abs(e.timestamp - time) < Math.abs(best.timestamp - time)
-          ? e
-          : best,
+      (best, e) => (!best || skew(e) < skew(best) ? e : best),
       null
     )
     let reason = ""
@@ -1153,21 +1189,53 @@ export class SceneSession {
       !newestEye?.valid ||
       !eye ||
       !eye.valid ||
-      !eye.feature ||
-      (calibration.binocular && !eye.secondEye) ||
+      (measured ? !eye.measuredRays : !eye.feature) ||
+      (!!calibration?.binocular && !eye.secondEye) ||
       !Number.isFinite(eye.confidence) ||
       !Number.isFinite(eye.timestamp) ||
       now < eye.timestamp ||
       eye.confidence < MIN_EYE_CONFIDENCE ||
       now - eye.timestamp > MAX_FRAME_AGE_MS + Math.abs(this.snapshot.delayMs)
     ) {
-      reason = calibration.binocular
-        ? "Waiting for fresh readings from both eyes"
-        : "Fresh pupil evidence unavailable"
-    } else if (Math.abs(eye.timestamp - time) > MAX_PAIR_SKEW_MS) {
+      reason =
+        measured || calibration?.binocular
+          ? "Waiting for fresh readings from both eyes"
+          : "Fresh pupil evidence unavailable"
+    } else if (!(skew(eye) <= MAX_PAIR_SKEW_MS)) {
       reason = "Camera frames could not be paired"
     } else {
-      if (calibration.geometry && eye.rays) {
+      if (measured && eye.measuredRays) {
+        if (
+          scene.width !== measured.sceneLens.width ||
+          scene.height !== measured.sceneLens.height
+        ) {
+          reason = "Scene resolution changed. Select a matching measured rig."
+        } else {
+          const result = projectMeasuredGaze(measured, eye.measuredRays)
+          if (result) {
+            const { mirrorX, mirrorY } = this.orientation.scene
+            position =
+              mirrorX !== mirrorY
+                ? [
+                    (scene.width - 1) / scene.width - result.position[0],
+                    result.position[1],
+                  ]
+                : result.position
+            if (result.separation !== null) {
+              geometry3D = {
+                pointMm: result.point,
+                distanceMm: Math.hypot(...result.point),
+                vergenceDegrees: result.angleDegrees,
+                separationMm: result.separation,
+              }
+            }
+          } else {
+            reason = measured.directionOnly
+              ? "Eyes disagree or gaze is outside the scene."
+              : "The two eye rays do not meet reliably inside the scene."
+          }
+        }
+      } else if (calibration?.geometry && eye.rays) {
         const result = projectBinocularSceneGeometry(
           calibration.geometry,
           eye.rays,
@@ -1188,7 +1256,7 @@ export class SceneSession {
               : {}),
           }
         }
-      } else {
+      } else if (calibration && eye.feature) {
         position = mapSceneGaze(
           calibration,
           eye.feature,
@@ -1235,6 +1303,7 @@ export class SceneSession {
       }
     }
     const extrapolated =
+      !!calibration &&
       !!mapped &&
       mapped.some(
         (v, i) => v < calibration.bounds.min[i] || v > calibration.bounds.max[i]

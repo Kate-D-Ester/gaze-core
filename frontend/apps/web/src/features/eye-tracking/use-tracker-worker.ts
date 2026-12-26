@@ -223,9 +223,20 @@ export function useTrackerWorker(
           }
           return
         }
-        c.lastVideoTime = c.video.currentTime
         frameClock.watch(c.video)
-        timestamp = frameClock.read(time)
+        const captureTime =
+          c.source.kind === "camera" &&
+          typeof c.video.requestVideoFrameCallback === "function"
+            ? frameClock.takeFrameTimestamp(time)
+            : frameClock.read(time)
+        if (captureTime === null) {
+          if (latest.current && time - latest.current.timestamp > 700) {
+            clearFrame()
+          }
+          return
+        }
+        c.lastVideoTime = c.video.currentTime
+        timestamp = captureTime
         drawCameraFrame(
           ctx,
           c.video,

@@ -40,6 +40,8 @@ export type EyeObservation = {
   timestamp: number
   feature: Point | null
   secondEye?: Point
+  measuredEyeTimes?: [number, number]
+  measuredRays?: BinocularRays
   rays?: BinocularRays
   confidence: number
   valid: boolean
@@ -189,6 +191,8 @@ export type GazeMeasurement = {
   extrapolated: boolean
   /** Estimated from the configured rig; the five-point check does not validate depth. */
   geometry3D?: {
+    /** Position in right-handed scene optical axes (right, down, forward), in mm. */
+    pointMm?: Vector3
     distanceMm: number
     vergenceDegrees: number
     separationMm: number

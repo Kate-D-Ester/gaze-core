@@ -268,9 +268,17 @@ export class EyeModelEstimator {
       regionHeight
     )
     const ready = this.latest?.ready === true || lockStatus.ready
+    const sweepSize = Math.min(12, fit.inliers.length)
     this.latest = {
       center,
       radius: this.maximumRadius,
+      ...(ready && {
+        pupilSweep: Array.from(
+          { length: sweepSize },
+          (_, i) =>
+            fit.inliers[Math.floor((i * fit.inliers.length) / sweepSize)]
+        ),
+      }),
       residual: fit.residual,
       samples: fit.inliers.length,
       coverage,

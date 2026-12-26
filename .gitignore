@@ -71,3 +71,7 @@ __pycache__/
 frontend/apps/web/next-env.d.ts
 
 .tools/
+
+# Build-generated calibration guides and targets
+/frontend/apps/web/public/calibration/*.pdf
+/frontend/apps/web/public/calibration/assembly.html

@@ -164,3 +164,23 @@ export const GazeOffsetAxisStyles = `
 export const GazeOffsetLabelStyles = `
   flex items-center [gap:5px]
 `
+export const WorkspaceToolStyles = `
+  flex min-w-0 items-center justify-center gap-2 rounded-md border border-[var(--border)]
+  bg-[var(--card)] px-3 py-2 text-xs font-medium text-[var(--foreground)]
+  min-h-10 hover:bg-[var(--muted)] max-[650px]:min-h-11 [&_svg]:shrink-0
+`
+
+export const TrackingDialogStyles = `
+  fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100vw-2rem)]
+  overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)]
+  text-[var(--foreground)] shadow-2xl backdrop:bg-black/70 open:flex open:flex-col
+`
+
+export const TrackingDialogHeaderStyles = `
+  flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border)]
+  px-4 py-4 sm:px-6 [&_h2]:text-lg [&_h2]:font-semibold
+`
+
+export const TrackingDialogBodyStyles = `
+  min-h-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5
+`

@@ -281,6 +281,7 @@ export function EyeTrackingWorkspace({
   const [fitting, setFitting] = useState(false)
   useEffect(() => () => pendingFit.current?.abort(), [])
   const screenGeometry = useScreenGeometry()
+  const [sceneActions, setSceneActions] = useState<HTMLDivElement | null>(null)
   const [dual, setDual] = useState(false)
   const tracker = useTracker()
   const secondary = useTracker(dual, "second-eye")
@@ -435,6 +436,29 @@ export function EyeTrackingWorkspace({
   const modelLockStatus =
     eyeSetups.find((setup) => !setup.modelLockStatus.ready)?.modelLockStatus ??
     firstSetup.modelLockStatus
+  const autoLockRig =
+    sceneMode &&
+    dual &&
+    sceneStatus.measuredRig &&
+    sceneStatus.measuredEyesReady &&
+    step === 2 &&
+    regionStepComplete &&
+    modelLockStatus.ready &&
+    settings.format === "spatial"
+  useEffect(() => {
+    if (!autoLockRig) {
+      return
+    }
+    if (!settings.locked) {
+      configure({ locked: true }, false)
+    }
+    if (!secondary.settings.locked) {
+      secondary.configure({ locked: true }, false)
+    }
+  }, [autoLockRig, settings.locked, configure, secondary])
+  if (autoLockRig && modelsLocked) {
+    setStep(4)
+  }
   const gazeReading = useCalibratedGaze({
     calibration: modelsLocked ? calibration : null,
     eye: tracker.latest,
@@ -619,7 +643,9 @@ export function EyeTrackingWorkspace({
   if (step === 0) {
     continueDisabled = !camerasConnected
   } else if (step === 2) {
-    continueDisabled = !modelLockStatus.ready
+    continueDisabled =
+      !modelLockStatus.ready ||
+      !!(sceneMode && sceneStatus.measuredRig && !sceneStatus.measuredEyesReady)
   } else if (step === 3) {
     continueDisabled = head.enabled && head.status !== "tracking"
   }
@@ -903,6 +929,7 @@ export function EyeTrackingWorkspace({
       <header className={`eye-header ${EyeHeaderStyles}`}>
         <TrialMenu current={sceneMode ? "scene" : "screen"} />
         <div className={`eye-header-right ${EyeHeaderRightStyles}`}>
+          {sceneMode && <div ref={setSceneActions} />}
           <ThemeToggle {...appearance} />
           <span className={`eye-local ${EyeLocalStyles}`}>
             <span className={`status-light ${StatusLightStyles} on`} />
@@ -972,6 +999,17 @@ export function EyeTrackingWorkspace({
           secondTracker={secondTracker}
           availableSecondTracker={secondary}
           startupProfiles={startupProfiles}
+          sceneActions={sceneActions}
+          onEnableRigCameras={() => {
+            changeCameraCount(true)
+            setStep(0)
+          }}
+          onFitWearer={() => {
+            configure({ format: "spatial" })
+            secondary.configure({ format: "spatial" })
+            setRegionStepComplete(true)
+            setStep(2)
+          }}
           onRestoreCameraCount={(binocular) => {
             if (!binocular && dual) {
               secondary.stop()

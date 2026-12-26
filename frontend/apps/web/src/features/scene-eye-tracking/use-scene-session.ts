@@ -4,6 +4,8 @@ import type {
   TrackerController,
   TrackerSource,
 } from "../eye-tracking/use-tracker.types"
+import { measuredPair } from "./rig-camera-input"
+import type { MeasuredRigProfile } from "./rig-profile"
 import { readCalibrationMethod } from "./calibration-preferences"
 import { MIN_EYE_CONFIDENCE } from "./calibration"
 import { sceneEyeEvidence } from "./eye-evidence"
@@ -66,7 +68,8 @@ export function useSceneSession(
   tracker: TrackerController,
   camera: SceneCamera,
   identity: string,
-  secondTracker?: TrackerController
+  secondTracker?: TrackerController,
+  measuredRig?: MeasuredRigProfile | null
 ) {
   const [session] = useState(
     () =>
@@ -82,6 +85,7 @@ export function useSceneSession(
   const pairing = useRef({
     synchronizer: new BinocularFrameSynchronizer(),
     previousId: null as number | null,
+    measuredIds: [-1, -1],
     previousIssue: null as string | null,
     sequence: 0,
   })
@@ -96,12 +100,50 @@ export function useSceneSession(
     session.invalidate()
     session.setBinocular(binocular)
     pairing.current.synchronizer = new BinocularFrameSynchronizer()
+    pairing.current.measuredIds = [-1, -1]
     pairing.current.previousId = null
     pairing.current.previousIssue = null
   }, [session, identity, binocular])
   useEffect(() => {
     const frame = tracker.frame
     const now = performance.now()
+    if (measuredRig && secondTracker) {
+      const capture = pairing.current
+      const pair = measuredPair(tracker, secondTracker, measuredRig, now)
+      if (pair) {
+        if (pair.eyeIds.some((id, i) => id <= capture.measuredIds[i])) {
+          return
+        }
+        capture.measuredIds = pair.eyeIds
+        capture.previousIssue = null
+        session.addEye(
+          {
+            id: ++capture.sequence,
+            timestamp: Math.min(...pair.eyeTimestamps),
+            valid: true,
+            feature: null,
+            confidence: pair.confidence,
+            measuredEyeTimes: pair.eyeTimestamps,
+            measuredRays: pair.rays,
+          },
+          now
+        )
+      } else if (!capture.previousIssue) {
+        capture.previousIssue = "Waiting for two fresh eye rays."
+        session.addEye(
+          {
+            id: ++capture.sequence,
+            timestamp: now,
+            valid: false,
+            feature: null,
+            confidence: 0,
+            reason: capture.previousIssue,
+          },
+          now
+        )
+      }
+      return
+    }
     if (binocular) {
       const capture = pairing.current
       const candidate = capture.synchronizer.read(
@@ -171,6 +213,9 @@ export function useSceneSession(
     binocular,
     secondFrame,
     secondLocked,
+    tracker,
+    secondTracker,
+    measuredRig,
   ])
   useEffect(() => {
     const measure = () => {

@@ -17,6 +17,7 @@ All three trackers require sign-in. The app root opens the protected dashboard. 
 | Laptop webcam, phone selfie camera or remote IR camera | [Remote setup, profiles and accuracy checks](docs/remote-eye-tracking-v3.md) |
 | Near-eye camera aimed at an eye, gaze mapped to a display | [Screen tracking](docs/eye-tracking-v2.md) |
 | Eye camera and outward-facing camera on a headset | [Scene setup, synchronization, recordings and heatmaps](docs/scene-camera-eye-tracking.md) |
+| Two inward lenses and one outward lens | [3D Y stand, compact cards and measured camera setup](docs/three-camera/README.md) |
 | Develop, test or deploy the web app | [Frontend guide](frontend/README.md) |
 
 ## Try eye tracking

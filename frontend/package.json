@@ -12,9 +12,11 @@
     "format": "bun run --cwd packages/ui format && bun run --cwd apps/web format",
     "typecheck": "bun run --cwd packages/ui typecheck && bun run --cwd apps/web typecheck && tsc --noEmit --project research/tsconfig.json",
     "test": "bun test",
+    "test:assembly": "bun apps/web/scripts/rig-assembly/build.ts && bun tests/scene-eye-tracking/verify-assembly.ts",
     "prepare:gaze-3d": "bun research/gaze-3d/prepare-runtime.ts"
   },
   "devDependencies": {
+    "playwright-core": "^1.66.1",
     "prettier": "^3.9.10",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "typescript": "6.0.3",

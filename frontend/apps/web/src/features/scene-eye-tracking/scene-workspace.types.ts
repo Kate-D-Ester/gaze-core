@@ -5,6 +5,8 @@ import type { BinocularSceneGeometry } from "./scene.types"
 export type SceneStatus = {
   connected: boolean
   calibrated: boolean
+  measuredRig?: boolean
+  measuredEyesReady?: boolean
   deviceId?: string
   url?: string
   recording?: boolean
@@ -19,6 +21,9 @@ export type SceneWorkspaceProps = {
   onStatus: (status: SceneStatus) => void
   eyeRevision: number
   startupProfiles?: HTMLDivElement | null
+  sceneActions?: HTMLDivElement | null
+  onEnableRigCameras?: () => void
+  onFitWearer?: () => void
   availableSecondTracker?: TrackerController
   onRestoreCameraCount?: (binocular: boolean) => void
 }
