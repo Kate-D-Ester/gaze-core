@@ -1,3 +1,4 @@
+import { eyeExposureGain } from "./eye-exposure"
 import { gazeVector3D } from "./manual-gaze-vector"
 import { createManualEyeModel, EyeModelEstimator } from "./eye-model"
 import { EyeSlippageTracker } from "./eye-slippage"
@@ -96,6 +97,15 @@ export class TrackingEngine {
     let model: EyeModel | null
     let gaze: Gaze | null = null
     if (settings.format === "spatial") {
+      const gain =
+        settings.thresholdMode !== "manual" && settings.threshold === 0
+          ? eyeExposureGain(gray)
+          : 1
+      if (gain > 1) {
+        for (let i = 0; i < gray.length; i++) {
+          gray[i] = Math.min(255, Math.round(gray[i] * gain))
+        }
+      }
       detection = this.pupils.accept(
         this.pupils.detect(
           gray,
@@ -108,13 +118,23 @@ export class TrackingEngine {
             lowLightTracking: true,
             includePreviewMasks,
             frameShortSide: Math.min(width, height),
-            sampleRed: (x, y) => rgba[((y + roi.y) * width + x + roi.x) * 4],
+            sampleRed: (x, y) =>
+              Math.min(
+                255,
+                Math.round(gain * rgba[((y + roi.y) * width + x + roi.x) * 4])
+              ),
           }
         ),
         timestamp,
         roi.width,
         roi.height
       )
+      // The manual cutoff slider and previews use the original camera levels.
+      if (gain > 1) {
+        for (const preview of detection.previews) {
+          preview.threshold = Math.round(preview.threshold / gain)
+        }
+      }
       const e = detection.ellipse
       model =
         settings.locked && restoredModel

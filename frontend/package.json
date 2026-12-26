@@ -13,6 +13,7 @@
     "typecheck": "bun run --cwd packages/ui typecheck && bun run --cwd apps/web typecheck && tsc --noEmit --project research/tsconfig.json",
     "test": "bun test",
     "test:assembly": "bun apps/web/scripts/rig-assembly/build.ts && bun tests/scene-eye-tracking/verify-assembly.ts",
+    "test:eyes": "bun tests/scene-eye-tracking/eye-simulator/bench.ts",
     "prepare:gaze-3d": "bun research/gaze-3d/prepare-runtime.ts"
   },
   "devDependencies": {

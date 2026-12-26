@@ -226,6 +226,25 @@ function normalizedRadius(point: Point, ellipse: Ellipse): number {
     (-s * dx + c * dy) / ellipse.minor
   )
 }
+function nestedPupil(inner: Ellipse, outer: Ellipse) {
+  const c = Math.cos(inner.angle)
+  const s = Math.sin(inner.angle)
+  for (let i = 0; i < 12; i++) {
+    const t = (i * Math.PI) / 6
+    const a = inner.major * Math.cos(t)
+    const b = inner.minor * Math.sin(t)
+    if (
+      normalizedRadius(
+        [inner.center[0] + a * c - b * s, inner.center[1] + a * s + b * c],
+        outer
+      ) >= 0.98
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 function sampleGray(
   gray: Uint8Array,
   width: number,
@@ -4102,10 +4121,9 @@ export function detectSpatialPupil(
         const smaller = fitted.major < other.major ? fitted : other
         const larger = smaller === fitted ? other : fitted
         if (smaller.major < larger.major * 0.7 && smaller.confidence >= 0.72) {
-          const contained =
-            normalizedRadius(smaller.center, larger) +
-              smaller.major / larger.minor <
-            1
+          // Comparing the inner major radius to the outer minor radius
+          // excludes two valid nested ellipses under foreshortening.
+          const contained = nestedPupil(smaller, larger)
           const otherAppearance = pupilContrast(gray, width, height, other)
           const smallerInterior =
             smaller === fitted ? appearance.interior : otherAppearance.interior

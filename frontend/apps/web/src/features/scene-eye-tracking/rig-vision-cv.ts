@@ -131,6 +131,33 @@ export function validateView(v: RigView, b: RigBoard) {
     )
   }
 }
+// Ignore isolated hot pixels and glare when estimating the usable gray range.
+// Only the retry is adjusted. Keep blackouts from becoming high-contrast noise.
+function retryContrast(data: Uint8Array) {
+  const histogram = new Uint32Array(256)
+  const step = Math.max(1, Math.floor(data.length / 32768))
+  for (let i = 0; i < data.length; i += step) {
+    histogram[data[i]]++
+  }
+  const tail = Math.ceil((data.length / step) * 0.01)
+  let low = 0
+  let high = 255
+  let count = histogram[low]
+  while (count < tail) {
+    count += histogram[++low]
+  }
+  count = histogram[high]
+  while (count < tail) {
+    count += histogram[--high]
+  }
+  const span = high - low
+  if (span < 8 || span > 112) {
+    return null
+  }
+  const gain = Math.min(12, 200 / span)
+  return { gain, offset: 128 - (gain * (low + high)) / 2 }
+}
+
 export async function detectRigBoard(
   image: ImageData,
   board: RigBoard
@@ -195,8 +222,17 @@ export async function detectRigBoard(
     if (best.view.ids.length < 16 && pixels <= 1920 * 1080) {
       const smooth = own(new cv.Mat())
       const sharp = own(new cv.Mat())
+      const contrast = retryContrast(gray.data)
+      if (contrast) {
+        // Stretch before smoothing to preserve small changes in 8-bit shadow detail.
+        gray.convertTo(gray, cv.CV_8U, contrast.gain, contrast.offset)
+        cv.GaussianBlur(gray, gray, new cv.Size(3, 3), 0.65)
+      }
       cv.GaussianBlur(gray, smooth, new cv.Size(5, 5), 1.3)
-      cv.addWeighted(gray, 2.5, smooth, -1.5, 0, sharp)
+      // On QVGA and smaller sensors, more edge gain helps slightly defocused
+      // marker cells. Avoid stacking it with the gain used for dim scenes.
+      const amount = !contrast && pixels <= 320 * 240 ? 2.2 : 1.5
+      cv.addWeighted(gray, 1 + amount, smooth, -amount, 0, sharp)
       const scale = pixels <= 1280 * 720 ? 2 : 1
       let enlarged = sharp
       if (scale === 2) {

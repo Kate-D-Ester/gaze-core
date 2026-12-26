@@ -4,6 +4,7 @@ import type {
   Vector3,
 } from "../eye-tracking/eye-tracking.types"
 import {
+  dot,
   finite,
   intersectBinocularRays,
   normalize,
@@ -17,7 +18,7 @@ import {
   MIN_EYE_CONFIDENCE,
 } from "./calibration"
 import { angle, projectRigPoint, rigPixelRay, sub } from "./rig-vision-geometry"
-import { sweepEyeDistance } from "./rig-eye-distance"
+import { fitEyeSweep } from "./rig-eye-distance"
 import type { RigLens } from "./rig-vision.types"
 import type {
   HoldResult,
@@ -73,15 +74,19 @@ export function measuredEyeRay(
   const bearing = (x: number, y: number) =>
     rigPixelRay(lens, [reflected ? frame.width - 1 - x : x, y])
   const [cx, cy] = model.center
-  const axis = bearing(cx, cy)
+  let axis = bearing(cx, cy)
   if (!axis) {
     return null
   }
-  let distance = sweepEyeDistance(model.pupilSweep, axis, radiusMm, bearing)
-  if (model.pupilSweep && distance === null) {
-    return null
-  }
-  if (distance === null) {
+  let distance: number
+  if (model.pupilSweep) {
+    const sweep = fitEyeSweep(model.pupilSweep, axis, radiusMm, bearing)
+    if (!sweep) {
+      return null
+    }
+    axis = sweep.axis
+    distance = sweep.distance
+  } else {
     // Older locked models have only a projected rim estimate.
     let angularSum = 0
     for (const [dx, dy] of [
@@ -114,7 +119,16 @@ export function measuredEyeRay(
   const hit =
     pupilRay && raySphereIntersection([0, 0, 0], pupilRay, origin, radiusMm)
   const direction = hit && normalize(sub(hit, origin))
-  return direction ? { origin, direction } : null
+  if (!direction || !pupilRay) {
+    return null
+  }
+  // Grazing intersections amplify small center errors. Require a wider
+  // margin from the silhouette when only a partial rim was observed.
+  const minimumIncidence = detection.shapeObserved === false ? 0.3 : 0.12
+  if (Math.abs(dot(direction, pupilRay)) < minimumIncidence) {
+    return null
+  }
+  return { origin, direction }
 }
 
 const angles = ([x, y, z]: Vector3): Point => [
@@ -243,17 +257,75 @@ export function isNewWearerFrame(
   )
 }
 
+// A steady scene alone can mask a skipped eye frame.
+export function hasWearerGap(
+  previous: WearerFrameStamp,
+  current: WearerFrameStamp
+) {
+  return (
+    current.sceneTimestamp - previous.sceneTimestamp > MAX_WEARER_GAP_MS ||
+    current.eyeTimestamps.some(
+      (time, i) => time - previous.eyeTimestamps[i] > MAX_WEARER_GAP_MS
+    )
+  )
+}
+
+export function hasWearerHold(samples: WearerFrameStamp[]) {
+  if (samples.length < MIN_WEARER_SAMPLES) {
+    return false
+  }
+  // Only time observed by all three cameras belongs to the fixation.
+  const first = samples[0]
+  const last = samples[samples.length - 1]
+  const start = Math.max(first.sceneTimestamp, ...first.eyeTimestamps)
+  const end = Math.min(last.sceneTimestamp, ...last.eyeTimestamps)
+  return end - start >= MIN_WEARER_HOLD_MS
+}
+
+// Angular spread is invariant under a rigid camera rotation. Capture can
+// check this in the eye cameras before accepting a window for either dot.
+function stableDirections(directions: Vector3[]) {
+  const mean = [0, 1, 2].map((i) =>
+    directions.reduce((sum, d) => sum + d[i], 0)
+  ) as Vector3
+  return !!normalize(mean) && directions.every((d) => angle(mean, d) <= 2)
+}
+
+export function advanceWearerHold(
+  samples: RigWearerSample[],
+  current: RigWearerSample
+) {
+  const prior = samples.at(-1)
+  const gap = prior && hasWearerGap(prior, current)
+  if (gap) {
+    samples.length = 0
+  }
+  samples.push(current)
+  if (gap) {
+    return "gap"
+  }
+  if (!hasWearerHold(samples)) {
+    return "collecting"
+  }
+  if (
+    stableDirections(samples.map((s) => s.rays.first.direction)) &&
+    stableDirections(samples.map((s) => s.rays.second.direction))
+  ) {
+    return "steady"
+  }
+  // Slide the continuous window. Never discard a sample from the middle
+  // or extend the deadline to force a successful fit.
+  samples.shift()
+  return "moving"
+}
+
 function summarizeHold(
   samples: RigWearerSample[],
   poses: WearerRig["poses"],
   directionOnly: true | undefined,
   previous: WearerFrameStamp | null = null
 ) {
-  if (
-    samples.length < MIN_WEARER_SAMPLES ||
-    samples[samples.length - 1].sceneTimestamp - samples[0].sceneTimestamp <
-      MIN_WEARER_HOLD_MS
-  ) {
+  if (!hasWearerHold(samples)) {
     throw new Error(
       "Hold the center dot for a full second with both eyes tracked."
     )
@@ -262,9 +334,7 @@ function summarizeHold(
   const captures = samples.map((sample, i) => {
     if (
       !isNewWearerFrame(sample, last, sample.sampledAt) ||
-      (i > 0 &&
-        last &&
-        sample.sceneTimestamp - last.sceneTimestamp > MAX_WEARER_GAP_MS)
+      (i > 0 && last && hasWearerGap(last, sample))
     ) {
       throw new Error(
         "Capture again with fresh, synchronized frames from all three cameras."
@@ -306,13 +376,7 @@ function summarizeHold(
     }
   }
   for (const eye of eyes) {
-    const mean = [0, 1, 2].map((i) =>
-      captures.reduce((sum, c) => sum + c.eyes[eye].direction[i], 0)
-    ) as Vector3
-    if (
-      !normalize(mean) ||
-      captures.some((c) => angle(mean, c.eyes[eye].direction) > 2)
-    ) {
+    if (!stableDirections(captures.map((c) => c.eyes[eye].direction))) {
       throw new Error(
         `The ${eye} eye moved during the hold. Fixate the dot and retry.`
       )

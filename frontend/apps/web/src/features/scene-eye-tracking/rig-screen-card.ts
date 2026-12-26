@@ -2,11 +2,11 @@ import type { Vector3 } from "../eye-tracking/eye-tracking.types"
 import {
   detectRigBoard,
   loadRigCv,
-  renderRigBoard,
+  renderBoardPixels,
   solveBoardPose,
 } from "./rig-vision-cv"
 import { angle, projectRigPoint, transform } from "./rig-vision-geometry"
-import type { RigBoard, RigLens } from "./rig-vision.types"
+import type { RigBoard, RigLens, RigPose } from "./rig-vision.types"
 import type { WearerDot } from "./rig-wearer.types"
 
 const board: RigBoard = {
@@ -21,7 +21,12 @@ const centers: Record<WearerDot, Vector3> = {
 }
 
 export async function renderScreenCard(active: WearerDot) {
-  const image = await renderRigBoard(board)
+  const { data, width, height } = await renderScreenPixels(active)
+  return new ImageData(data, width, height)
+}
+
+export async function renderScreenPixels(active: WearerDot) {
+  const image = await renderBoardPixels(board)
   const square = image.width / board.columns
   for (const [role, [horizontal, vertical]] of Object.entries(centers)) {
     const selected = role === active
@@ -46,6 +51,76 @@ export async function renderScreenCard(active: WearerDot) {
   return image
 }
 
+// The active dot has a white center and outer ring on a black square.
+// The inactive target has only a smaller gray ring. In a monochrome feed
+// check that radial pattern in the projected plane so a stale dot cannot pass.
+function dotEvidence(
+  image: ImageData,
+  lens: RigLens,
+  pose: RigPose,
+  center: Vector3
+) {
+  function sample(radius: number, phase: number) {
+    const pixel = projectRigPoint(
+      lens,
+      transform(pose, [
+        center[0] + radius * Math.cos(phase),
+        center[1] + radius * Math.sin(phase),
+        0,
+      ])
+    )
+    if (
+      !pixel ||
+      pixel[0] < 0 ||
+      pixel[1] < 0 ||
+      pixel[0] > image.width - 1 ||
+      pixel[1] > image.height - 1
+    ) {
+      throw new Error("Keep both circles in the scene camera view.")
+    }
+    const start =
+      (Math.round(pixel[1]) * image.width + Math.round(pixel[0])) * 4
+    const r = image.data[start]
+    const g = image.data[start + 1]
+    const b = image.data[start + 2]
+    return {
+      level: (r + g + b) / 3,
+      red: r - Math.max(g, b),
+      chroma: Math.max(r, g, b) - Math.min(r, g, b),
+    }
+  }
+
+  const middle = sample(0, 0).level
+  let red = 0
+  let matchingShape = 0
+  for (let index = 0; index < 12; index++) {
+    const phase = (index * Math.PI) / 6
+    const core = sample(0.13, phase)
+    const rim = sample(0.26, phase)
+    const background = sample(0.39, phase)
+    if (core.red > 30) {
+      red++
+    }
+    if (middle < background.level + 6 || rim.level < core.level + 6) {
+      continue
+    }
+    // A dim red annulus can retain its hue below the normal color threshold.
+    const dimRed = core.red >= 12 && core.red >= core.level * 0.65
+    const gray = core.chroma <= 8 && core.level >= background.level + 6
+    // Thresholded sensors can turn the entire red annulus black.
+    const binary =
+      core.chroma <= 8 &&
+      core.level < 20 &&
+      middle > 200 &&
+      rim.level > 200 &&
+      background.level < 20
+    if (core.red > 30 || dimRed || gray || binary) {
+      matchingShape++
+    }
+  }
+  return { red, matchingShape }
+}
+
 export async function locateScreenDot(
   image: ImageData,
   lens: RigLens,
@@ -62,36 +137,10 @@ export async function locateScreenDot(
     )
   }
   for (const [role, center] of Object.entries(centers)) {
-    let red = 0
-    for (let index = 0; index < 12; index++) {
-      const phase = (index * Math.PI) / 6
-      const pixel = projectRigPoint(
-        lens,
-        transform(pose, [
-          center[0] + 0.13 * Math.cos(phase),
-          center[1] + 0.13 * Math.sin(phase),
-          0,
-        ])
-      )
-      if (
-        !pixel ||
-        pixel[0] < 0 ||
-        pixel[1] < 0 ||
-        pixel[0] > image.width - 1 ||
-        pixel[1] > image.height - 1
-      ) {
-        throw new Error("Keep both circles in the scene camera view.")
-      }
-      const start =
-        (Math.round(pixel[1]) * image.width + Math.round(pixel[0])) * 4
-      if (
-        image.data[start] >
-        Math.max(image.data[start + 1], image.data[start + 2]) + 30
-      ) {
-        red++
-      }
-    }
-    if (role === active ? red < 7 : red > 3) {
+    const { red, matchingShape } = dotEvidence(image, lens, pose, center)
+    const visible = (red >= 7 && matchingShape >= 5) || matchingShape >= 9
+    const duplicate = red > 3 || matchingShape > 3
+    if (role === active ? !visible : duplicate) {
       throw new Error(
         "Show the full card with one red dot. Check glare and screen brightness."
       )

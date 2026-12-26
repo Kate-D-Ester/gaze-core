@@ -107,6 +107,7 @@ export class SceneSession {
   private listeners = new Set<() => void>()
   private lastHandId = -1
   private lastMeasuredEyeId = -1
+  private lastMeasuredEyeTimes: EyeObservation["measuredEyeTimes"]
   private continuityAfter = -Infinity
   private lastGoodEyeTimestamp = -Infinity
   private pendingHands: ReferenceObservation[] = []
@@ -153,6 +154,26 @@ export class SceneSession {
   addEye(eye: EyeObservation, now = eye.timestamp) {
     if (this.eyes.at(-1)?.id === eye.id) {
       return
+    }
+    if (this.snapshot.measuredWearer) {
+      const previous = this.lastMeasuredEyeTimes
+      const times = eye.measuredEyeTimes
+      if (
+        !eye.valid ||
+        !times ||
+        !times.every(Number.isFinite) ||
+        !eye.measuredRays ||
+        !Number.isFinite(eye.confidence) ||
+        eye.confidence < MIN_EYE_CONFIDENCE
+      ) {
+        // A slow scene camera must not retrieve a pre-loss pair after reacquisition.
+        this.eyes.length = 0
+      } else if (previous && times.some((t, i) => t <= previous[i])) {
+        // A new sequence number cannot make either exposure new, even after loss.
+        return
+      } else {
+        this.lastMeasuredEyeTimes = times
+      }
     }
     this.eyes.push(eye)
     this.eyes = this.eyes
@@ -244,6 +265,7 @@ export class SceneSession {
     this.eyes = []
     this.lastHandId = -1
     this.lastMeasuredEyeId = -1
+    this.lastMeasuredEyeTimes = undefined
     this.continuityAfter = -Infinity
     this.lastGoodEyeTimestamp = -Infinity
     this.pendingHands = []
@@ -1158,7 +1180,12 @@ export class SceneSession {
       if (!measured) {
         return Math.abs(e.timestamp - time)
       }
-      if (!e.measuredEyeTimes) {
+      if (
+        !e.measuredEyeTimes ||
+        e.measuredEyeTimes.some(
+          (t) => !Number.isFinite(t) || t > now || now - t > MAX_FRAME_AGE_MS
+        )
+      ) {
         return Infinity
       }
       const [left, right] = e.measuredEyeTimes

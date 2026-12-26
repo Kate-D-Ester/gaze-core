@@ -1,5 +1,8 @@
 // Exercise the actual guide, detector, sign conventions and solver together.
 // This opt-in check requires Chrome and WebGL 2. It never opens a physical camera.
+import { simulate } from "./eye-simulator/run"
+import { screenFixations } from "./eye-simulator/screen"
+import { loadRigCv } from "../../apps/web/src/features/scene-eye-tracking/rig-vision-cv"
 import { estimateCompactLens } from "./compact-lenses"
 import { chromium, type Page } from "playwright-core"
 import assert from "node:assert/strict"
@@ -159,6 +162,40 @@ async function check(
       Math.max(...errors).toFixed(3)
     )
     assert.ok(fit.rms < 1 && Math.max(...errors) < 1)
+    if (
+      model === estimated &&
+      scene === "right" &&
+      left === "outer" &&
+      right === "outer"
+    ) {
+      const eyeTest = simulate(
+        await loadRigCv(),
+        {
+          name: "Recovered rig",
+          width: 640,
+          fps: 10,
+          left,
+          right,
+          sceneX,
+          light: { blur: 1, noise: 1 },
+        },
+        undefined,
+        {
+          id: "estimated",
+          lenses: model,
+          poses: { left: fit.left, right: fit.right },
+        },
+        await screenFixations(model.scene)
+      )
+      console.log("Rendered assembly to scene gaze", eyeTest)
+      assert.ok(
+        eyeTest.shown &&
+          eyeTest.shown >= 27 &&
+          eyeTest.degrees != null &&
+          eyeTest.degrees < 1.5 &&
+          eyeTest.unsafe === 0
+      )
+    }
   }
 }
 const browser = await chromium.launch({ channel: "chrome" })

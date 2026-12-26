@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>GazeCore · Simulated eye cameras</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: light-dark(#f7f5ef, #172024);
+      --ink: light-dark(#182c30, #edf3ef);
+      --quiet: light-dark(#4e6263, #becece);
+      --line: light-dark(#c9d2cd, #455858);
+      --green: light-dark(#006960, #67ead2);
+      --orange: light-dark(#b54b14, #ffaf71);
+      --dark: #12272e;
+      --beam: #64f0db;
+      --dot: #ffad62;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font:
+        14px/1.45 system-ui,
+        sans-serif;
+    }
+    main {
+      max-width: 960px;
+      margin: auto;
+      padding: clamp(12px, 3vw, 25px);
+    }
+    h1,
+    h2,
+    p,
+    figure {
+      margin: 0;
+    }
+    h1 {
+      font:
+        500 clamp(23px, 4.2vw, 34px)/1.2 Georgia,
+        serif;
+      letter-spacing: -0.02em;
+    }
+    h2,
+    summary {
+      font-size: 14px;
+      font-weight: 650;
+    }
+    .eyebrow {
+      font:
+        600 11px/1.5 ui-monospace,
+        monospace;
+      letter-spacing: 0.14em;
+      color: var(--green);
+      margin-bottom: 6px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 9px;
+      justify-content: space-between;
+    }
+    .subtitle {
+      font-size: 13px;
+      color: var(--quiet);
+      margin: 7px 0 16px;
+    }
+    button,
+    select {
+      font: inherit;
+      background: transparent;
+      color: inherit;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 8px 12px;
+      min-height: 40px;
+      max-width: 100%;
+    }
+    button,
+    summary,
+    select {
+      cursor: pointer;
+    }
+    #play {
+      background: var(--ink);
+      color: var(--paper);
+      min-width: 82px;
+      border-color: var(--ink);
+    }
+    label {
+      color: var(--quiet);
+      font-size: 13px;
+    }
+    #condition {
+      min-width: min(100%, 215px);
+      color: var(--ink);
+      font-size: 14px;
+    }
+    #setup {
+      font-size: 12px;
+      color: var(--quiet);
+      margin: 9px 0;
+    }
+    .stage {
+      display: grid;
+      grid-template-columns: 1fr 2fr;
+      grid-template-rows: auto auto;
+      gap: 6px;
+      align-items: stretch;
+    }
+    figure {
+      position: relative;
+      background: var(--dark);
+      overflow: hidden;
+      border-radius: 7px;
+      isolation: isolate;
+      aspect-ratio: 4/3;
+    }
+    #scene {
+      grid-column: 2;
+      grid-row: 1/3;
+      aspect-ratio: auto;
+      min-width: 0;
+    }
+    canvas {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      inset: 0;
+    }
+    figcaption {
+      position: absolute;
+      left: 8px;
+      top: 8px;
+      padding: 3px 7px;
+      border-radius: 4px;
+      background: #0c1a20dc;
+      color: #f6faf9;
+      font:
+        500 11px/1.35 ui-monospace,
+        monospace;
+    }
+    #event {
+      top: auto;
+      bottom: 8px;
+      color: var(--beam);
+    }
+    #event.off {
+      color: var(--dot);
+    }
+    .legend {
+      display: flex;
+      gap: 6px 16px;
+      align-items: center;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--quiet);
+      margin: 10px 0 15px;
+    }
+    .key {
+      display: inline-block;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      margin-right: 5px;
+      vertical-align: -1px;
+    }
+    .key.target {
+      border: 2px solid var(--orange);
+    }
+    .key.cursor {
+      background: var(--green);
+    }
+    #err {
+      margin-left: auto;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    input {
+      margin: 0;
+      display: block;
+      min-width: 0;
+      flex: 1;
+      accent-color: var(--green);
+      height: 36px;
+    }
+    output,
+    .mono,
+    td {
+      font-variant-numeric: tabular-nums;
+    }
+    #number {
+      font:
+        12px ui-monospace,
+        monospace;
+    }
+    .vectors {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 5px;
+      padding: 10px 0;
+      font:
+        12px ui-monospace,
+        monospace;
+      color: var(--green);
+    }
+    details {
+      padding: 12px 0 0;
+      border-top: 1px solid var(--line);
+    }
+    summary {
+      min-height: 32px;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      font-size: 13px;
+      margin-top: 6px;
+    }
+    td,
+    th {
+      padding: 7px 4px;
+      border-bottom: 1px solid var(--line);
+      text-align: right;
+    }
+    th:first-child,
+    td:first-child {
+      text-align: left;
+    }
+    td.blocked {
+      color: var(--orange);
+    }
+    @media (max-width: 550px) {
+      .stage {
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+      }
+      #scene {
+        grid-column: 1/3;
+        grid-row: 2;
+        aspect-ratio: 4/3;
+      }
+      .legend {
+        gap: 6px 10px;
+      }
+      #err {
+        margin: 0;
+      }
+      #condition {
+        font-size: 16px;
+        width: 100%;
+      }
+      td,
+      th {
+        font-size: 11px;
+        padding: 6px 2px;
+      }
+      figcaption {
+        left: 5px;
+        top: 5px;
+        font-size: 10px;
+      }
+      .controls {
+        gap: 6px;
+      }
+      button,
+      select,
+      input {
+        min-height: 44px;
+      }
+    }
+  </style>
+  <main>
+    <div class="eyebrow">GAZECORE &nbsp; / &nbsp; SYNTHETIC REPLAY</div>
+    <h1>From pupil to scene</h1>
+    <p class="subtitle">
+      Two simulated eyes follow six unseen targets. The last eight frames test
+      signal loss and recovery.
+    </p>
+    <div class="row">
+      <label for="condition">Eye camera test</label
+      ><select id="condition"></select>
+    </div>
+    <p id="setup"></p>
+    <div class="stage">
+      <figure>
+        <canvas
+          id="left"
+          width="640"
+          height="480"
+          aria-label="Left pupil fit"
+        ></canvas>
+        <figcaption>Left eye</figcaption>
+      </figure>
+      <figure>
+        <canvas
+          id="right"
+          width="640"
+          height="480"
+          aria-label="Right pupil fit"
+        ></canvas>
+        <figcaption>Right eye</figcaption>
+      </figure>
+      <figure id="scene">
+        <canvas
+          id="view"
+          width="1280"
+          height="960"
+          aria-label="Scene reference and measured gaze"
+        ></canvas>
+        <figcaption>Scene · 640 × 480</figcaption>
+        <figcaption id="event"></figcaption>
+      </figure>
+    </div>
+    <div class="legend">
+      <span><i class="key target"></i>Known target</span
+      ><span><i class="key cursor"></i>Measured gaze</span
+      ><span id="err"></span>
+    </div>
+    <div class="controls">
+      <button type="button" id="play">Play</button
+      ><input
+        id="seek"
+        aria-label="Replay frame"
+        type="range"
+        min="0"
+        max="37"
+        value="0"
+      /><output for="seek" id="number"></output>
+    </div>
+    <div class="vectors"><span id="lv"></span><span id="rv"></span></div>
+    <p class="subtitle" id="score" aria-live="polite"></p>
+    <details>
+      <summary>All test results</summary>
+      <p class="subtitle">
+        Coverage counts valid gaze points out of 30 attempts. Error is measured
+        on those points only. A blocked calibration produces no gaze.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Test</th>
+            <th>FPS</th>
+            <th>Shown</th>
+            <th>RMS</th>
+            <th>Worst</th>
+          </tr>
+        </thead>
+        <tbody id="results"></tbody>
+      </table>
+    </details>
+    <p class="subtitle">
+      Eye outlines come from the detector. Arrows show the optical axes in scene
+      coordinates before wearer correction. The grid is a simulated view. These
+      runs use known camera geometry and do not measure a person’s accuracy.
+    </p>
+  </main>
+  <script>
+    const tests = EYE_REPLAY_SAMPLES
+    const el = (id) => document.getElementById(id)
+    const select = el("condition"),
+      slider = el("seek"),
+      play = el("play")
+    const ctx = el("view").getContext("2d")
+    ctx.scale(2, 2)
+    const metrics = getComputedStyle(document.documentElement)
+    const ink = metrics.getPropertyValue("--beam"),
+      gold = metrics.getPropertyValue("--dot")
+    let timer = null,
+      active,
+      images = []
+    for (const [index, test] of tests.entries()) {
+      const { setup, result } = test
+      if (test.frames.length) select.add(new Option(setup.name, String(index)))
+      const row = el("results").insertRow()
+      for (const label of [setup.name, setup.fps])
+        row.insertCell().textContent = label
+      if (result.reason) {
+        const cell = row.insertCell()
+        cell.colSpan = 3
+        cell.textContent = "Blocked"
+        cell.className = "blocked"
+        cell.setAttribute("aria-label", "Blocked. " + result.reason)
+      } else {
+        for (const label of [
+          result.shown + "/30",
+          result.degrees.toFixed(2) + "°",
+          result.max.toFixed(2) + "°",
+        ])
+          row.insertCell().textContent = label
+      }
+    }
+    function circle(c, x, y, r, color, fill = false) {
+      c.beginPath()
+      c.arc(x, y, r, 0, Math.PI * 2)
+      if (fill) {
+        c.fillStyle = color
+        c.fill()
+      } else {
+        c.strokeStyle = color
+        c.stroke()
+      }
+    }
+    function drawEye(side, eye, im) {
+      const c = el(side).getContext("2d")
+      c.clearRect(0, 0, 640, 480)
+      if (im.naturalWidth) c.drawImage(im, 0, 0, 640, 480)
+      const e = eye.ellipse
+      if (!e) return
+      const s = 640 / active.setup.width
+      const x = e.center[0] * s,
+        y = e.center[1] * s
+      c.beginPath()
+      c.ellipse(x, y, e.major * s, e.minor * s, e.angle, 0, Math.PI * 2)
+      c.lineWidth = 5
+      c.strokeStyle = ink
+      c.stroke()
+      circle(c, x, y, 5, ink, true)
+    }
+    function drawScene(frame) {
+      const c = ctx
+      c.fillStyle = "#112731"
+      c.fillRect(0, 0, 640, 480)
+      c.fillStyle = "#1c3842"
+      c.fillRect(40, 54, 560, 372)
+      c.strokeStyle = "#304d57"
+      c.lineWidth = 1
+      for (let x = 40; x <= 600; x += 40) {
+        c.beginPath()
+        c.moveTo(x, 54)
+        c.lineTo(x, 426)
+        c.stroke()
+      }
+      for (let y = 80; y < 426; y += 40) {
+        c.beginPath()
+        c.moveTo(40, y)
+        c.lineTo(600, y)
+        c.stroke()
+      }
+      c.setLineDash([5, 6])
+      c.strokeStyle = "#63818b"
+      c.beginPath()
+      c.moveTo(320, 54)
+      c.lineTo(320, 426)
+      c.moveTo(40, 240)
+      c.lineTo(600, 240)
+      c.stroke()
+      c.setLineDash([])
+      for (let i = 0; i < 30; i += 5) {
+        const [x, y] = active.frames[i].reference
+        circle(c, x, y, 4, "#a4bcc5", true)
+      }
+      const [tx, ty] = frame.reference
+      c.lineWidth = 3
+      circle(c, tx, ty, 14, gold)
+      circle(c, tx, ty, 2, gold, true)
+      if (frame.gaze) {
+        const [gx, gy] = frame.gaze
+        circle(c, gx, gy, 6, "#081519", true)
+        circle(c, gx, gy, 4.8, ink, true)
+      }
+      // Orthographic x/y components of the measured unit directions, with a
+      // shared scale. They are not rays from the lower edge of the image.
+      for (const [side, x] of [
+        ["left", 136],
+        ["right", 504],
+      ]) {
+        const v = frame[side].vector
+        c.lineWidth = 1.5
+        circle(c, x, 351, 42, "#66828c")
+        c.font = "16px system-ui"
+        c.fillStyle = "#c7d9df"
+        c.textAlign = "center"
+        c.fillText(side === "left" ? "L" : "R", x, 414)
+        if (!v) continue
+        const dx = v[0] * 165,
+          dy = v[1] * 165
+        c.save()
+        c.translate(x, 351)
+        c.rotate(Math.atan2(dy, dx))
+        const length = Math.hypot(dx, dy)
+        c.strokeStyle = ink
+        c.lineWidth = 3
+        c.beginPath()
+        c.moveTo(0, 0)
+        c.lineTo(length, 0)
+        c.stroke()
+        circle(c, 0, 0, 3, ink, true)
+        if (length > 5) {
+          c.fillStyle = ink
+          c.beginPath()
+          c.moveTo(length + 4, 0)
+          c.lineTo(length - 5, -5)
+          c.lineTo(length - 5, 5)
+          c.fill()
+        }
+        c.restore()
+      }
+    }
+    function show() {
+      const index = Number(slider.value),
+        frame = active.frames[index]
+      drawEye("left", frame.left, images[index].left)
+      drawEye("right", frame.right, images[index].right)
+      drawScene(frame)
+      el("number").textContent = index + 1 + " / " + active.frames.length
+      const status = frame.gaze ? frame.event : frame.event + " · gaze withheld"
+      el("event").textContent = status
+      el("event").classList.toggle("off", !frame.gaze)
+      el("err").textContent = frame.gaze
+        ? Math.hypot(
+            frame.reference[0] - frame.gaze[0],
+            frame.reference[1] - frame.gaze[1]
+          ).toFixed(1) + " px error"
+        : "No reading"
+      for (const [side, id] of [
+        ["left", "lv"],
+        ["right", "rv"],
+      ]) {
+        const v = frame[side].vector
+        el(id).textContent =
+          side[0].toUpperCase() +
+          "  " +
+          (v ? v.map((n) => n.toFixed(3)).join("   ") : "No vector")
+      }
+      slider.setAttribute(
+        "aria-valuetext",
+        "Frame " + (index + 1) + ", " + status
+      )
+    }
+    function stop() {
+      clearInterval(timer)
+      timer = null
+      play.textContent = "Play"
+    }
+    function choose() {
+      stop()
+      active = tests[Number(select.value)]
+      slider.max = active.frames.length - 1
+      slider.value = 0
+      images = active.frames.map((frame, i) => {
+        const pair = {}
+        for (const side of ["left", "right"]) {
+          const img = new Image()
+          pair[side] = img
+          img.onload = () => {
+            if (Number(slider.value) === i) show()
+          }
+          img.src = "data:image/webp;base64," + frame[side].image
+        }
+        return pair
+      })
+      const s = active.setup,
+        r = active.result
+      const roll = s.roll || [0, 0]
+      const mount = { 0: "center", 33: "right", "-33": "left" }[s.sceneX ?? 33]
+      el("setup").textContent =
+        s.width +
+        " × " +
+        s.width * 0.75 +
+        "  ·  " +
+        s.fps +
+        " FPS input  ·  L " +
+        (s.left || "outer") +
+        " " +
+        roll[0] +
+        "°  ·  R " +
+        (s.right || "outer") +
+        " " +
+        roll[1] +
+        "°  ·  Scene " +
+        mount
+      el("score").textContent =
+        r.shown +
+        "/30 gaze readings  ·  " +
+        r.degrees.toFixed(2) +
+        "° RMS  ·  " +
+        r.max.toFixed(2) +
+        "° worst  ·  Replay speed 3 FPS."
+      show()
+    }
+    select.onchange = choose
+    slider.oninput = () => {
+      stop()
+      show()
+    }
+    play.onclick = () => {
+      if (timer) {
+        stop()
+        return
+      }
+      if (slider.value === slider.max) slider.value = 0
+      show()
+      play.textContent = "Pause"
+      timer = setInterval(
+        () => {
+          slider.stepUp()
+          show()
+          if (slider.value === slider.max) stop()
+        },
+        Math.max(335, 1000 / active.setup.fps)
+      )
+    }
+    choose()
+  </script>
+</html>

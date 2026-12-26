@@ -12,6 +12,7 @@ node_modules
 
 # Testing
 coverage
+/reports/eye-simulation.html
 
 # Turbo cache
 .turbo

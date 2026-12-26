@@ -66,3 +66,24 @@ Use only for the illustrated mounting geometry. The joint angles alone cannot de
 From `frontend`, run `bun test tests/scene-eye-tracking` for the tracking and calibration suite. With Chrome and WebGL 2 available, run `bun run test:assembly` for the [browser and OpenCV test](../../frontend/tests/scene-eye-tracking/verify-assembly.ts).
 
 The browser test uses 640 × 480 simulated images. It first fits each lens from up to 36 perspective-warped, blurred JPEG views. It then decodes four holds from the actual rendered model for 27 mount combinations and three extra roll cases, checking both known and estimated lens models against the specified 3D centers. The virtual cameras use a pinhole model with focal lengths of 415 px for the eyes and 430 px for the scene. These tests cannot establish the actual minimum focus distance, lens distortion, motion blur, frame timing, mount stiffness, pupil visibility or wearer accuracy. Verify those on the real hardware.
+
+### Simulate the eyes and scene cursor
+
+![Detected contours in simulated grayscale eyes and the measured gaze inside the target ring](measured-scene.png)
+
+From `frontend`, run `bun run test:eyes`. Open `reports/eye-simulation.html` locally and choose a camera test. Play or step through the samples with the slider and arrow keys. The orange ring is the target. The teal point is the measured scene position. The L and R arrows show the horizontal and vertical components of the optical axes before the wearer correction. The three numbers under each eye are its X, Y and Z direction in scene camera coordinates. The replay slows down the source frames for inspection.
+
+The [eye renderer](../../frontend/apps/web/scripts/rig-assembly/eye-camera.ts) casts rays through a pinhole onto a spherical eye with a tilted iris, a 4.7 mm pupil, a reflection and a simplified lid. It applies exposure, shading, blur, sensor noise and optional one-bit quantization **before** tracking. It uses the mount positions in the assembly. Only RGBA camera pixels go into the pupil detector. The [runner](../../frontend/tests/scene-eye-tracking/eye-simulator/run.ts) fits both eye models from a sweep, collects two distinct fixations and exercises the production scene session. One point fits the offsets and the second independently checks the result. The six subsequent directions are excluded from both holds.
+
+- The ordinary matrix supplies camera geometry and known fixation bearings. Its clocks simulate capture time. It does not benchmark real camera, USB or processor throughput. The separate timing tests include delayed, staggered, duplicated and dropped frames.
+- The assembly test also takes one right-side scene camera and outer pair all the way from estimated lenses, four rendered Y poses and two monochrome JPEG screen targets to simulated eye pixels and a measured scene cursor. It reuses a stationary scene target bearing within each hold. Calibration is direction-only. Depth, glasses slippage, corneal refraction, different eye anatomy and human fixation errors require separate measurements.
+- The replay lists every case, including blocked calibrations. Images are compressed only for playback. Error is computed on uncompressed input and counts only valid gaze outputs. Read it alongside coverage and worst error. A missing result never counts as a perfect hit.
+
+### Start on real hardware
+
+1. Begin with the sharpest stable settings, preferably 640 × 480 or higher. Use Auto with zero threshold bias. Check each pupil across the sweep and check that the camera can distinguish the pupil from the iris. Grayscale can work. Hard thresholding can erase the boundary. Improve lighting and focus before reducing resolution.
+2. With the current small cards, try to get **32 pixels per checker square** in dim light, about 224 pixels across seven squares. In synthetic frames 24 px worked with moderate blur but failed with a harder combination of dim light and blur. Another print size is unnecessary if the existing cards are in focus and consistently decoded.
+3. Aim for at least 5 synchronized frames per second for setup and prefer a higher rate for motion. A hold requires at least eight distinct samples covering 720 ms for all three cameras. At 5 FPS that takes at least 1.4 seconds. A gap over 350 ms restarts the hold. Sustained 2 FPS cannot satisfy it. An unstable fixation can settle within the ten-second capture window.
+4. Remove the Y before wearing the glasses. Follow the two screen dots, then check several additional points in the center and toward each edge. Repeat in your intended lighting and after reseating the glasses. Record misses, worst error, time to recover and lost frames. If one eye vanishes, the cursor should disappear. Refit if there is a consistent offset or the edge error is too large for the task.
+
+These synthetic checks are regression tests. They provide no calibrated profile for a particular wearer.

@@ -1,9 +1,9 @@
+import { MAX_FRAME_AGE_MS } from "./calibration"
 import type { RigBoard, RigLens } from "./rig-vision.types"
 import {
   isNewWearerFrame,
   MAX_WEARER_GAP_MS,
-  MIN_WEARER_HOLD_MS,
-  MIN_WEARER_SAMPLES,
+  advanceWearerHold,
 } from "./rig-wearer"
 import type {
   RigWearerSample,
@@ -12,8 +12,11 @@ import type {
   WearerFrameStamp,
 } from "./rig-wearer.types"
 
-const wait = (milliseconds: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, milliseconds))
+const captureClock = {
+  now: () => performance.now(),
+  wait: (milliseconds: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, milliseconds)),
+}
 
 export async function collectWearerHold(
   read: () => RigWearerSnapshot | null,
@@ -22,7 +25,8 @@ export async function collectWearerHold(
   previous: WearerFrameStamp | null,
   signal: AbortSignal,
   status: (message: string) => void,
-  widthMm = 0
+  widthMm = 0,
+  clock = captureClock
 ): Promise<RigWearerSample[]> {
   const screen = typeof board === "string"
   status(
@@ -33,20 +37,20 @@ export async function collectWearerHold(
   const { detectRigBoard, locateRigTarget } = await import("./rig-vision")
   const { locateScreenDot } = await import("./rig-screen-card")
   if (!screen) {
-    await wait(2000)
+    await clock.wait(2000)
   } else if (board === "wearer-second") {
-    await wait(900)
+    await clock.wait(900)
   }
-  const start = performance.now()
-  const deadline = performance.now() + 10000
+  const start = clock.now()
+  const deadline = start + 10000
   const samples: RigWearerSample[] = []
   let last = previous
   let hint =
     "Waiting for synchronized frames. Keep both eyes tracked and the card visible."
-  while (performance.now() < deadline) {
+  while (clock.now() < deadline) {
     signal.throwIfAborted()
     const frame = read()
-    const sampledAt = performance.now()
+    const sampledAt = clock.now()
     if (
       frame &&
       Math.min(frame.sceneTimestamp, ...frame.eyeTimestamps) >= start &&
@@ -65,31 +69,27 @@ export async function collectWearerHold(
               lens
             )
         signal.throwIfAborted()
-        if (performance.now() >= deadline) {
+        if (clock.now() >= deadline) {
           break
         }
-        const prior = samples.at(-1)
-        if (
-          prior &&
-          sceneTimestamp - prior.sceneTimestamp > MAX_WEARER_GAP_MS
-        ) {
-          samples.length = 0
-        }
-        samples.push({
+        const state = advanceWearerHold(samples, {
           ...last,
           sampledAt,
           rays,
           target,
           ...(screen && !widthMm && { directionOnly: true }),
         })
-        const duration = sceneTimestamp - samples[0].sceneTimestamp
-        if (
-          samples.length >= MIN_WEARER_SAMPLES &&
-          duration >= MIN_WEARER_HOLD_MS
-        ) {
+        if (state === "steady") {
           return samples
         }
-        hint = "Keep looking at the red dot."
+        if (state === "gap") {
+          hint = `Camera gap over ${MAX_WEARER_GAP_MS} ms. Raise the slowest camera's frame rate or reduce delays.`
+        } else if (state === "moving") {
+          hint =
+            "Eyes moved or the pupil image is unstable. Keep fixating the dot."
+        } else {
+          hint = "Keep looking at the red dot."
+        }
       } catch (e) {
         signal.throwIfAborted()
         samples.length = 0
@@ -100,13 +100,17 @@ export async function collectWearerHold(
       }
     } else if (
       samples.length &&
-      sampledAt - samples[samples.length - 1].sceneTimestamp > MAX_WEARER_GAP_MS
+      // A frame captured in time can still be in transit. The gap is checked
+      // on capture timestamps above and the age of each arriving image is bounded.
+      sampledAt - samples[samples.length - 1].sceneTimestamp >
+        MAX_WEARER_GAP_MS + MAX_FRAME_AGE_MS
     ) {
       samples.length = 0
       hint = "Tracking paused. Keep the card visible and both eyes tracked."
     }
     status(hint)
-    await wait(65)
+    // Target a polling interval rather than stacking it on top of card processing.
+    await clock.wait(Math.max(1, 65 - (clock.now() - sampledAt)))
   }
   throw new Error(`Capture timed out. ${hint} Retry this dot when ready.`)
 }

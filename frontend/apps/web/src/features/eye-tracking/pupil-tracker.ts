@@ -166,17 +166,27 @@ export class PupilTracker {
       detection.strongEvidence === true &&
       this.anchorObservations >= 2 &&
       sameScale
+    // A local rim search can expand onto the iris during a saccade.
+    // Wait for new edge evidence before accepting a large scale change.
+    const unreliableGrowth =
+      anchor &&
+      this.anchorObservations >= 2 &&
+      detection.previews[detection.selected]?.method === "tracking" &&
+      !detection.strongEvidence &&
+      candidate.major > 1.15 * Math.max(anchor.major, this.previous?.major ?? 0)
     const accepted = continuous
       ? candidate.confidence >= 0.72
       : candidate.confidence >= 0.82 &&
         (!this.previous || confirmed || observedMovement)
-    if (!accepted) {
-      this.pending = { ellipse: candidate, time: timestamp }
+    if (!accepted || unreliableGrowth) {
+      this.pending = unreliableGrowth
+        ? null
+        : { ellipse: candidate, time: timestamp }
       detection.candidate = candidate
       detection.ellipse = null
       detection.tracking = "reacquiring"
       detection.reason =
-        candidate.confidence < 0.82
+        unreliableGrowth || candidate.confidence < 0.82
           ? "Weak outline · adjust cutoff or reduce glare"
           : "Confirming pupil movement"
       return
